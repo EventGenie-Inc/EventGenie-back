@@ -918,7 +918,9 @@ Every email has a hidden preheader. **Every URL is built from
 including the logo and seal under `<base>/brand/`. The only other URLs in an
 email are the ones passed in: a Cloudinary design image and Firebase's reset
 link. Never write a domain into an email. The same goes for every other
-link the server hands out (share links, payment callbacks):
+link the server hands out (payment callbacks; share links go through
+`share-url.util.ts`, which uses the share host when `SHARE_BASE_URL` is set
+and `frontendUrl` otherwise, see "Link previews and share links"):
 `frontendUrl` is the only reader of `process.env.FRONTEND_BASE_URL`, and
 a missing, blank or non-http(s) value stops the app at load
 (`assertFrontendUrlConfigured` in `app.ts`), never an "undefined/…" link.
@@ -929,8 +931,8 @@ back to the event name. Reply-To is the organiser who created the event, so
 replies reach a person; there is none if that user is archived. Subjects:
 "You've received an e-velope from <host>" / "Your e-velope from <host> is
 waiting". **Never "RSVP" in a subject.** Body: the seal, the eyebrow, the
-event name in serif, "From <host>" when there is one, an UPLOAD design's
-image, each invited day (date and UTC time via `guest-date.util.ts`,
+event name in serif, "From <host>" when there is one, the design's image (an
+UPLOAD's image or a CANVAS design's card, below), each invited day (date and UTC time via `guest-date.util.ts`,
 venue, address, or for an online day "Online" and its link; labelled when
 there are several), and one button, "Open
 your e-velope", then the guest's QR code (below). The preheader is the event
@@ -979,12 +981,27 @@ event name, its dates (every live day, labelled when several), the
 organiser's note when there is one, and **no button**. A self-registered
 guest gets the registration footer line on both.
 
-**The design image** is shown only for an `UPLOAD` design, rewritten to an
-explicit JPEG (`f_jpg,w_1200,c_limit`, displayed at 600px) with its alt
-text. **Never `f_auto` in email**: image proxies fetch with their own
-`Accept` header. A URL not in the Cloudinary `image/upload` shape is left
-out, never sent as it is. TEMPLATE designs aren't shown in email, nor (yet)
-CANVAS ones (see "Known gaps").
+**The design image** (`invite-message.util.ts`'s `designBlock`) is in the
+invitation, the reminder and both registration emails, between the host line
+and the days, displayed at 600px with the design's alt text (else
+"Invitation to <event>"), and **links to the guest's own invitation** (the
+button's link). Until 2026-11 the UPLOAD image was a bare image, not a link.
+- **UPLOAD:** its stored URL rewritten to an explicit JPEG
+  (`f_jpg,w_1200,c_limit`). A URL not in the Cloudinary `image/upload` shape
+  is left out, never sent as it is.
+- **CANVAS:** the rendered card (`pngStoredFileId`), built from its public
+  id in this account's cloud: `f_jpg,q_auto,w_1200,c_scale/<publicId>.jpg`
+  (the card is 1080 wide, scaled to exactly 1200), the height from the
+  format (4:5 or 9:16). **Never the SVG.** A card counts only while its
+  StoredFile is ATTACHED (`design-card-image.util.ts`'s `usableCardFile`);
+  with no file, or one requested for deletion or deleted, the email goes
+  without a card, exactly as with no design, and
+  `invite-dispatch.service.ts`'s `toEmailDesign` logs it once per batch by
+  event id only (no guest, no file).
+- **TEMPLATE designs are never shown in email.**
+
+**Never `f_auto` in email**: image proxies fetch with their own `Accept`
+header. The announcement and cancellation emails carry no design.
 
 **The team invitation** reads like an auth email (same From, no seal):
 subject "You've been invited to join <company> on e-velope", one button
@@ -1148,10 +1165,18 @@ named sender, so a text arrives from a number the guest doesn't know: it
 
 **Short links** (`invite-short-code.service.ts`; additive migration
 `20261117100000_invite_short_code`). A text carries
+`<SHARE_BASE_URL>/r/<code>` when the share host is set (its link preview
+shows the event, see "Link previews and share links"), else
 `<FRONTEND_BASE_URL>/r/<code>`, `https://www.e-velope.co.za/r/<code>` on
 production (`www` is the canonical host: the apex and `evelope` domains
 redirect to it, and `FRONTEND_BASE_URL` is it), never the `/rsvp?token=`
-link. Emails keep the full link and QR code.
+link. Built by `share-url.util.ts`'s `shortLinkFor`. Emails keep the full
+link and QR code. A `www…/r/<code>` text already sent keeps working as it
+does: the frontend's `/r/:code` page, without the event's preview. The
+longest example (32-character host, 81-character event) is exactly 160 on
+every host the link may use: `www` (39-character link), `go` (38),
+`dev.go` (42), `staging.go` (46); only the event's name is cut further
+(`tests/config/share-base-url.test.ts`).
 - **The code** (`Invite.shortCode`, unique, `Invite_shortCode_key`): 10
   characters drawn uniformly from the 62 letters and digits by
   `crypto.randomInt`, about 59.5 bits. Created by the email-send worker
@@ -5460,10 +5485,23 @@ keeps each kind's columns and nothing else
 never sent it), through the explicit projection in
 `invitation-design-guest.util.ts`.
 
-**The template engine (TEMPLATE, UPLOAD) is being replaced by the editor
-(EG-64)** and is removed in a later round. Until then it works as it did,
-on every plan, and nothing new depends on it. The rules below about the
-template font allowlist, overrides and template versions are its rules.
+**The editor (CANVAS) is the design system** (EG-64): new design work is
+built on it, its starter designs and its card. **The template engine
+(TEMPLATE, UPLOAD) is the old one**, kept working as it was, on every plan,
+until Round 7 removes it; nothing new depends on it. Its own rules (the
+template font allowlist, overrides, template versions) are under "Invitation
+designs: the template engine".
+
+**The security allowlist exists in three places until Round 7 consolidates
+them:** the backend's cleaner and validator
+(`canvas-svg-sanitiser.util.ts`, `canvas-document-validation.util.ts`,
+`canvas-path.util.ts`, canonical), the editor's
+`design-editor/engine/design-rules.ts`, and the guest page's cleaner
+(`shared/design-svg/guest-design-svg.ts`). **Any change to what a design may
+contain (an element, an attribute, a style property, a value's shape)
+touches all three in the same piece of work**, backend first. One missed
+means the editor saves what the server refuses, or the guest page strips
+what the server kept.
 
 ### Invitation designs: CANVAS (the editor)
 
@@ -5675,7 +5713,148 @@ POST /api/events/:eventId/invitation-design/from-starter   { starterId }
      needs the plan setting (403 INVITATION_DESIGNS_NOT_ON_PLAN); 20 / 5 min per user; saves nothing
 ```
 
+**Moving starters between environments: the export bundle** (the frontend's
+`features/admin/starters/starter-bundle.ts`). A starter travels as one JSON
+file with everything the design needs and nothing about where it came from:
+
+```
+{ "kind": "e-velope-starter", "bundleVersion": 1,
+  "name", "category", "format", "documentVersion",
+  "document": { Fabric's document, each Image's src "bundle-image:<place>" },
+  "envelopeColor", "sealColor", "altText",
+  "images": { "<place>": "data:image/webp|png|jpeg;base64,..." } }
+```
+
+- **No ids** (the starter's, its people's or its elements') **and no URLs**
+  (storage or environment). Each image travels as its bytes, a data URL keyed
+  by its place in the document (`objects.<n>`, from 0, or `backgroundImage`).
+  Any other key is refused.
+- **Import creates a DRAFT and never publishes.** The super admin checks it
+  in the editor and publishes it through the ordinary publish (and its
+  checks). The images are uploaded as the new starter's own STARTER_ASSET
+  files through the ordinary signed uploads, and the preview is rendered
+  again, so the backend sees an import as any super admin save.
+- **The bundles live in the frontend repo's `design/starters/`** (one
+  `.json` per starter beside its preview `.png`, and a README), and are
+  **imported per environment by the super admin** (dev, staging and
+  production each hold their own starters; nothing copies them between
+  databases).
+- The editor's tests render with `canvas`, so the frontend's `package.json`
+  approves **`canvas@3.2.3`'s install script in `allowScripts`**. A new
+  `canvas` version needs its entry updated, or its install script won't run
+  and the editor's tests fail.
+
+### Link previews and share links
+
+**When an e-velope link is pasted into WhatsApp, iMessage, Google Messages or
+social media, the app fetches the page behind it** and shows its image and
+title. Preview tools read only what the link's own host returns and run no
+script. The frontend is a single-page app on Firebase Hosting (every path
+rewritten to `index.csr.html`, only the marketing pages prerendered, no
+functions), so a link there can only show the site's default preview. So
+**share links are served by this server on a share host**
+(`SHARE_BASE_URL`), which answers each one with the event's preview and
+sends the person on to the frontend (module `src/modules/share-preview/`).
+
+**`SHARE_BASE_URL`** (`shared/utils/share-url.util.ts`, its only reader):
+the share host's origin, e.g. `https://go.e-velope.co.za`. Unset or blank:
+every link is today's frontend link, unchanged. Set to anything but an
+origin (a path, query, credentials, not http(s)) stops the app at load
+(`assertShareUrlConfigValid`, `app.ts`). Each environment has its own:
+
+| Environment | `SHARE_BASE_URL` | Its Render service |
+|---|---|---|
+| Production | `https://go.e-velope.co.za` | the production API |
+| Staging | `https://staging.go.e-velope.co.za` | the staging API |
+| Dev | `https://dev.go.e-velope.co.za` | the dev API |
+
+**Which links use it** (every share link the backend builds):
+
+| Link | With `SHARE_BASE_URL` | Without (today) |
+|---|---|---|
+| A text's short link (invitations, reminders) | `<share>/r/<code>` | `<frontend>/r/<code>` |
+| A public event's link (`GET /api/events/:id/share-link`, `POST …/regenerate`) | `<share>/e/<shareToken>` | `<frontend>/register?token=<shareToken>` |
+
+Emails keep the frontend's `/rsvp?token=` link and its QR code. A
+`www.e-velope.co.za/r/<code>` link already sent keeps working as it does,
+without the event's preview. The Memory Hub's share link is built by the
+frontend (`/memories/<token>`) and isn't a share-host link yet.
+
+**The routes** (at the root, not under `/api`: they are the links people
+paste; public, no session):
+
+```
+GET /r/:code         a text's short link   → sent on to <FRONTEND_BASE_URL>/r/<code>
+GET /e/:shareToken   a public event's link → sent on to <FRONTEND_BASE_URL>/register?token=<shareToken>
+```
+
+Each answers a small HTML page: `og:title`, `og:description`, `og:url`
+(the link as shared), `og:image` with `og:image:secure_url`, `:type`,
+`:width`, `:height` and `:alt`, `twitter:card` `summary_large_image` and the
+twitter title, description and image, then a meta refresh (`0;url=`), a
+script (`location.replace`) and a plain link to the frontend page, so a
+person barely notices. The frontend page then does exactly what it does
+today (the `/r/:code` page swaps the code for the token).
+
+**The image**, first that exists, 1200 × 630, JPEG with automatic quality
+through a Cloudinary transformation (well under the ~300 KB above which
+WhatsApp shows no image):
+1. **the design's rendered card** (CANVAS, its StoredFile ATTACHED, while
+   `invitationDesigns` is on), **padded, never cropped**, onto 1200 × 630 in
+   the design's envelope colour, so the whole portrait card shows:
+   `c_pad,w_1200,h_630,b_rgb:<envelope>,f_jpg,q_auto`;
+2. else **the event's cover image**, only one of ours (its URL exactly its
+   public id's delivery URL in this account), **cropped to fill** with
+   automatic focus: `c_fill,g_auto,w_1200,h_630,f_jpg,q_auto`. An externally
+   hosted cover is left out;
+3. else **the e-velope default**, the frontend's
+   `/brand/e-velope-og-image.png` (1200 × 630 PNG, made by `npm run
+   brand:assets`).
+
+Built from public ids (which hold only tenant and event ids), **never with a
+code or token in an image URL**.
+
+**The words.** The title is the event's name. The description: for a text's
+link, "<host> invites you" ("You're invited" without a host of its own, or
+when the host is the event's name); for a public event, its first live
+day's date and venue ("Online" for an online day). **Never a guest's name,
+contact details or answers**, even on a personal invitation's link: the
+lookups (`share-preview.repository.ts`) select the event's columns only,
+never the guest.
+
+**Links that name no live event** (an unknown or malformed code, a removed,
+pending or declined guest's or an archived invite's code, a cancelled,
+draft or archived event, a public event's link that is no longer public, or
+`publicEvents` off) get **the default preview with a neutral title**
+("e-velope | Make it Memorable"), identical for all, and the same redirect,
+where the frontend answers as it does today.
+
+**Safety.** Every value is escaped (`escapeHtml`), and the redirect reaches
+the script as JSON with `<` escaped; the response's
+`Content-Security-Policy` allows only its own script, by a per-response
+nonce. `Cache-Control: public, max-age=300` (the page holds nothing about a
+guest), `X-Robots-Tag: noindex`, `Referrer-Policy: no-referrer`. Neither the
+code nor the token is logged: a failed lookup is logged and reported as its
+error's name only (a database error's text can quote the query), and the
+Sentry scrubber masks `/r/<…>` and `/e/<…>` as a path or after a host. **Rate
+limits never refuse a person:** over 600 a 5 minutes per IP
+(`sharePreviewLimiter`), or 30 links that named no live event per IP per 15
+minutes (`sharePreviewFailureLimiter`, as the short-link lookup's, so a
+preview is never a faster way to test codes), the answer is a 429 with the
+default preview, looked up from nothing, not cached, still sending the
+person on.
+
+**Setting it up per environment:** a DNS `CNAME` from the share host to the
+Render service (`go` → the production service's `onrender.com` address;
+`staging.go` and `dev.go` likewise), the host added as a Custom Domain on that
+Render service (Render issues its certificate), then `SHARE_BASE_URL` set on
+that service. Set the variable last: until it is set nothing changes, and set
+before the domain resolves, new texts would carry a link that doesn't open.
+
 ### Invitation designs: the template engine
+
+The old design system, kept working until Round 7 removes it (see
+"Invitation designs"). These rules apply to it alone.
 
 **The font allowlist exists in both repos and must always change
 together.** The backend copy is `INVITATION_FONT_ALLOWLIST`
@@ -5869,6 +6048,26 @@ Signals and explicit `(input)` handlers, as above; not the Forms API.
   with `inputmode="numeric"`, so a typo reaches the rule instead of the
   browser silently turning it into blank.
 
+### Accessibility: boundaries people must see
+
+**Anything a person needs to see as a boundary has at least 3:1 contrast
+against what is beside it** (WCAG 2.2, 1.4.11 non-text contrast), app-wide:
+dividers, panel and card edges, inputs, buttons. Against both sides: a
+card's edge against the card and against the page behind it. `--eg-border`
+(1.2:1) is a soft hairline for decoration only, never the one thing that
+shows where something starts. The design editor added three tokens for this
+(the frontend's `src/styles.css`, light theme; the dark theme redefines each
+to keep the same ratios):
+
+| Token | Light | Why |
+|---|---|---|
+| `--eg-line-strong` | `#6E7384` | A boundary that must be seen: 4.7:1 on white, 4.0:1 on `--eg-workspace` |
+| `--eg-workspace` | `#E9ECF2` | The grey behind a card being edited, so the card reads as a card |
+| `--eg-card-edge` | `#4A4E5C` | The edited card's edge: 7.0:1 on `--eg-workspace` |
+
+A new boundary uses one of these (or another token measured at 3:1 on both
+sides in both themes), never `--eg-border`.
+
 ### Brand
 
 The public brand is **e-velope** (website: e-velope.co.za; tagline:
@@ -5904,7 +6103,11 @@ receive one, open yours.
   e-velope reference per screen is plenty.
 - **Product wording is neutral about who the event is for:** never
   mention year-end functions, companies or any target audience in the
-  product; targeting belongs in marketing. Custom RSVP questions are
+  product; targeting belongs in marketing. **Year-end functions are never
+  mentioned in product or marketing wording**, so e-velope never feels
+  seasonal. That rule covers wording only: **starter designs may be
+  seasonal**, in their category and their content (a Year-end or Christmas
+  starter is fine). Custom RSVP questions are
   called 'Additional fields' in all user-visible text.
 
 **Logo files** live in the frontend's `public/brand/`. Frontend code
@@ -6292,8 +6495,21 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
     `MEASURE_SEND_TIMING=1 npx vitest run tests/perf/send-timing.test.ts`.
   - **Emails** (`tests/email/`): every email through the shared layout,
     with a plain-text part, every user value escaped, the sender name
-    sanitised, no "RSVP" in a subject, the design image only for UPLOAD,
-    and every URL built from `FRONTEND_BASE_URL`.
+    sanitised, no "RSVP" in a subject, the design image for UPLOAD and the
+    rendered card for CANVAS in the same four emails (its URL, alt and link
+    to the invitation, no card when its file is missing, never a TEMPLATE;
+    `design-card-email.test.ts`), and every URL built from
+    `FRONTEND_BASE_URL`.
+  - **Link previews and share links** (`tests/share-preview/`,
+    `tests/config/share-base-url.test.ts`,
+    `tests/monitoring/share-link-scrub.test.ts`): the tags for a card, a
+    cover only and neither; the card padded in its envelope colour and the
+    cover cropped to fill; no guest data anywhere in a personal invitation's
+    page; escaping; the default for cancelled, archived and unknown links;
+    the redirect targets; no code or token in an image URL; the failed-lookup
+    limit; links on `SHARE_BASE_URL` when set and today's when not (the API's
+    share link and a queued text); one SMS on every share host; the Sentry
+    masking.
   - **Invitation designs** (`tests/invitation-design/`): cross-tenant
     404, cancelled-event 409, every 422 validation, create/replace/switch
     kind, and the guest projection's exact keys. CANVAS designs
@@ -6805,12 +7021,20 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
   restore-path gaps in modules that have no UI yet. **Read the relevant
   section before building any feature that makes them reachable** —
   fixing them inside the feature build is far cheaper than retrofitting.
-- **CANVAS designs, Round 1 (EG-64)** leaves for later rounds: the rendered
-  card isn't in invitation emails or share previews yet (email still shows
-  only an UPLOAD design's image); an image uploaded in the editor and not
+- **CANVAS designs (EG-64)** leave for later rounds: an image uploaded in
+  the editor and not
   saved within 7 days is swept, so a design left longer must re-upload it
   (the save says `UPLOAD_NOT_FOUND`); an image's pixel size isn't checked against the 1600px the browser shrinks
-  to; and the template engine is still there, to be removed.
+  to; the security allowlist is in three places (see "Invitation
+  designs"); and the template engine is still there, to be removed (Round 7).
+- **Link previews need the share hosts set up** (DNS, Render custom domains,
+  `SHARE_BASE_URL`; see "Link previews and share links"); until then every
+  link previews as the site's default. The frontend still builds the Memory
+  Hub's share link itself, and the personal `/rsvp?token=` link in emails
+  stays on the frontend, so neither gets the event's preview. One IP's 600
+  previews per 5 minutes is in-memory and per instance, and a preview tool
+  fetching from few addresses at scale could reach it (it then shows the
+  default, never an error).
 
 ---
 
@@ -6824,8 +7048,9 @@ anything that contradicts them.
   step for the invitation purchase path. Drop it (and `isAvailable`, which
   follows `status`) once Round B has removed that path.
 
-- **Cover photo vs invitation design:** after the pilot, the cover photo
-  becomes the event's image OUTSIDE the event (invite emails, and share
-  previews on WhatsApp and social media), and the invitation design is
-  what guests see INSIDE the event, on their page. Each has one job; they
-  never compete.
+- **Cover photo vs invitation design:** superseded in EG-64 Round 6
+  (2026-11): outside the event the design's rendered card comes first, in
+  invite emails and link previews, and the cover image is the preview only
+  when there is no card (see "Link previews and share links"). It once
+  said the cover would be the image outside the event and the design the
+  one inside; revisit it here if that is wanted again.

@@ -51,6 +51,11 @@ const TOKEN_PATH_RULES: RegExp[] = [
   /(\/ticket-purchase\/confirm\/)(?!:)[^/?#\s"']+/gi,
   /(\/api\/public-events\/)(?!:)[^/?#\s"']+/gi,
   /(\/api\/memory-hub\/)(?!:|guest-view\b|guest-upload-signature\b|guest-items\b)[^/?#\s"']+/gi,
+  // A share link (share-preview.router.ts): /r/<code> (a text's short link,
+  // which opens the invitation) and /e/<shareToken>, as a request's own path
+  // or after a host. Not any "/e/" inside a path: a Cloudinary folder
+  // (<env>/t/<tenant>/e/<event>/…) keeps its event id.
+  /((?<=^|https?:\/\/[^/\s"'<>]{1,253})\/[re]\/)(?!:)[^/?#\s"']+/gim,
 ];
 
 const TEXT_RULES: Array<[RegExp, string]> = [

@@ -70,8 +70,9 @@ export type EmailBlock =
   // like every other block; the breaks become <br> only after escaping.
   | { kind: 'message'; text: string }
   // Full-bleed image across the 600px card. `width`/`height` are the
-  // source's own dimensions, used only for the aspect ratio.
-  | { kind: 'image'; src: string; alt: string; width: number | null; height: number | null }
+  // source's own dimensions, used only for the aspect ratio. `href` makes
+  // the image a link (the invitation's design: the guest's own invitation).
+  | { kind: 'image'; src: string; alt: string; width: number | null; height: number | null; href?: string }
   // Labelled groups of lines (one per invited day).
   | { kind: 'details'; groups: { heading: string | null; lines: string[] }[] }
   // A one-time code, large and spaced.
@@ -137,9 +138,11 @@ const blockHtml = (block: EmailBlock): string => {
       );
     case 'image': {
       const height = block.width && block.height ? Math.round((CARD_WIDTH * block.height) / block.width) : null;
-      return row(
+      const img =
         `<img src="${escapeHtml(block.src)}" width="${CARD_WIDTH}"${height ? ` height="${height}"` : ''} alt="${escapeHtml(block.alt)}" ` +
-          `style="display:block;border:0;outline:none;width:100%;max-width:${CARD_WIDTH}px;height:auto;">`,
+        `style="display:block;border:0;outline:none;width:100%;max-width:${CARD_WIDTH}px;height:auto;">`;
+      return row(
+        block.href ? `<a href="${escapeHtml(block.href)}" target="_blank" style="display:block;text-decoration:none;">${img}</a>` : img,
         '0 0 28px'
       );
     }

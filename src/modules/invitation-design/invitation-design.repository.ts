@@ -82,6 +82,14 @@ export const invitationDesignRepository = {
   findActiveByEventId: (eventId: string, db: Db = prisma) =>
     db.invitationDesign.findFirst({ where: { eventId, isArchived: false } }),
 
+  // Emails (invite-dispatch.service.ts): the row and its rendered card's
+  // public id and status (a card shows only while ATTACHED).
+  findActiveForEmail: (eventId: string, db: Db = prisma) =>
+    db.invitationDesign.findFirst({
+      where: { eventId, isArchived: false },
+      include: { pngStoredFile: { select: { publicId: true, status: true } } },
+    }),
+
   // The organiser's view: the row and its rendered card's file.
   findActiveWithRender: (eventId: string, db: Db = prisma) =>
     db.invitationDesign.findFirst({ where: { eventId, isArchived: false }, include: WITH_RENDER }),

@@ -71,6 +71,8 @@ import { customTierRouter, tenantCustomTierRouter } from './modules/custom-tier/
 import { customTierRequestRouter, adminCustomTierRequestRouter } from './modules/custom-tier/custom-tier-request.router.js';
 import { eventTemplateRouter, eventGrantRouter } from './modules/event-grant/event-grant.router.js';
 import { assertSmsProviderConfigValid } from './shared/messaging/sms-provider.js';
+import { assertShareUrlConfigValid } from './shared/utils/share-url.util.js';
+import sharePreviewRouter from './modules/share-preview/share-preview.router.js';
 
 // ─────────────────────────────────────────
 //  FEATURE FLAGS
@@ -94,6 +96,14 @@ assertFrontendUrlConfigured();
 //  other value stops the app here. See shared/messaging/sms-provider.ts.
 // ─────────────────────────────────────────
 assertSmsProviderConfigValid();
+
+// ─────────────────────────────────────────
+//  SHARE_BASE_URL
+//  Optional: the share host's origin (share-url.util.ts). Unset or blank
+//  keeps today's frontend links; set to anything but an origin stops the
+//  app here, before a text carries a broken link.
+// ─────────────────────────────────────────
+assertShareUrlConfigValid();
 
 const app: Application = express();
 
@@ -416,6 +426,15 @@ app.use('/api/admin/event-templates', eventTemplateRouter);
 app.use('/api/admin/event-grants', eventGrantRouter);
 // Starter designs, made and published by the super admin (global 404 for anyone else).
 app.use('/api/admin/invitation-starters', adminInvitationStarterRouter);
+
+// ─────────────────────────────────────────
+//  SHARE LINKS (the share host, SHARE_BASE_URL)
+//  /r/:code (a text's short link) and /e/:shareToken (a public event's
+//  link): the event's link preview, then on to the frontend. At the root,
+//  not under /api: these are the links people paste. STEERING "Link
+//  previews".
+// ─────────────────────────────────────────
+app.use('/', sharePreviewRouter);
 
 // ─────────────────────────────────────────
 //  404 HANDLER

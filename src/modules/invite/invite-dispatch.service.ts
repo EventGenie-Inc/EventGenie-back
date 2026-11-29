@@ -23,6 +23,7 @@ import {
   type InviteEmailDesign,
 } from './invite-message.util.js';
 import { invitationDesignRepository } from '../invitation-design/invitation-design.repository.js';
+import { usableCardFile } from '../invitation-design/design-card-image.util.js';
 import { userRepository } from '../user/user.repository.js';
 import {
   REMINDER_COOLDOWN_HOURS,
@@ -248,7 +249,8 @@ export interface DispatchContext {
   // Fallback only — used when a guest has no live invited day left.
   dateLabel: string | null;
   rsvpDeadline: Date | null;
-  // The event's active design (an UPLOAD is shown in the email).
+  // The event's active design (an UPLOAD's image or a CANVAS card is shown
+  // in the email; toEmailDesign).
   design: InviteEmailDesign | null;
   // The email's Reply-To — see resolveReplyTo.
   organiserEmail: string | null;
@@ -271,6 +273,22 @@ export const resolveReplyTo = async (event: { tenantId: string; createdByUserId:
   return null;
 };
 
+type EmailDesignRow = NonNullable<Awaited<ReturnType<typeof invitationDesignRepository.findActiveForEmail>>>;
+
+// The design as the email builders take it (invite-message.util.ts). A
+// CANVAS design carries its rendered card's public id only while the file is
+// ATTACHED; without one the emails go out with no card, as with no design,
+// and that is logged once per batch, by event id only (no guest, no file).
+export const toEmailDesign = (eventId: string, design: EmailDesignRow | null): InviteEmailDesign | null => {
+  if (!design) return null;
+  if (design.kind === 'CANVAS') {
+    const card = usableCardFile(design.pngStoredFile);
+    if (!card) console.warn(`[invites] event ${eventId}'s design has no rendered card; its emails go without it`);
+    return { kind: 'CANVAS', imageUrl: null, width: null, height: null, altText: design.altText, cardPublicId: card?.publicId ?? null, format: design.format };
+  }
+  return { kind: design.kind, imageUrl: design.imageUrl, width: design.width, height: design.height, altText: design.altText };
+};
+
 // Loaded once per batch, never per guest: at most three small queries
 // whatever the batch size.
 const buildDispatchContext = async (event: {
@@ -285,7 +303,7 @@ const buildDispatchContext = async (event: {
   // A switched-off invitationDesigns feature means no design image in any
   // email; the saved design itself is left alone.
   const [design, organiserEmail] = await Promise.all([
-    isFeatureEnabled('invitationDesigns') ? invitationDesignRepository.findActiveByEventId(event.id) : Promise.resolve(null),
+    isFeatureEnabled('invitationDesigns') ? invitationDesignRepository.findActiveForEmail(event.id) : Promise.resolve(null),
     resolveReplyTo(event),
   ]);
   return {
@@ -295,7 +313,7 @@ const buildDispatchContext = async (event: {
     hostName: event.hostName,
     dateLabel: formatEarliestDay(event.eventDays),
     rsvpDeadline: event.rsvpDeadline,
-    design,
+    design: toEmailDesign(event.id, design),
     organiserEmail,
   };
 };

@@ -6,6 +6,7 @@ import { formatFromHeader, sanitizeDisplayName, sanitizeHeaderText } from '../..
 import { inviteSenderAddress, type InlineImage, type OutgoingEmail, type OutgoingEmailWithImages } from '../../shared/messaging/email.engine.js';
 import { frontendUrl } from '../../shared/utils/frontend-url.util.js';
 import { QR_DISPLAY_WIDTH } from '../../shared/utils/qr-code.util.js';
+import { cardSize, cloudinaryJpegUrl } from '../invitation-design/design-card-image.util.js';
 import { formatGuestDate, formatGuestDateShort, formatGuestTime } from '../../shared/utils/guest-date.util.js';
 
 // Domain-aware content builders — this is where "invite"/"event"/"RSVP
@@ -77,13 +78,20 @@ const dayGroups = (days: InviteDayLine[], fallbackDateLabel: string | null) => {
 // ─────────────────────────────────────────
 //  THE INVITATION DESIGN IN THE EMAIL
 //
-//  Only an UPLOAD design is shown (a TEMPLATE is drawn by the frontend and
-//  has no image to send). The stored imageUrl is a Cloudinary delivery URL
-//  already checked by invitation-design-validation.util.ts; it is rewritten
-//  to an explicit JPEG, 1200px wide (2x for the 600px column), never
-//  upscaled. Never f_auto: email image proxies (Gmail's especially) fetch
-//  with their own Accept header and get a format the reader may not show.
-//  A URL not in the expected shape is left out rather than sent as is.
+//  An UPLOAD design's image or a CANVAS design's rendered card, in the same
+//  place, linking to the guest's own invitation (the button's link). A
+//  TEMPLATE is drawn by the frontend and has no image to send. Never SVG,
+//  and never f_auto: email image proxies (Gmail's especially) fetch with
+//  their own Accept header and get a format the reader may not show.
+//    UPLOAD  the stored imageUrl, a Cloudinary delivery URL already checked
+//            by invitation-design-validation.util.ts, rewritten to an
+//            explicit JPEG 1200px wide (2x for the 600px column), never
+//            upscaled. A URL not in the expected shape is left out.
+//    CANVAS  the rendered card (pngStoredFileId), built from its public id
+//            in this account's cloud: a JPEG exactly 1200px wide (the card
+//            is 1080), automatic quality. A missing card (cardPublicId
+//            null: no file, or one no longer ATTACHED) means no image, as
+//            with no design; invite-dispatch.service.ts logs it.
 // ─────────────────────────────────────────
 export interface InviteEmailDesign {
   kind: InvitationDesignKind;
@@ -91,9 +99,14 @@ export interface InviteEmailDesign {
   width: number | null;
   height: number | null;
   altText: string | null;
+  // CANVAS only: the rendered card's Cloudinary public id (null when the
+  // card is missing) and the design's format, for the card's proportions.
+  cardPublicId?: string | null;
+  format?: string | null;
 }
 
 export const EMAIL_DESIGN_TRANSFORM = 'f_jpg,w_1200,c_limit';
+export const EMAIL_CARD_TRANSFORM = 'f_jpg,q_auto,w_1200,c_scale';
 
 const CLOUDINARY_IMAGE_UPLOAD = /^(https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\/)(.+)$/;
 
@@ -102,11 +115,21 @@ export const emailDesignImageUrl = (imageUrl: string): string | null => {
   return match ? `${match[1]}${EMAIL_DESIGN_TRANSFORM}/${match[2]}` : null;
 };
 
-const designBlock = (design: InviteEmailDesign | null, eventName: string): EmailBlock[] => {
-  if (design?.kind !== 'UPLOAD' || !design.imageUrl) return [];
-  const src = emailDesignImageUrl(design.imageUrl);
-  if (!src) return [];
-  return [{ kind: 'image', src, alt: design.altText?.trim() || `Invitation to ${eventName}`, width: design.width, height: design.height }];
+export const emailCardImageUrl = (cardPublicId: string): string | null => cloudinaryJpegUrl(cardPublicId, EMAIL_CARD_TRANSFORM);
+
+const designAlt = (design: InviteEmailDesign, eventName: string): string => design.altText?.trim() || `Invitation to ${eventName}`;
+
+const designBlock = (design: InviteEmailDesign | null, eventName: string, href: string): EmailBlock[] => {
+  if (design?.kind === 'UPLOAD' && design.imageUrl) {
+    const src = emailDesignImageUrl(design.imageUrl);
+    return src ? [{ kind: 'image', src, alt: designAlt(design, eventName), width: design.width, height: design.height, href }] : [];
+  }
+  if (design?.kind === 'CANVAS' && design.cardPublicId) {
+    const src = emailCardImageUrl(design.cardPublicId);
+    const size = cardSize(design.format);
+    return src ? [{ kind: 'image', src, alt: designAlt(design, eventName), width: size?.width ?? null, height: size?.height ?? null, href }] : [];
+  }
+  return [];
 };
 
 // ─────────────────────────────────────────
@@ -181,7 +204,7 @@ const buildGuestEmail = (
     { kind: 'eyebrow', text: eyebrow },
     { kind: 'title', text: input.eventName },
     ...hostLine(input),
-    ...designBlock(input.design, input.eventName),
+    ...designBlock(input.design, input.eventName, input.rsvpLink),
     ...extra,
     { kind: 'details', groups: dayGroups(input.days, input.fallbackDateLabel) },
     { kind: 'button', label: 'Open your e-velope', href: input.rsvpLink },

@@ -1,7 +1,6 @@
 import crypto from 'crypto';
 import { inviteRepository } from './invite.repository.js';
 import { isUniqueViolationOn } from '../../shared/utils/prisma-error.util.js';
-import { frontendUrl } from '../../shared/utils/frontend-url.util.js';
 
 // ─────────────────────────────────────────
 //  SHORT LINKS FOR TEXT MESSAGES
@@ -35,7 +34,9 @@ export const generateShortCode = (): string => {
 // unknown code without a query.
 export const isShortCodeShaped = (value: string): boolean => new RegExp(`^[A-Za-z0-9]{${SHORT_CODE_LENGTH}}$`).test(value);
 
-export const shortLinkFor = (code: string): string => frontendUrl(`/r/${code}`);
+// <SHARE_BASE_URL>/r/<code> when the share host is set (its link preview
+// shows the event), else <FRONTEND_BASE_URL>/r/<code> (share-url.util.ts).
+export { shortLinkFor } from '../../shared/utils/share-url.util.js';
 
 export const inviteShortCodeService = {
   // The invite's code, created now if it has none. `existing` is the code
