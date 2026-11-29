@@ -1,4 +1,5 @@
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import { type NextFunction, type Request, type Response } from 'express';
 import { hashToken } from '../../modules/auth/device-token.util.js';
 import { normalizeEmail } from '../utils/email.util.js';
 import {
@@ -633,6 +634,51 @@ export const shortLinkLimiter = rateLimit({
     status: 'error',
     message: 'Too many requests. Please wait a few minutes and try again.',
   },
+});
+
+// ─────────────────────────────────────────
+//  RATE LIMITERS — LINK PREVIEWS (GET /r/:code, GET /e/:shareToken)
+//
+//  Every open of a shared link passes through the preview page, people and
+//  preview tools alike, so neither limiter ever refuses: over a limit the
+//  request is marked (res.locals.sharePreviewLimited) and the router answers
+//  429 with the DEFAULT preview, looked up from nothing, that still sends
+//  the person on to the frontend, where the link opens as it does today.
+//  - SHARE_PREVIEWS_PER_IP_PER_5_MIN (600, the gallery's and the public
+//    view's number): a room on one venue Wi-Fi opening the same link, and a
+//    preview tool's own fetchers. Bounds load only.
+//  - SHARE_PREVIEW_FAILURES_PER_IP_PER_15_MIN (30, as the short-link
+//    lookup's): links that named no live event. A preview names the event
+//    a code belongs to, so it must never be a faster way to test codes than
+//    POST /api/rsvp/short-link. Counted by requestWasSuccessful, from
+//    res.locals.sharePreviewFound, since every answer is a 200 page.
+// ─────────────────────────────────────────
+export const SHARE_PREVIEWS_PER_IP_PER_5_MIN = 600;
+export const SHARE_PREVIEW_FAILURES_PER_IP_PER_15_MIN = 30;
+
+const markSharePreviewLimited = (_req: Request, res: Response, next: NextFunction): void => {
+  res.locals['sharePreviewLimited'] = true;
+  next();
+};
+
+export const sharePreviewLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: SHARE_PREVIEWS_PER_IP_PER_5_MIN,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `share-preview-ip:${ipKeyGenerator(req.ip ?? 'unknown')}`,
+  handler: markSharePreviewLimited,
+});
+
+export const sharePreviewFailureLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: SHARE_PREVIEW_FAILURES_PER_IP_PER_15_MIN,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  requestWasSuccessful: (_req, res) => res.locals['sharePreviewFound'] === true,
+  keyGenerator: (req) => `share-preview-fail:${ipKeyGenerator(req.ip ?? 'unknown')}`,
+  handler: markSharePreviewLimited,
 });
 
 // ─────────────────────────────────────────
