@@ -1,4 +1,5 @@
-import { type EventDayLocationType, type InvitationDesignKind } from '@prisma/client';
+import { type EventDayLocationType } from '@prisma/client';
+import { type DesignKind } from '../invitation-design/design-kinds.js';
 import { ONLINE_VENUE_LABEL } from '../event-day/event-day-venue.util.js';
 import { SMS_SINGLE_PART_LIMIT, gsmLength, toGsmText, truncateGsm } from '../../shared/messaging/sms-segments.util.js';
 import { renderEmail, type EmailBlock } from '../../shared/messaging/email-layout.js';
@@ -79,22 +80,24 @@ const dayGroups = (days: InviteDayLine[], fallbackDateLabel: string | null) => {
 //  THE INVITATION DESIGN IN THE EMAIL
 //
 //  An UPLOAD design's image or a CANVAS design's rendered card, in the same
-//  place, linking to the guest's own invitation (the button's link). A
-//  TEMPLATE is drawn by the frontend and has no image to send. Never SVG,
-//  and never f_auto: email image proxies (Gmail's especially) fetch with
-//  their own Accept header and get a format the reader may not show.
+//  place, linking to the guest's own invitation (the button's link). Never
+//  SVG, and never f_auto: email image proxies (Gmail's especially) fetch
+//  with their own Accept header and get a format the reader may not show.
+//  Both are shown 600px wide (the column), and neither is ever enlarged.
 //    UPLOAD  the stored imageUrl, a Cloudinary delivery URL already checked
 //            by invitation-design-validation.util.ts, rewritten to an
-//            explicit JPEG 1200px wide (2x for the 600px column), never
-//            upscaled. A URL not in the expected shape is left out.
+//            explicit JPEG at most 1200px wide (2x for the 600px column),
+//            never upscaled (c_limit). A URL not in the expected shape is
+//            left out.
 //    CANVAS  the rendered card (pngStoredFileId), built from its public id
-//            in this account's cloud: a JPEG exactly 1200px wide (the card
-//            is 1080), automatic quality. A missing card (cardPublicId
-//            null: no file, or one no longer ATTACHED) means no image, as
-//            with no design; invite-dispatch.service.ts logs it.
+//            in this account's cloud: a JPEG at its real width, 1080px
+//            (c_limit at 1080: never enlarged), automatic quality. A
+//            missing card (cardPublicId null: no file, or one no longer
+//            ATTACHED) means no image, as with no design;
+//            invite-dispatch.service.ts logs it.
 // ─────────────────────────────────────────
 export interface InviteEmailDesign {
-  kind: InvitationDesignKind;
+  kind: DesignKind;
   imageUrl: string | null;
   width: number | null;
   height: number | null;
@@ -106,7 +109,7 @@ export interface InviteEmailDesign {
 }
 
 export const EMAIL_DESIGN_TRANSFORM = 'f_jpg,w_1200,c_limit';
-export const EMAIL_CARD_TRANSFORM = 'f_jpg,q_auto,w_1200,c_scale';
+export const EMAIL_CARD_TRANSFORM = 'f_jpg,q_auto,w_1080,c_limit';
 
 const CLOUDINARY_IMAGE_UPLOAD = /^(https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\/)(.+)$/;
 

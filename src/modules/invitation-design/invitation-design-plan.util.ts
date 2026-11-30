@@ -17,8 +17,8 @@ import { CANVAS_ERROR_CODES } from './canvas-design.constants.js';
 //  it stays on the guests' invitations after a downgrade; the organiser
 //  sees it as not editable, with this message.
 //
-//  The template engine (TEMPLATE, UPLOAD) is not gated: every plan had it,
-//  and it is removed in a later round.
+//  An UPLOAD design (the organiser's own image) is not gated: every plan
+//  has it.
 // ─────────────────────────────────────────
 
 export const canvasNotOnPlanMessage = (plan: Pick<ResolvedPlan, 'name' | 'customTier'>): string =>

@@ -19,7 +19,6 @@ const base = {
   maxDocumentBytesPerEvent: 500 * MB,
   maxDocumentBytesPerFile: 5 * MB,
   emailEnabled: true,
-  dragDropBuilder: false,
   isAvailable: true,
 };
 
@@ -112,7 +111,6 @@ export const TRIAL_VALUES = {
   smsEnabled: false,
   vendorMarketplace: true,
   memoryHubEnabled: true,
-  dragDropBuilder: false,
   guestExportEnabled: true,
   publicEventsEnabled: true,
   paidTicketingEnabled: false,

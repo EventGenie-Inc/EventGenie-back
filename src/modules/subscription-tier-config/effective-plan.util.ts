@@ -61,7 +61,6 @@ export const PLAN_SWITCH_KEYS = [
   'smsEnabled',
   'vendorMarketplace',
   'memoryHubEnabled',
-  'dragDropBuilder',
   'guestExportEnabled',
   'publicEventsEnabled',
   'paidTicketingEnabled',

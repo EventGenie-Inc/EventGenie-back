@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { parseClientDateTime } from '../../shared/utils/date-input.util.js';
 import { GUEST_NOT_AWAITING_APPROVAL, INVITE_TOKEN_USABLE } from '../registration-approval/registration-approval-gate.util.js';
 import { type Prisma } from '@prisma/client';
+import { ACTIVE_DESIGN } from '../invitation-design/design-kinds.js';
 
 // The client or a transaction: the scheduled-reminder worker claims and
 // releases cooldowns inside its own transaction.
@@ -181,8 +182,9 @@ export const inviteRepository = {
             // validate(), which projects it through toGuestDesign. A CANVAS
             // design's document is the organiser's only and never read here
             // (up to 200KB per validate); its rendered card's file gives its URL.
+            // A row of a retired kind isn't found (design-kinds.ts): no design.
             invitationDesigns: {
-              where: { isArchived: false },
+              where: ACTIVE_DESIGN,
               take: 1,
               omit: { document: true },
               include: { pngStoredFile: { select: { publicId: true, format: true } } },

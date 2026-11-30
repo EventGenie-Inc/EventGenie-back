@@ -65,7 +65,6 @@ const BASE_CONFIG = {
   smsEnabled: false,
   vendorMarketplace: false,
   memoryHubEnabled: false,
-  dragDropBuilder: false,
   guestExportEnabled: false,
   publicEventsEnabled: false,
   paidTicketingEnabled: false,

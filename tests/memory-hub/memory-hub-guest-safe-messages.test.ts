@@ -53,7 +53,6 @@ const upsertTierConfig = (tier: 'SPARK' | 'CELEBRATE', memoryHubEnabled: boolean
       smsEnabled: false,
       vendorMarketplace: false,
       memoryHubEnabled,
-      dragDropBuilder: false,
       guestExportEnabled: false,
     },
     update: { memoryHubEnabled, maxMemoryHubBytesPerEvent },

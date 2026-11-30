@@ -5,8 +5,10 @@ import { type CustomTierRow } from './custom-tier.types.js';
 type Db = Prisma.TransactionClient | typeof prisma;
 
 // The BIGINT byte limits leave this file as plain numbers (see
-// CustomTierRow). Read custom tiers only through this repository.
-const toPlain = (row: CustomTier): CustomTierRow => ({
+// CustomTierRow). dragDropBuilder, a setting nothing ever used, is left out
+// (its column stays until the design clean-up migration drops it). Read
+// custom tiers only through this repository.
+const toPlain = ({ dragDropBuilder: _unused, ...row }: CustomTier): CustomTierRow => ({
   ...row,
   maxMemoryHubBytesPerEvent: row.maxMemoryHubBytesPerEvent === null ? null : Number(row.maxMemoryHubBytesPerEvent),
   maxDocumentBytesPerEvent: row.maxDocumentBytesPerEvent === null ? null : Number(row.maxDocumentBytesPerEvent),

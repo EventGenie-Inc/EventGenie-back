@@ -601,8 +601,9 @@ has a record, and is deleted only through it** (`src/modules/storage/`).
   no `StoredFile` (an unmatched legacy item) gets a legacy row first
   (`storedFileService.ensureRecorded` / `requestItemFiles`).
 - **Only the current file is kept.** Replacing or clearing a cover (the
-  event form, the full update), a design (or switching it to a template)
-  or a feedback logo requests the old file's deletion with the save. A
+  event form, the full update), an uploaded design (or switching it to a
+  CANVAS design) or a feedback logo requests the old file's deletion with
+  the save. A
   CANVAS design's save requests its replaced card and every image of the
   event's design it no longer uses; switching away from CANVAS, or resetting
   to default, requests all of them. A
@@ -987,18 +988,21 @@ and the days, displayed at 600px with the design's alt text (else
 "Invitation to <event>"), and **links to the guest's own invitation** (the
 button's link). Until 2026-11 the UPLOAD image was a bare image, not a link.
 - **UPLOAD:** its stored URL rewritten to an explicit JPEG
-  (`f_jpg,w_1200,c_limit`). A URL not in the Cloudinary `image/upload` shape
-  is left out, never sent as it is.
+  (`f_jpg,w_1200,c_limit`: at most 1200 wide, never enlarged). A URL not in
+  the Cloudinary `image/upload` shape is left out, never sent as it is.
 - **CANVAS:** the rendered card (`pngStoredFileId`), built from its public
-  id in this account's cloud: `f_jpg,q_auto,w_1200,c_scale/<publicId>.jpg`
-  (the card is 1080 wide, scaled to exactly 1200), the height from the
-  format (4:5 or 9:16). **Never the SVG.** A card counts only while its
+  id in this account's cloud: `f_jpg,q_auto,w_1080,c_limit/<publicId>.jpg`,
+  the card at its real width (1080), **never enlarged** (a "limit" resize,
+  as for an UPLOAD; until 2026-11 it was scaled up to 1200), the height
+  from the format (4:5 or 9:16). **Never the SVG.** A card counts only while its
   StoredFile is ATTACHED (`design-card-image.util.ts`'s `usableCardFile`);
   with no file, or one requested for deletion or deleted, the email goes
   without a card, exactly as with no design, and
   `invite-dispatch.service.ts`'s `toEmailDesign` logs it once per batch by
   event id only (no guest, no file).
-- **TEMPLATE designs are never shown in email.**
+- **Both are shown 600px wide** (the email's column), whatever their size.
+- A leftover TEMPLATE row (until the clean-up migration) is no design: the
+  email goes without one.
 
 **Never `f_auto` in email**: image proxies fetch with their own `Accept`
 header. The announcement and cancellation emails carry no design.
@@ -3357,10 +3361,11 @@ events); the route's `duplicate` scopes the source and calls it.
   questions included), registration settings (email domains, cap, closing
   date, plus-ones, auto-approve), Memory Hub settings (title, description,
   opening; a public hub gets its own new share link), the invitation
-  design (a template as it is; an upload as a copied file; a CANVAS design
+  design (an upload as a copied file; a CANVAS design
   with its card and every image as copied files, its document and SVG
   naming the copies, and only onto a plan with `invitationDesignsEnabled`:
-  otherwise the copy has the default design and `designNotOnPlan` is true),
+  otherwise the copy has the default design and `designNotOnPlan` is true;
+  a leftover TEMPLATE row is no design, so it isn't copied),
   the cover (an upload as a copied file, an external link as it is).
 - **Files** are new files in the copy's own folder with their own
   StoredFile rows (see "Storage"), copied before the transaction. One
@@ -5474,34 +5479,45 @@ accept per token hash and per IP (failures only).
 ### Invitation designs
 
 An event has at most one active `InvitationDesign` (a partial unique
-index in its migration, since Prisma can't express one): a **TEMPLATE**
-(a frontend-defined template, `templateId` + `templateVersion`, plus the
-organiser's `overrides`), an **UPLOAD** (an image in the event's own
-Cloudinary folder) or a **CANVAS** design (the organiser's own, made in the
-editor; below). Switching kind rewrites the same row; a CHECK constraint
-keeps each kind's columns and nothing else
+index in its migration, since Prisma can't express one): an **UPLOAD** (an
+image in the event's own Cloudinary folder) or a **CANVAS** design (the
+organiser's own, made in the editor; below). Switching kind rewrites the
+same row; a CHECK constraint keeps each kind's columns and nothing else
 (`20261126090000_canvas_designs`). Guests get it as `design` on
 `GET /api/rsvp/validate` and **nowhere else** (the public event view has
 never sent it), through the explicit projection in
 `invitation-design-guest.util.ts`.
 
-**The editor (CANVAS) is the design system** (EG-64): new design work is
-built on it, its starter designs and its card. **The template engine
-(TEMPLATE, UPLOAD) is the old one**, kept working as it was, on every plan,
-until Round 7 removes it; nothing new depends on it. Its own rules (the
-template font allowlist, overrides, template versions) are under "Invitation
-designs: the template engine".
+**CANVAS is the design system** (EG-64): the editor, its starter designs and
+its card. It is the only one: the old template engine (kind TEMPLATE,
+frontend-drawn templates with the organiser's overrides) was removed from
+the code in 2026-11. An UPLOAD is the organiser's own finished image, not a
+design system.
 
-**The security allowlist exists in three places until Round 7 consolidates
-them:** the backend's cleaner and validator
-(`canvas-svg-sanitiser.util.ts`, `canvas-document-validation.util.ts`,
-`canvas-path.util.ts`, canonical), the editor's
-`design-editor/engine/design-rules.ts`, and the guest page's cleaner
-(`shared/design-svg/guest-design-svg.ts`). **Any change to what a design may
-contain (an element, an attribute, a style property, a value's shape)
-touches all three in the same piece of work**, backend first. One missed
-means the editor saves what the server refuses, or the guest page strips
-what the server kept.
+**The retired kind, until the clean-up migration.** The database still has
+the TEMPLATE enum value and its columns (`templateId`, `templateVersion`,
+`overrides`), and `dragDropBuilder` on `SubscriptionTierConfig` and
+`CustomTier`, until the clean-up migration drops them (branch
+`chore/design-cleanup-migration`, deployed after the code, once
+`scripts/sql/design-cleanup-check.sql` has been run on each environment).
+Until then no code reads them, and:
+- **saving kind TEMPLATE is 422 `DESIGN_KIND_RETIRED`**, on every plan;
+- **a stored TEMPLATE row is no design**: every read of an event's design
+  matches `ACTIVE_DESIGN` (`design-kinds.ts`: UPLOAD and CANVAS only), so
+  guests get `design: null`, the organiser's GET shows nothing, duplication
+  doesn't copy it, emails and link previews go without it, and a save
+  archives it and writes a new row.
+
+**The security allowlist is one file**, `design-allowlist.json` (see
+"Invitation designs: the allowlist file"). **Any change to what a design
+may contain (an element, a key, an attribute, a style property, a font, a
+cap, a value's shape) starts there**, backend first, then the frontend's
+copy, in the same piece of work. The frontend's editor
+(`design-editor/engine/design-rules.ts`) and guest page cleaner
+(`shared/design-svg/guest-design-svg.ts`) must apply the same rules: where
+they still hold their own lists rather than reading the copy, they change
+in the same piece of work too. One missed means the editor saves what the
+server refuses, or the guest page strips what the server kept.
 
 ### Invitation designs: CANVAS (the editor)
 
@@ -5526,7 +5542,7 @@ with the contact wording; the free-trial wording while `payments` is off).
 **Reading and resetting never need it.** After a downgrade the saved
 design stays: guests keep seeing it, the organiser's GET shows it with
 `editable: false` and that message as `notEditableReason`, saving is
-refused and resetting to default works. The template engine isn't gated.
+refused and resetting to default works. An UPLOAD isn't gated.
 
 **The document** (`canvas-document-validation.util.ts`) is an allowlist
 over Fabric's own `toObject` output: `{ version, objects, background?,
@@ -5545,8 +5561,10 @@ it); fonts only the ten below; text drawn at least **36 units** (12px on a
 360px card: `fontSize` times its scale and its group's); images only by URL,
 and only this event's own DESIGN_ASSET files in our Cloudinary account
 (`<env>/t/<tenant>/e/<event>/design-asset/<uuid>`, no transformation or
-query). **Limits:** 100 elements (the button's parts and a background image
-count), 10 images, 200 KB serialised. Contrast is the editor's job (it
+query). **Limits** (the allowlist file's `caps`): 100 elements (the
+button's parts and a background image count), 10 images, 200 KB
+serialised. The element types, their keys and each key's rule are the
+file's `document` section. Contrast is the editor's job (it
 warns); the server doesn't check it. `hasRsvpButton` is worked out from
 the document, never sent.
 
@@ -5568,7 +5586,7 @@ is stripped and logged as `attribute:d`.
 (`canvas-svg-sanitiser.util.ts`): DOMPurify on jsdom, as an allowlist,
 parsed with the HTML parser (the one the guest page inlines it with; a
 DOCTYPE's entities are never expanded), only the single root `<svg>` kept.
-Elements: svg, g, defs, clipPath, linearGradient, radialGradient, stop,
+What it keeps is the allowlist file's `svg` section. Elements: svg, g, defs, clipPath, linearGradient, radialGradient, stop,
 rect, circle, ellipse, line, polyline, polygon, path, text, tspan, image;
 a removed element goes with its content. Never: script, style,
 foreignObject, use, a, iframe, animation elements, filters, patterns,
@@ -5604,10 +5622,10 @@ deletion in it (see "Storage").
 
 **Fonts: the self-hosted ten** (all SIL Open Font License), Fraunces,
 Inter, Poppins, Playfair Display, Cormorant Garamond, Montserrat, Lora, DM
-Serif Display, Great Vibes, Dancing Script: `CANVAS_FONT_ALLOWLIST`
-(`canvas-design.constants.ts`, canonical). The frontend holds an exact
-copy; change the backend first, then the frontend, in the same piece of
-work. Not the template engine's `INVITATION_FONT_ALLOWLIST`.
+Serif Display, Great Vibes, Dancing Script: the allowlist file's `fonts`
+(read as `CANVAS_FONT_ALLOWLIST`, `canvas-design.constants.ts`). They are
+the only fonts a design may use. Every entry is spelled as Google Fonts
+spells it; removing one breaks re-saving every design that uses it.
 
 The routes (behind `invitationDesigns`, `requireEventAdmin`, tenant-scoped):
 
@@ -5618,7 +5636,9 @@ GET    /api/events/:eventId/invitation-design
 PUT    /api/events/:eventId/invitation-design
        { kind: 'CANVAS', format: '4:5' | '9:16', document, documentVersion (whole, ≥ 1),
          svg, pngPublicId, envelopeColor: '#RRGGBB', sealColor: '#RRGGBB', altText (1–300) }
+       or { kind: 'UPLOAD', imageUrl, cloudinaryPublicId, width, height, altText? }
        → 200 the same shape as GET
+       { kind: 'TEMPLATE', ... } → 422 DESIGN_KIND_RETIRED (any plan); another kind → 422
 DELETE /api/events/:eventId/invitation-design     → 200 { data: null }   (reset to default: archived, any plan)
 POST   /api/events/:eventId/invitation-design/canvas-upload-signature
        { purpose: 'ASSET' | 'RENDER' } → 200 the usual upload signature (60 / 5 min per user)
@@ -5851,35 +5871,49 @@ Render service (Render issues its certificate), then `SHARE_BASE_URL` set on
 that service. Set the variable last: until it is set nothing changes, and set
 before the domain resolves, new texts would carry a link that doesn't open.
 
-### Invitation designs: the template engine
+### Invitation designs: the allowlist file
 
-The old design system, kept working until Round 7 removes it (see
-"Invitation designs"). These rules apply to it alone.
+**What a CANVAS design may contain is one JSON file,
+`src/modules/invitation-design/design-allowlist.json`** (canonical here).
+The frontend keeps a **byte-identical copy**, like this file: change the
+backend copy first, then copy it over unchanged, in the same piece of
+work; never edit only one. Check with `cmp` on the two files, or compare
+their SHA-256 (`shasum -a 256`, `Get-FileHash`): no difference means in
+sync. If you find the two differ, say so before relying on either. (Git
+may check a file out with CRLF line endings on Windows: compare copies
+checked out the same way.)
 
-**The font allowlist exists in both repos and must always change
-together.** The backend copy is `INVITATION_FONT_ALLOWLIST`
-(`src/modules/invitation-design/invitation-design-fonts.ts`, canonical);
-the frontend holds an exact copy. Change the backend first, then the
-frontend, in the same piece of work. A font the frontend offers but the
-backend lacks is a 422 on save; one the backend allows but the frontend
-never loads falls back to a system font on a guest's card. Every entry
-must be a Google Fonts family, spelled as Google spells it. A template
-that uses a new font adds it here first. Removing a font breaks re-saving
-every design that already uses it.
+It holds:
+- `formats`: the width and each format's height (`4:5` 1350, `9:16` 1920).
+  The format names are also pinned in code and by the database's CHECK, so
+  a new format needs a migration first.
+- `fonts`: the ten fonts (see "Invitation designs: CANVAS").
+- `caps`: `elements`, `images`, `documentBytes`, `svgBytes` (cleaned),
+  `svgInputBytes` (as sent), `pathBytes`, `minTextUnits`.
+- `document`: the top-level keys, `commonKeys`, each element type's own
+  keys (`elements`), and the RSVP button (`rsvpButton`: its type, role,
+  most parts and part types, and keys). A key's rule is a named rule,
+  `{ "number": [min, max] }`, `{ "oneOf": [...] }` or
+  `{ "plainText": maxCharacters }`.
+- `svg`: the elements kept, the elements always removed
+  (`forbiddenElements`), every attribute kept with its rule, and every
+  style property kept with its rule.
+- `valueRules`: the rules that need code (the colour, Fabric version, id,
+  dash array, path data and image URL checks for the document; the safe
+  value, namespace, id, transform, paint, clip reference, font, path data,
+  image link and RSVP marker checks for the SVG), **named and described
+  there as documentation**, implemented in
+  `canvas-document-validation.util.ts`, `canvas-svg-sanitiser.util.ts` and
+  `canvas-path.util.ts`.
 
-**No free-form CSS, ever.** An override is
-`{ elements: { [elementId]: { color?, backgroundColor?, fontFamily?,
-fontSize?, text? } } }` and nothing else: colours `#rrggbb` only, fonts
-from the allowlist, `fontSize` a number within the global range, `text`
-plain and bounded. Every unknown key, at any level, is a 422 and never
-silently dropped. A new styleable property is a new named, validated
-key, never a pass-through string.
-
-**Template versions never change once saved.** A saved design pins
-`templateId` + `templateVersion`; the frontend must keep rendering every
-version it has ever shipped exactly as it was, because saved overrides
-name element ids and assume that version's layout. A changed layout is a
-new version number, never an edit to an existing one.
+The document validator (`createCanvasDocumentValidator`) and the SVG cleaner
+(`createCanvasSvgCleaner`) build their configuration from it, through
+`design-allowlist.ts`, which checks the file's shape at load. **A broken
+file stops the app** rather than loosening a check: a missing or
+non-numeric cap, an unknown section, a format the database doesn't allow,
+a rule name the code doesn't implement, or a documented rule the code
+lacks. A new value rule is code first (backend and frontend), then its
+name in the file.
 
 ### Dates
 
@@ -6497,7 +6531,8 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
     with a plain-text part, every user value escaped, the sender name
     sanitised, no "RSVP" in a subject, the design image for UPLOAD and the
     rendered card for CANVAS in the same four emails (its URL, alt and link
-    to the invitation, no card when its file is missing, never a TEMPLATE;
+    to the invitation, at its real width and never enlarged, no card when
+    its file is missing, none for a leftover TEMPLATE row;
     `design-card-email.test.ts`), and every URL built from
     `FRONTEND_BASE_URL`.
   - **Link previews and share links** (`tests/share-preview/`,
@@ -6516,8 +6551,12 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
     (`canvas-*.test.ts`, fixtures from Fabric 7.4.0's own output in
     `canvas-fixtures.ts`): every document refusal, every SVG attack payload
     removed while a real export passes unchanged, the rendered card's checks,
-    the plan gate per plan and pass, a downgrade, the guest shape, and the
-    files through replacement, deletion, the purge and duplication.
+    the plan gate per plan and pass, a downgrade, the guest shape, the
+    files through replacement, deletion, the purge and duplication, and a
+    retired TEMPLATE (refused as `DESIGN_KIND_RETIRED`; a leftover row is
+    no design and a save archives it). The allowlist file
+    (`design-allowlist.test.ts`): a font or a cap changed in it changes what
+    the validator and the cleaner accept, and a broken file stops the app.
   - **Starter designs** (`tests/invitation-starter/`): super admin only with
     every change audit-logged, Round 1's checks with the starter's own
     images, publish/delete/retire rules, the organisers' list (published
@@ -7025,8 +7064,15 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
   the editor and not
   saved within 7 days is swept, so a design left longer must re-upload it
   (the save says `UPLOAD_NOT_FOUND`); an image's pixel size isn't checked against the 1600px the browser shrinks
-  to; the security allowlist is in three places (see "Invitation
-  designs"); and the template engine is still there, to be removed (Round 7).
+  to; and the frontend's editor and guest page cleaner don't yet build
+  their rules from their copy of the allowlist file (see "Invitation
+  designs").
+- **The design clean-up migration is pending** (branch
+  `chore/design-cleanup-migration`, not merged): it deletes TEMPLATE rows,
+  drops `templateId`, `templateVersion`, `overrides`, the TEMPLATE enum value
+  and `dragDropBuilder`. It waits for `scripts/sql/design-cleanup-check.sql`
+  on each environment. Until it is deployed the code tolerates TEMPLATE rows
+  (see "Invitation designs").
 - **Link previews need the share hosts set up** (DNS, Render custom domains,
   `SHARE_BASE_URL`; see "Link previews and share links"); until then every
   link previews as the site's default. The frontend still builds the Memory

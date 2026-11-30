@@ -3,10 +3,11 @@ import { Prisma } from '@prisma/client';
 type Db = Prisma.TransactionClient | typeof prisma;
 import prisma from '../../shared/prisma/prisma.client.js';
 import { type StoredDesignColumns } from './invitation-design.types.js';
+import { ACTIVE_DESIGN, ACTIVE_RETIRED_KIND } from './design-kinds.js';
 
-// The CANVAS columns, all empty: every TEMPLATE and UPLOAD write clears
-// them, so a CANVAS design switched back to a template or an upload passes
-// the migration's CHECK (20261126090000_canvas_designs).
+// The CANVAS columns, all empty: every UPLOAD write clears them, so a
+// CANVAS design switched to an upload passes the migration's CHECK
+// (20261126090000_canvas_designs).
 const NO_CANVAS = {
   document: Prisma.DbNull,
   documentVersion: null,
@@ -18,31 +19,16 @@ const NO_CANVAS = {
   hasRsvpButton: null,
 };
 
-// Every column for EVERY kind, every time: switching kind rewrites the
-// same row and must null the other kinds' columns (the migration's CHECK
+// Every column for BOTH kinds, every time: switching kind rewrites the
+// same row and must null the other kind's columns (the migration's CHECK
 // constraint refuses a row that keeps both). A nullable Json column is
-// cleared with Prisma.DbNull, not null.
+// cleared with Prisma.DbNull, not null. A row is only ever rewritten from
+// UPLOAD or CANVAS (a retired kind's row is archived instead:
+// archiveRetiredKinds), so the retired kind's columns are already empty.
 const columnsFor = (data: StoredDesignColumns) => {
-  if (data.kind === 'TEMPLATE') {
-    return {
-      kind: 'TEMPLATE' as const,
-      templateId: data.templateId,
-      templateVersion: data.templateVersion,
-      overrides: data.overrides as unknown as Prisma.InputJsonValue,
-      imageUrl: null,
-      cloudinaryPublicId: null,
-      width: null,
-      height: null,
-      altText: null,
-      ...NO_CANVAS,
-    };
-  }
   if (data.kind === 'UPLOAD') {
     return {
       kind: 'UPLOAD' as const,
-      templateId: null,
-      templateVersion: null,
-      overrides: Prisma.DbNull,
       imageUrl: data.imageUrl,
       cloudinaryPublicId: data.cloudinaryPublicId,
       width: data.width,
@@ -53,9 +39,6 @@ const columnsFor = (data: StoredDesignColumns) => {
   }
   return {
     kind: 'CANVAS' as const,
-    templateId: null,
-    templateVersion: null,
-    overrides: Prisma.DbNull,
     imageUrl: null,
     cloudinaryPublicId: null,
     width: null,
@@ -78,24 +61,32 @@ const WITH_RENDER = { pngStoredFile: { select: { publicId: true, format: true } 
 // Scoping: InvitationDesign has no tenantId of its own. Every caller has
 // already passed the event through eventService's tenant-scoped gate
 // (transitive scoping, see STEERING), so these take a trusted eventId.
+// "Active" is ACTIVE_DESIGN (design-kinds.ts): a row of a retired kind is
+// never found, as if the event had no design.
 export const invitationDesignRepository = {
   findActiveByEventId: (eventId: string, db: Db = prisma) =>
-    db.invitationDesign.findFirst({ where: { eventId, isArchived: false } }),
+    db.invitationDesign.findFirst({ where: { eventId, ...ACTIVE_DESIGN } }),
 
   // Emails (invite-dispatch.service.ts): the row and its rendered card's
   // public id and status (a card shows only while ATTACHED).
   findActiveForEmail: (eventId: string, db: Db = prisma) =>
     db.invitationDesign.findFirst({
-      where: { eventId, isArchived: false },
+      where: { eventId, ...ACTIVE_DESIGN },
       include: { pngStoredFile: { select: { publicId: true, status: true } } },
     }),
 
   // The organiser's view: the row and its rendered card's file.
   findActiveWithRender: (eventId: string, db: Db = prisma) =>
-    db.invitationDesign.findFirst({ where: { eventId, isArchived: false }, include: WITH_RENDER }),
+    db.invitationDesign.findFirst({ where: { eventId, ...ACTIVE_DESIGN }, include: WITH_RENDER }),
 
-  // storedFileId: the UPLOAD's StoredFile, null for a TEMPLATE or a CANVAS
-  // (whose rendered card is pngStoredFileId, in its columns).
+  // Before a save writes a new row: an active row of a retired kind (the
+  // template engine's, until the clean-up migration) is archived, so the
+  // partial unique index lets the new one in. It has no files to release.
+  archiveRetiredKinds: (eventId: string, userId: string, db: Db = prisma) =>
+    db.invitationDesign.updateMany({ where: { eventId, ...ACTIVE_RETIRED_KIND }, data: { isArchived: true, updatedBy: userId } }),
+
+  // storedFileId: the UPLOAD's StoredFile, null for a CANVAS (whose
+  // rendered card is pngStoredFileId, in its columns).
   update: (id: string, userId: string, data: StoredDesignColumns, storedFileId: string | null, db: Db = prisma) =>
     db.invitationDesign.update({
       where: { id },

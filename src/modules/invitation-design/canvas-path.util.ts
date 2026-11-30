@@ -34,8 +34,9 @@ export const isFabricPathData = (value: unknown): boolean =>
 // a command and a number, and before a sign or a point).
 const TOKEN = /\s*,?\s*([MLHVCSQTAZmlhvcsqtaz]|[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/y;
 
-export const isSvgPathData = (value: string): boolean => {
-  if (Buffer.byteLength(value, 'utf8') > CANVAS_PATH_MAX_BYTES) return false;
+// maxBytes: the allowlist's caps.pathBytes (the cleaner passes its own).
+export const isSvgPathData = (value: string, maxBytes: number = CANVAS_PATH_MAX_BYTES): boolean => {
+  if (Buffer.byteLength(value, 'utf8') > maxBytes) return false;
   const text = value.trim();
   if (text.length === 0) return false;
   TOKEN.lastIndex = 0;

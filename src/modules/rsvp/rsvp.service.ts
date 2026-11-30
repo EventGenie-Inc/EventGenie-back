@@ -395,8 +395,8 @@ export const rsvpService = {
           })),
         },
       },
-      // The invitation card's design: null, a template + overrides, or an
-      // uploaded image. Guest-safe projection (toGuestDesign): no ids,
+      // The invitation card's design: null, an uploaded image or the
+      // editor's design. Guest-safe projection (toGuestDesign): no ids,
       // audit fields or Cloudinary publicId.
       design: isFeatureEnabled('invitationDesigns') ? toGuestDesign(invite.event.invitationDesigns[0]) : null,
       isExpired,

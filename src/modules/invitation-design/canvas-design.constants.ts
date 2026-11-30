@@ -1,75 +1,51 @@
+import { CANVAS_FORMAT_NAMES, DESIGN_ALLOWLIST, type CanvasFormat } from './design-allowlist.js';
+
 // ─────────────────────────────────────────
 //  CANVAS DESIGNS — the organiser's own invitation, made in the browser's
 //  editor (Fabric.js) and saved as three things: the design document (the
 //  editor's JSON, the organiser's only), an SVG of the card (cleaned here,
 //  what guests see) and a rendered PNG (email and share previews).
 //
-//  STEERING "Invitation designs". Dependency-free, so the frontend can copy
-//  the font list and the numbers as they are.
+//  STEERING "Invitation designs". What a design may contain (formats,
+//  fonts, caps, element keys, SVG elements and attributes) is in
+//  design-allowlist.json, which the frontend copies byte for byte; the
+//  names below are read from it for the code that only needs a number.
 // ─────────────────────────────────────────
+
+export { CANVAS_FORMAT_NAMES, type CanvasFormat };
 
 // Both formats are 1080 canvas units wide; the height is the format's.
-export const CANVAS_WIDTH = 1080;
-export const CANVAS_FORMATS = { '4:5': 1350, '9:16': 1920 } as const;
-export type CanvasFormat = keyof typeof CANVAS_FORMATS;
+export const CANVAS_WIDTH = DESIGN_ALLOWLIST.formats.width;
+export const CANVAS_FORMATS: Readonly<Record<CanvasFormat, number>> = DESIGN_ALLOWLIST.formats.heights;
 
 export const isCanvasFormat = (value: unknown): value is CanvasFormat =>
-  typeof value === 'string' && Object.prototype.hasOwnProperty.call(CANVAS_FORMATS, value);
+  typeof value === 'string' && (CANVAS_FORMAT_NAMES as readonly string[]).includes(value);
+
+// The only families a CANVAS design may use, self-hosted by the frontend
+// (all SIL Open Font License), spelled as Google Fonts spells them.
+// Removing one breaks re-saving every design that uses it.
+export const CANVAS_FONT_ALLOWLIST: readonly string[] = DESIGN_ALLOWLIST.fonts;
 
 // ─────────────────────────────────────────
-//  FONTS — the only families a CANVAS design may use, self-hosted by the
-//  frontend (all SIL Open Font License). The frontend holds an exact copy;
-//  the two change together, backend first. Spelled as Google Fonts spells
-//  them. Removing one breaks re-saving every design that uses it.
-//
-//  Not the template engine's INVITATION_FONT_ALLOWLIST
-//  (invitation-design-fonts.ts), which stays as it is until the template
-//  engine is removed.
-// ─────────────────────────────────────────
-export const CANVAS_FONT_ALLOWLIST = [
-  'Fraunces',
-  'Inter',
-  'Poppins',
-  'Playfair Display',
-  'Cormorant Garamond',
-  'Montserrat',
-  'Lora',
-  'DM Serif Display',
-  'Great Vibes',
-  'Dancing Script',
-] as const;
-export type CanvasFont = (typeof CANVAS_FONT_ALLOWLIST)[number];
-
-// ─────────────────────────────────────────
-//  LIMITS
+//  LIMITS (the file's caps, plus the body fields', which aren't design content)
 // ─────────────────────────────────────────
 
-// 12px on a 360px-wide card (the narrowest a guest sees it): 1080 / 360 * 12.
-// The size a text is DRAWN at: its fontSize times its vertical scale (and
-// its group's, for the RSVP button's label).
-export const CANVAS_MIN_TEXT_UNITS = 36;
-// A heading can't be wider than the card anyway past this.
-export const CANVAS_MAX_TEXT_UNITS = 600;
-
-export const CANVAS_MAX_ELEMENTS = 100;
-export const CANVAS_MAX_IMAGES = 10;
+export const CANVAS_MIN_TEXT_UNITS = DESIGN_ALLOWLIST.caps.minTextUnits;
+export const CANVAS_MAX_ELEMENTS = DESIGN_ALLOWLIST.caps.elements;
+export const CANVAS_MAX_IMAGES = DESIGN_ALLOWLIST.caps.images;
 // The document as sent, serialised. Images are URLs, never embedded data.
-export const CANVAS_DOCUMENT_MAX_BYTES = 200 * 1024;
+export const CANVAS_DOCUMENT_MAX_BYTES = DESIGN_ALLOWLIST.caps.documentBytes;
 // The cleaned SVG, as stored and served.
-export const CANVAS_SVG_MAX_BYTES = 300 * 1024;
+export const CANVAS_SVG_MAX_BYTES = DESIGN_ALLOWLIST.caps.svgBytes;
 // The SVG as the browser sends it, before cleaning: refused unread above
-// this, so cleaning never parses something enormous. Fabric's export of a
-// 100-element card is far below it.
-export const CANVAS_SVG_INPUT_MAX_BYTES = 1024 * 1024;
+// this, so cleaning never parses something enormous.
+export const CANVAS_SVG_INPUT_MAX_BYTES = DESIGN_ALLOWLIST.caps.svgInputBytes;
+// One path's drawing (an icon, an illustration), serialised: its document
+// `path` as JSON, and its SVG `d`. Larger belongs in an image.
+export const CANVAS_PATH_MAX_BYTES = DESIGN_ALLOWLIST.caps.pathBytes;
 
-export const CANVAS_TEXT_MAX_CHARS = 1000;
 export const CANVAS_ALT_TEXT_MAX_CHARS = 300;
 export const CANVAS_DOCUMENT_VERSION_MAX = 1000;
-
-// One path's drawing (an icon, an illustration), serialised: its document
-// `path` as JSON, and its SVG `d`. The location pin is under 1KB; a detailed
-// illustration a few KB. Larger belongs in an image.
-export const CANVAS_PATH_MAX_BYTES = 20 * 1024;
 
 // ─────────────────────────────────────────
 //  ERROR CODES (HttpError.code). Every refusal of a CANVAS save is 422 with
@@ -108,4 +84,7 @@ export const CANVAS_ERROR_CODES = {
   RENDER_TOO_LARGE: 'DESIGN_RENDER_TOO_LARGE',
   // An upload signature for something the route doesn't sign.
   UPLOAD_PURPOSE_INVALID: 'DESIGN_UPLOAD_PURPOSE_INVALID',
+  // A save of the retired template engine's kind (TEMPLATE), any plan
+  // (invitation-design-validation.util.ts).
+  KIND_RETIRED: 'DESIGN_KIND_RETIRED',
 } as const;

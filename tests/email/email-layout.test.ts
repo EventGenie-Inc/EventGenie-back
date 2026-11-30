@@ -199,13 +199,10 @@ describe('the uploaded design image', () => {
     expect(buildInviteEmail(input({ design: upload({ altText: null }) })).html).toContain('alt="Invitation to Garden Party"');
   });
 
-  it('is absent for a TEMPLATE design, no design, or a URL not on Cloudinary', () => {
-    const template = buildInviteEmail(input({
-      design: { kind: 'TEMPLATE', imageUrl: CLOUDINARY, width: 1200, height: 1500, altText: 'x' },
-    })).html;
+  it('is absent for no design, or a URL not on Cloudinary', () => {
     const none = buildInviteEmail(input({ design: null })).html;
     const foreign = buildInviteEmail(input({ design: upload({ imageUrl: 'https://evil.example.test/a.png' }) })).html;
-    for (const html of [template, none, foreign]) {
+    for (const html of [none, foreign]) {
       expect(html).not.toContain('res.cloudinary.com');
       expect(html).not.toContain('evil.example.test');
     }

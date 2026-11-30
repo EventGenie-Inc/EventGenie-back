@@ -14,7 +14,7 @@ import {
 } from '../helpers/fixtures.js';
 
 // ─────────────────────────────────────────
-//  INVITATION DESIGNS (V1) — guest projection on GET /api/rsvp/validate
+//  INVITATION DESIGNS — guest projection on GET /api/rsvp/validate
 //
 //  `design` must be an explicit allowlist: exact key sets, so a column
 //  added to InvitationDesign later cannot start reaching guests unnoticed.
@@ -55,19 +55,6 @@ describe('rsvp validate() — invitation design projection', () => {
     expect(result.design).toBeNull();
   }, 30000);
 
-  it('TEMPLATE: exactly kind, templateId, templateVersion, overrides', async () => {
-    const { event, organiser, invite } = await setup();
-    const overrides = { elements: { 'host-names': { color: '#1f2937', text: 'Sarah & Tom' } } };
-    await prisma.invitationDesign.create({
-      data: { eventId: event.id, kind: 'TEMPLATE', templateId: 'wedding', templateVersion: 3, overrides, createdBy: organiser.id, updatedBy: organiser.id },
-    });
-
-    const { design } = await rsvpService.validate(invite.token);
-    expect(Object.keys(design ?? {}).sort()).toEqual(['kind', 'overrides', 'templateId', 'templateVersion']);
-    expect(design).toEqual({ kind: 'TEMPLATE', templateId: 'wedding', templateVersion: 3, overrides });
-    for (const f of INTERNAL_FIELDS) expect(design).not.toHaveProperty(f);
-  }, 30000);
-
   it('UPLOAD: exactly kind, imageUrl, width, height, altText (no publicId)', async () => {
     const { event, organiser, invite } = await setup();
     await prisma.invitationDesign.create({
@@ -89,7 +76,12 @@ describe('rsvp validate() — invitation design projection', () => {
   it('an archived design is not shown to guests', async () => {
     const { event, organiser, invite } = await setup();
     await prisma.invitationDesign.create({
-      data: { eventId: event.id, kind: 'TEMPLATE', templateId: 'wedding', templateVersion: 1, overrides: { elements: {} }, isArchived: true, createdBy: organiser.id, updatedBy: organiser.id },
+      data: {
+        eventId: event.id, kind: 'UPLOAD',
+        imageUrl: 'https://res.cloudinary.com/demo/image/upload/v1/eventgenie/t/invitation-designs/e/old.png',
+        cloudinaryPublicId: 'eventgenie/t/invitation-designs/e/old',
+        width: 1080, height: 1350, isArchived: true, createdBy: organiser.id, updatedBy: organiser.id,
+      },
     });
     expect((await rsvpService.validate(invite.token)).design).toBeNull();
   }, 30000);

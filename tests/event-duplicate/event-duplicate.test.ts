@@ -10,6 +10,7 @@ import { sentEmails, clearSentEmails } from '../helpers/sent-emails.js';
 import { fakeSms } from '../helpers/fake-sms.js';
 import { subscriptionTierConfigRepository } from '../../src/modules/subscription-tier-config/subscription-tier-config.repository.js';
 import { guestRepository } from '../../src/modules/guest/guest.repository.js';
+import { addLeftoverTemplateDesign } from '../helpers/design-card.js';
 
 // ─────────────────────────────────────────
 //  DUPLICATING AN EVENT — POST /api/events/:id/duplicate
@@ -338,19 +339,19 @@ describe('POST /api/events/:id/duplicate — what is copied', () => {
     expect(await prisma.storedFile.findUniqueOrThrow({ where: { id: source.design!.fileId } })).toMatchObject({ status: 'ATTACHED', eventId: source.event.id });
   }, 60_000);
 
-  it('a template design is copied as a template', async () => {
+  // Until the clean-up migration: a leftover row of the retired template
+  // engine is no design (design-kinds.ts), so the copy has the default.
+  it('a leftover TEMPLATE design is not copied: the copy has no design', async () => {
     const source = await buildSource({ withFiles: false });
-    await prisma.invitationDesign.create({
-      data: { eventId: source.event.id, kind: 'TEMPLATE', templateId: 'classic', templateVersion: 2, overrides: { elements: { title: { color: '#112233' } } }, ...audit() },
-    });
-    const res = await duplicate(source.event.id, { name: 'Template', firstDate: NEW_FIRST });
+    await addLeftoverTemplateDesign(source.event.id, admin.id);
+    const res = await duplicate(source.event.id, { name: 'Leftover template', firstDate: NEW_FIRST });
     expect(res.status).toBe(201);
     const copy = await loadCopy(res.body.data.id);
-    expect(copy.invitationDesigns.map((d) => [d.kind, d.templateId, d.templateVersion, d.overrides])).toEqual([
-      ['TEMPLATE', 'classic', 2, { elements: { title: { color: '#112233' } } }],
-    ]);
-    expect(copy.coverImageUrl).toBeNull();
-    expect(res.body.data.duplication).toMatchObject({ coverCopied: false, coverMissing: false, designCopied: true });
+    expect(copy.invitationDesigns).toEqual([]);
+    expect(await prisma.invitationDesign.count({ where: { eventId: copy.id } })).toBe(0);
+    expect(res.body.data.duplication).toMatchObject({ designCopied: false, designMissing: false, designNotOnPlan: false });
+    // The source keeps its row, untouched.
+    expect(await prisma.invitationDesign.count({ where: { eventId: source.event.id, kind: 'TEMPLATE', isArchived: false } })).toBe(1);
   }, 60_000);
 
   it('a deadline the shift leaves in the past is left empty and reported', async () => {
