@@ -286,7 +286,10 @@ export const toEmailDesign = (eventId: string, design: EmailDesignRow | null): I
     if (!card) console.warn(`[invites] event ${eventId}'s design has no rendered card; its emails go without it`);
     return { kind: 'CANVAS', imageUrl: null, width: null, height: null, altText: design.altText, cardPublicId: card?.publicId ?? null, format: design.format };
   }
-  return { kind: design.kind, imageUrl: design.imageUrl, width: design.width, height: design.height, altText: design.altText };
+  // The read finds UPLOAD and CANVAS only (design-kinds.ts); anything else
+  // is no design.
+  if (design.kind !== 'UPLOAD') return null;
+  return { kind: 'UPLOAD', imageUrl: design.imageUrl, width: design.width, height: design.height, altText: design.altText };
 };
 
 // Loaded once per batch, never per guest: at most three small queries

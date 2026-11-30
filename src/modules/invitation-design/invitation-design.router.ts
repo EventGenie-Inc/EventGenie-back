@@ -19,7 +19,7 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
   } catch (err) { next(err); }
 });
 
-// PUT — create or replace (TEMPLATE, UPLOAD or CANVAS)
+// PUT — create or replace (UPLOAD or CANVAS; a retired kind is 422 DESIGN_KIND_RETIRED)
 router.put('/', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;

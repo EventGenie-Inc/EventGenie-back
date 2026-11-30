@@ -25,11 +25,14 @@ const templateIds: string[] = [];
 
 const asSuper = () => headersFor(superAdmin);
 
-const TEMPLATE_DESIGN = {
-  kind: 'TEMPLATE',
-  templateId: 'wedding',
-  templateVersion: 1,
-  overrides: { elements: { 'host-names': { color: '#1f2937', fontFamily: 'Great Vibes', fontSize: 72, text: 'e-velope' } } },
+// A design body for the tenant's attempts (refused as a missing event
+// before anything in it is read).
+const UPLOAD_DESIGN = {
+  kind: 'UPLOAD',
+  imageUrl: 'https://res.cloudinary.com/demo/image/upload/v1/x.jpg',
+  cloudinaryPublicId: 'x',
+  width: 1080,
+  height: 1350,
 };
 
 // What the browser does with a signature: upload to Cloudinary (here, the
@@ -148,9 +151,9 @@ describe("a template's invitation design", () => {
     expect(got.status).toBe(200);
     expect(got.body.data.cloudinaryPublicId).toBe(image.publicId);
 
-    // Switching to a template design requests the uploaded image's deletion.
-    const toTemplate = await request(app).put(url).set(asSuper()).send(TEMPLATE_DESIGN);
-    expect(toTemplate.status).toBe(200);
+    // Resetting to the default design requests the uploaded image's deletion.
+    const reset = await request(app).delete(url).set(asSuper());
+    expect(reset.status).toBe(200);
     expect((await prisma.storedFile.findUniqueOrThrow({ where: { publicId: image.publicId } })).status).toBe('DELETE_REQUESTED');
   }, 30_000);
 
@@ -162,7 +165,8 @@ describe("a template's invitation design", () => {
 
     expect((await request(app).get(url).set(tenant())).status).toBe(404);
     expect((await request(app).post(`${url}/upload-signature`).set(tenant()).send({})).status).toBe(404);
-    expect((await request(app).put(url).set(tenant()).send(TEMPLATE_DESIGN)).status).toBe(404);
+    expect((await request(app).put(url).set(tenant()).send(UPLOAD_DESIGN)).status).toBe(404);
+    expect((await request(app).delete(url).set(tenant())).status).toBe(404);
     expect((await request(app).post('/api/uploads/signature').set(tenant()).send({ purpose: 'EVENT_COVER', eventId: id })).status).toBe(404);
     expect((await request(app).get(`/api/events/${id}`).set(tenant())).status).toBe(404);
     expect((await request(app).get('/api/events').set(tenant())).body.data.map((e: { id: string }) => e.id)).not.toContain(id);

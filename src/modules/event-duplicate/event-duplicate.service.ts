@@ -290,8 +290,6 @@ export const eventDuplicateService = {
         if (designFile) copiedFileIds.push(designFile.fileId);
         summary.designCopied = !!designFile;
         summary.designMissing = !designFile;
-      } else if (design?.kind === 'TEMPLATE') {
-        summary.designCopied = true;
       } else if (design?.kind === 'CANVAS') {
         // Only onto a plan with invitation designs (the copy's own: the
         // tenant's plan, raised by a grant's feature set); otherwise the copy
@@ -465,17 +463,7 @@ export const eventDuplicateService = {
           ...audit,
         });
 
-        if (design?.kind === 'TEMPLATE') {
-          await eventDuplicateRepository.createDesign(tx, {
-            eventId: newEventId,
-            kind: 'TEMPLATE',
-            templateId: design.templateId,
-            templateVersion: design.templateVersion,
-            ...(design.overrides !== null && { overrides: design.overrides as Prisma.InputJsonValue }),
-            isArchived: false,
-            ...audit,
-          });
-        } else if (design?.kind === 'UPLOAD' && designFile) {
+        if (design?.kind === 'UPLOAD' && designFile) {
           await eventDuplicateRepository.createDesign(tx, {
             eventId: newEventId,
             kind: 'UPLOAD',

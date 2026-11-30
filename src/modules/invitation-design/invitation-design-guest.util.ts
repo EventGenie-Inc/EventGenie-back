@@ -1,7 +1,7 @@
 import { type InvitationDesign } from '@prisma/client';
 import { requireCloudinaryConfig } from '../../shared/cloudinary/cloudinary.client.js';
 import { type CanvasFormat } from './canvas-design.constants.js';
-import { type GuestInvitationDesign, type InvitationOverrides } from './invitation-design.types.js';
+import { type GuestInvitationDesign } from './invitation-design.types.js';
 
 // A CANVAS design's rendered card, as a Cloudinary delivery URL built from
 // its StoredFile (this account's cloud, its public id, the format Cloudinary
@@ -29,18 +29,12 @@ export type GuestDesignRow = Omit<InvitationDesign, 'document'> & {
 // view never has). An explicit allowlist, never a spread of the row (STEERING
 // "Guest-facing responses"): no id, eventId, audit fields, isArchived or
 // cloudinaryPublicId, and for a CANVAS design never its document, only the
-// cleaned SVG. Kept apart from invitation-design.service.ts so the guest
-// modules don't import eventService just for this.
+// cleaned SVG. A row of any other kind (a retired one, which the guest read
+// already leaves out: design-kinds.ts) is no design. Kept apart from
+// invitation-design.service.ts so the guest modules don't import
+// eventService just for this.
 export const toGuestDesign = (design: GuestDesignRow | null | undefined): GuestInvitationDesign | null => {
   if (!design) return null;
-  if (design.kind === 'TEMPLATE') {
-    return {
-      kind: 'TEMPLATE',
-      templateId: design.templateId as string,
-      templateVersion: design.templateVersion as number,
-      overrides: design.overrides as unknown as InvitationOverrides,
-    };
-  }
   if (design.kind === 'CANVAS') {
     return {
       kind: 'CANVAS',
@@ -53,6 +47,7 @@ export const toGuestDesign = (design: GuestDesignRow | null | undefined): GuestI
       hasRsvpButton: design.hasRsvpButton === true,
     };
   }
+  if (design.kind !== 'UPLOAD') return null;
   return {
     kind: 'UPLOAD',
     imageUrl: design.imageUrl as string,

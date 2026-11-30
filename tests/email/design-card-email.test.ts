@@ -22,24 +22,24 @@ import {
   deleteTestGuest,
   prisma,
 } from '../helpers/fixtures.js';
-import { addCanvasDesign, addTemplateDesign, addUploadDesign, removeDesigns } from '../helpers/design-card.js';
+import { addCanvasDesign, addLeftoverTemplateDesign, addUploadDesign, removeDesigns } from '../helpers/design-card.js';
 import { createPublicEvent, cleanupPublicEventFixtures, register, freshEmail } from '../public-events/helpers.js';
 
 // ─────────────────────────────────────────
 //  THE DESIGN CARD IN EMAILS — a CANVAS design's rendered card appears in
 //  exactly the emails an UPLOAD design's image does (invitation, reminder,
 //  registration, its re-send), in the same place: a JPEG through a
-//  Cloudinary transformation 1200px wide, shown at 600px, automatic
-//  quality, with the design's alt text, linking to the guest's own
-//  invitation. Never SVG. A missing card (no file, or one no longer
-//  ATTACHED) means no card, logged by event id only. TEMPLATE designs
-//  never appear.
+//  Cloudinary transformation at its real width, at most 1080px and never
+//  enlarged (c_limit), shown at 600px, automatic quality, with the design's
+//  alt text, linking to the guest's own invitation. Never SVG. A missing
+//  card (no file, or one no longer ATTACHED) means no card, logged by event
+//  id only. A leftover row of the retired template engine is no design.
 // ─────────────────────────────────────────
 
 const CLOUD = 'democloud';
 const RSVP_LINK = 'https://frontend.example.test/rsvp?token=abc123';
 const CARD_ID = 'dev/t/tenant1/e/event1/design-render/0b6c';
-const CARD_SRC = `https://res.cloudinary.com/${CLOUD}/image/upload/f_jpg,q_auto,w_1200,c_scale/${CARD_ID}.jpg`;
+const CARD_SRC = `https://res.cloudinary.com/${CLOUD}/image/upload/f_jpg,q_auto,w_1080,c_limit/${CARD_ID}.jpg`;
 
 beforeEach(() => {
   vi.stubEnv('FRONTEND_BASE_URL', 'https://frontend.example.test');
@@ -96,7 +96,7 @@ const linkedImage = (href: string, src: string) =>
 
 describe('the CANVAS card, in every email that carries an UPLOAD image', () => {
   for (const [name, build] of Object.entries(BUILDERS)) {
-    it(`${name}: the card as a 1200px JPEG (auto quality) shown at 600px, its alt, linking to the invitation, as the UPLOAD image is`, () => {
+    it(`${name}: the card as a JPEG at its real 1080px, never enlarged (auto quality), shown at 600px, its alt, linking to the invitation, as the UPLOAD image is`, () => {
       const withUpload = build(input(upload)).html;
       expect(withUpload).toContain(linkedImage(RSVP_LINK, `https://res.cloudinary.com/${CLOUD}/image/upload/f_jpg,w_1200,c_limit/v1700000000/dev/upload-design.png`));
 
@@ -121,13 +121,11 @@ describe('the CANVAS card, in every email that carries an UPLOAD image', () => {
     expect(buildInviteEmail(input(canvas({ altText: null }))).html).toContain('alt="Invitation to Garden Party"');
   });
 
-  it('no card when the card is missing, and none for a TEMPLATE', () => {
-    const template: InviteEmailInput['design'] = { kind: 'TEMPLATE', imageUrl: upload!.imageUrl, width: 1200, height: 1500, altText: 'x' };
+  it('no card when the card is missing', () => {
     for (const build of Object.values(BUILDERS)) {
-      for (const html of [build(input(canvas({ cardPublicId: null }))).html, build(input(template)).html]) {
-        expect(html).not.toContain('res.cloudinary.com');
-        expect(html).not.toContain('<img src="https://res');
-      }
+      const html = build(input(canvas({ cardPublicId: null }))).html;
+      expect(html).not.toContain('res.cloudinary.com');
+      expect(html).not.toContain('<img src="https://res');
     }
   });
 });
@@ -177,7 +175,7 @@ describe('the card through dispatch', () => {
   it("the queued invitation and a reminder carry the event's own card, linking to the guest's own invitation", async () => {
     const o = await privateEvent();
     const { card } = await addCanvasDesign(o.event.id, o.tenant.id, o.organiser.id, { altText: 'Our navy card' });
-    const src = `https://res.cloudinary.com/${CLOUD}/image/upload/f_jpg,q_auto,w_1200,c_scale/${card!.publicId}.jpg`;
+    const src = `https://res.cloudinary.com/${CLOUD}/image/upload/f_jpg,q_auto,w_1080,c_limit/${card!.publicId}.jpg`;
 
     await inviteDispatchService.sendBulk(o.event.id, [o.guest.id], o.organiser.id, 'TENANT_ADMIN', o.tenant.id);
     expect(await emailSendWorker.runOnce({ eventId: o.event.id })).toMatchObject({ sent: 1 });
@@ -204,7 +202,7 @@ describe('the card through dispatch', () => {
     const res = await register(ev.shareToken, { email: freshEmail(), dayIds: [ev.dayIds[0]] });
     expect(res.status).toBe(201);
     const [html] = sentHtml();
-    expect(html).toContain(`/image/upload/f_jpg,q_auto,w_1200,c_scale/${card!.publicId}.jpg`);
+    expect(html).toContain(`/image/upload/f_jpg,q_auto,w_1080,c_limit/${card!.publicId}.jpg`);
   }, 60000);
 
   for (const [label, cardStatus] of [['no card file', null], ['a card requested for deletion', 'DELETE_REQUESTED'], ['a deleted card', 'DELETED']] as const) {
@@ -230,9 +228,17 @@ describe('the card through dispatch', () => {
     }, 60000);
   }
 
-  it('a TEMPLATE design never appears', async () => {
+  // Until the clean-up migration: a leftover row of the retired template
+  // engine is no design (design-kinds.ts), so the email goes without one.
+  it('a leftover TEMPLATE row is no design: the email goes without an image', async () => {
     const o = await privateEvent();
-    await addTemplateDesign(o.event.id, o.organiser.id);
-    expect(await reminderHtmlFor(o.event.id, o.invite.id)).not.toContain('res.cloudinary.com');
+    await addLeftoverTemplateDesign(o.event.id, o.organiser.id);
+    const ctx = await inviteEmailRendering.buildDispatchContext(
+      await prisma.event.findUniqueOrThrow({ where: { id: o.event.id }, include: { eventDays: true } })
+    );
+    expect(ctx.design).toBeNull();
+    const html = await reminderHtmlFor(o.event.id, o.invite.id);
+    expect(html).not.toContain('res.cloudinary.com');
+    expect(html).toContain('Open your e-velope');
   }, 60000);
 });

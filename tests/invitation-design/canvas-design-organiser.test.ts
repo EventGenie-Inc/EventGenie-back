@@ -10,6 +10,7 @@ import { signedUpload, storedFile } from '../helpers/storage.js';
 import { fakeCloudinary } from '../helpers/fake-cloudinary.js';
 import { createCustomTier, onCustomTier } from '../custom-tiers/custom-tier-fixtures.js';
 import { fabricDocument, fabricImage, fabricSvg } from './canvas-fixtures.js';
+import { addLeftoverTemplateDesign } from '../helpers/design-card.js';
 
 // ─────────────────────────────────────────
 //  CANVAS DESIGNS — the organiser's endpoints, over HTTP, and what guests
@@ -396,13 +397,14 @@ describe('a design\'s files', () => {
     expect((await put(o, canvasBody(forged, (await designRender(o)).publicId))).body.code).toBe('UPLOAD_NOT_FOUND');
   }, 60_000);
 
-  it('switching to a template releases the design\'s images and card', async () => {
+  it('switching to an uploaded image releases the design\'s images and card', async () => {
     const o = await organiserOn({ tier: 'ELEVATE' });
     const { image, render, body } = await validSave(o);
     expect((await put(o, body)).status).toBe(200);
-    const template = await put(o, { kind: 'TEMPLATE', templateId: 'wedding', templateVersion: 1, overrides: { elements: {} } });
-    expect(template.status).toBe(200);
-    expect(template.body.data).toMatchObject({ kind: 'TEMPLATE', document: null, svgMarkup: null, pngStoredFileId: null, editable: true });
+    const up = await signedUpload({ kind: 'INVITATION_DESIGN', tenantId: o.tenantId, eventId: o.eventId, uploadedBy: { userId: o.admin.id }, format: 'png' });
+    const upload = await put(o, { kind: 'UPLOAD', imageUrl: up.url, cloudinaryPublicId: up.publicId, width: 1080, height: 1350, altText: 'Card' });
+    expect(upload.status).toBe(200);
+    expect(upload.body.data).toMatchObject({ kind: 'UPLOAD', document: null, svgMarkup: null, pngStoredFileId: null, editable: true });
     expect((await storedFile(image.publicId)).status).toBe('DELETE_REQUESTED');
     expect((await storedFile(render.publicId)).status).toBe('DELETE_REQUESTED');
   }, 60_000);
@@ -472,13 +474,65 @@ describe('what guests receive', () => {
     }
   }, 60_000);
 
-  it('TEMPLATE and UPLOAD designs keep their shapes', async () => {
+  it('an UPLOAD design keeps its shape', async () => {
     const o = await organiserOn({ tier: 'ELEVATE' });
-    expect((await put(o, { kind: 'TEMPLATE', templateId: 'wedding', templateVersion: 2, overrides: { elements: {} } })).status).toBe(200);
-    expect(Object.keys((await guestDesign(o)) ?? {}).sort()).toEqual(['kind', 'overrides', 'templateId', 'templateVersion']);
-
     const up = await signedUpload({ kind: 'INVITATION_DESIGN', tenantId: o.tenantId, eventId: o.eventId, uploadedBy: { userId: o.admin.id }, format: 'png' });
     expect((await put(o, { kind: 'UPLOAD', imageUrl: up.url, cloudinaryPublicId: up.publicId, width: 1080, height: 1350, altText: 'Card' })).status).toBe(200);
     expect(Object.keys((await guestDesign(o)) ?? {}).sort()).toEqual(['altText', 'height', 'imageUrl', 'kind', 'width']);
+  }, 60_000);
+});
+
+// ── 7. The retired template engine's kind (until the clean-up migration) ──
+
+describe('a retired kind (TEMPLATE)', () => {
+  const OLD_TEMPLATE_BODY = { kind: 'TEMPLATE', templateId: 'wedding', templateVersion: 1, overrides: { elements: {} } };
+
+  it('saving one is 422 DESIGN_KIND_RETIRED on every plan, and writes nothing', async () => {
+    for (const tier of ['ELEVATE', 'SPARK'] as const) {
+      const o = await organiserOn({ tier });
+      for (const body of [OLD_TEMPLATE_BODY, { kind: 'TEMPLATE' }]) {
+        const res = await put(o, body);
+        expect(res.status).toBe(422);
+        expect(res.body.code).toBe('DESIGN_KIND_RETIRED');
+        expect(res.body.message).toMatch(/no longer available/);
+      }
+      expect(await prisma.invitationDesign.count({ where: { eventId: o.eventId } })).toBe(0);
+    }
+  }, 60_000);
+
+  it('a leftover row is no design: the organiser sees none, guests get none, and a reset leaves it be', async () => {
+    const o = await organiserOn({ tier: 'ELEVATE' });
+    const leftover = await addLeftoverTemplateDesign(o.eventId, o.admin.id);
+
+    const got = await request(app).get(url(o.eventId)).set(headersFor(o.admin));
+    expect(got.status).toBe(200);
+    expect(got.body.data).toBeNull();
+    expect(await guestDesign(o)).toBeNull();
+
+    const reset = await request(app).delete(url(o.eventId)).set(headersFor(o.admin));
+    expect(reset.status).toBe(200);
+    expect(reset.body.data).toBeNull();
+    expect(await prisma.invitationDesign.findUniqueOrThrow({ where: { id: leftover.id } })).toMatchObject({ kind: 'TEMPLATE', isArchived: false });
+  }, 60_000);
+
+  it('saving an upload or a CANVAS design over a leftover row archives it and writes the new design', async () => {
+    const forUpload = await organiserOn({ tier: 'SPARK' });
+    const leftUnderUpload = await addLeftoverTemplateDesign(forUpload.eventId, forUpload.admin.id);
+    const up = await signedUpload({ kind: 'INVITATION_DESIGN', tenantId: forUpload.tenantId, eventId: forUpload.eventId, uploadedBy: { userId: forUpload.admin.id }, format: 'png' });
+    const upload = await put(forUpload, { kind: 'UPLOAD', imageUrl: up.url, cloudinaryPublicId: up.publicId, width: 1080, height: 1350, altText: 'Card' });
+    expect(upload.status).toBe(200);
+    expect(upload.body.data.id).not.toBe(leftUnderUpload.id);
+    expect(await prisma.invitationDesign.findUniqueOrThrow({ where: { id: leftUnderUpload.id } })).toMatchObject({ kind: 'TEMPLATE', isArchived: true });
+    expect(await prisma.invitationDesign.findMany({ where: { eventId: forUpload.eventId, isArchived: false }, select: { kind: true } })).toEqual([{ kind: 'UPLOAD' }]);
+    expect(Object.keys((await guestDesign(forUpload)) ?? {}).sort()).toEqual(['altText', 'height', 'imageUrl', 'kind', 'width']);
+
+    const forCanvas = await organiserOn({ tier: 'ELEVATE' });
+    const leftUnderCanvas = await addLeftoverTemplateDesign(forCanvas.eventId, forCanvas.admin.id);
+    const { body } = await validSave(forCanvas);
+    const canvas = await put(forCanvas, body);
+    expect(canvas.status).toBe(200);
+    expect(canvas.body.data).toMatchObject({ kind: 'CANVAS', editable: true });
+    expect(await prisma.invitationDesign.findUniqueOrThrow({ where: { id: leftUnderCanvas.id } })).toMatchObject({ kind: 'TEMPLATE', isArchived: true });
+    expect(await prisma.invitationDesign.findMany({ where: { eventId: forCanvas.eventId, isArchived: false }, select: { kind: true } })).toEqual([{ kind: 'CANVAS' }]);
   }, 60_000);
 });

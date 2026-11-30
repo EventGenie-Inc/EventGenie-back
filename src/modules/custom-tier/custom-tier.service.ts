@@ -38,7 +38,6 @@ const SWITCH_LABELS: Record<(typeof PLAN_SWITCH_KEYS)[number], string> = {
   smsEnabled: 'SMS',
   vendorMarketplace: 'Vendor marketplace',
   memoryHubEnabled: 'Memory Hub',
-  dragDropBuilder: 'Drag and drop builder',
   guestExportEnabled: 'Guest list export',
   publicEventsEnabled: 'Public events',
   paidTicketingEnabled: 'Paid ticketing',

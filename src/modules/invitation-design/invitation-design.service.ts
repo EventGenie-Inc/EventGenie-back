@@ -17,7 +17,7 @@ import { invitationStarterService } from '../invitation-starter/invitation-start
 import { CANVAS_ERROR_CODES } from './canvas-design.constants.js';
 import { assertCanvasDesignsOnPlan, canDesignOn, canvasNotOnPlanMessage, designPlanFor } from './invitation-design-plan.util.js';
 import { designRenderUrl } from './invitation-design-guest.util.js';
-import { type CanvasDesignColumns, type PutInvitationDesignDto } from './invitation-design.types.js';
+import { type CanvasDesignColumns } from './invitation-design.types.js';
 import { type ResolvedPlan } from '../subscription-tier-config/effective-plan.util.js';
 
 type Tx = Prisma.TransactionClient;
@@ -30,13 +30,15 @@ type Tx = Prisma.TransactionClient;
 //  lookups), which 404 another tenant's event exactly like a missing one.
 //  SUPER_ADMIN passes through unscoped, as everywhere.
 //
-//  Three kinds share one active row per event:
-//    TEMPLATE, UPLOAD  the template engine: every plan, no tier gating.
-//                      Removed in a later round of EG-64; unchanged here.
-//    CANVAS            the editor's design: saving it, and signing its
-//                      uploads, need the plan setting invitationDesignsEnabled
-//                      (invitation-design-plan.util.ts). Reading it and
-//                      resetting to default never do.
+//  Two kinds share one active row per event (design-kinds.ts):
+//    UPLOAD  the organiser's own image: every plan, no tier gating.
+//    CANVAS  the editor's design: saving it, and signing its uploads, need
+//            the plan setting invitationDesignsEnabled
+//            (invitation-design-plan.util.ts). Reading it and resetting to
+//            default never do.
+//  The retired template engine's kind (TEMPLATE) is refused on save (422
+//  DESIGN_KIND_RETIRED), and a row of it left in the database is no design
+//  until the clean-up migration removes it.
 // ─────────────────────────────────────────
 
 // The same words the validator uses for an image signed for another event.
@@ -60,7 +62,7 @@ type DesignWithRender = NonNullable<Awaited<ReturnType<typeof invitationDesignRe
 // the rendered card's URL, and whether it may be edited on the event's
 // plan now. A CANVAS design saved before a downgrade stays (guests still see
 // it) but isn't editable: `notEditableReason` says why, in the plan's words.
-// TEMPLATE and UPLOAD designs are always editable (not gated).
+// UPLOAD designs are always editable (not gated).
 export const toOrganiserDesign = (row: DesignWithRender, plan: ResolvedPlan | null) => {
   const { pngStoredFile, ...design } = row;
   const editable = row.kind !== 'CANVAS' || canDesignOn(plan);
@@ -97,8 +99,9 @@ export const invitationDesignService = {
   },
 
   // Create or replace. One active row per event: an existing design is
-  // rewritten in place, whichever kind it was. A CANVAS body goes to
-  // putCanvas. Only the current image is kept: a NEW upload is accepted
+  // rewritten in place, whichever kind it was (a retired kind's row is
+  // archived and a new row written). A CANVAS body goes to putCanvas; any
+  // other must be an UPLOAD. Only the current image is kept: a NEW upload is accepted
   // through its StoredFile (signed for this event, measured by Cloudinary:
   // over INVITATION_DESIGN_MAX_BYTES it is refused and deleted), and the
   // files it replaces, or switches away from, are requested for deletion in
@@ -111,18 +114,18 @@ export const invitationDesignService = {
     const event = await eventService.getScoped(eventId, requestingRole, tenantId);
     assertEventEditable(event.status);
 
-    // Only an UPLOAD needs the cloud name; resolved lazily so a template
-    // save never depends on Cloudinary being configured.
+    // Only an UPLOAD needs the cloud name; resolved lazily so a refused
+    // body never depends on Cloudinary being configured.
     const cloudName = body && typeof body === 'object' && (body as { kind?: unknown }).kind === 'UPLOAD'
       ? requireCloudinaryConfig().cloudName
       : '';
+    const data = assertValidDesignInput(body, { cloudName, tenantId: event.tenantId, eventId });
     const existing = await invitationDesignRepository.findActiveByEventId(eventId);
     const storedUploadPublicId = existing?.kind === 'UPLOAD' ? existing.cloudinaryPublicId : null;
-    const data = assertValidDesignInput(body, { cloudName, tenantId: event.tenantId, eventId, storedUploadPublicId });
 
-    // The file this save keeps: a new upload's, the stored upload's when
-    // sent back unchanged, or none for a template.
-    const isNewUpload = data.kind === 'UPLOAD' && data.cloudinaryPublicId !== storedUploadPublicId;
+    // The file this save keeps: a new upload's, or the stored upload's when
+    // sent back unchanged.
+    const isNewUpload = data.cloudinaryPublicId !== storedUploadPublicId;
     let keptFileId: string | null = null;
     if (isNewUpload) {
       const accepted = await storedFileService.acceptUpload({
@@ -139,7 +142,7 @@ export const invitationDesignService = {
         ),
       });
       keptFileId = accepted.file.id;
-    } else if (data.kind === 'UPLOAD') {
+    } else {
       keptFileId = existing?.storedFileId ?? null;
     }
 
@@ -148,9 +151,10 @@ export const invitationDesignService = {
     const save = (replaced: { id: string; storedFileId: string | null; pngStoredFileId: string | null } | null) =>
       prisma.$transaction(async (tx) => {
         if (isNewUpload && keptFileId) await storedFileService.attach(tx, keptFileId, { eventId });
+        if (!replaced) await invitationDesignRepository.archiveRetiredKinds(eventId, userId, tx);
         const saved = replaced
-          ? await invitationDesignRepository.update(replaced.id, userId, data as PutInvitationDesignDto, keptFileId, tx)
-          : await invitationDesignRepository.create(eventId, userId, data as PutInvitationDesignDto, keptFileId, tx);
+          ? await invitationDesignRepository.update(replaced.id, userId, data, keptFileId, tx)
+          : await invitationDesignRepository.create(eventId, userId, data, keptFileId, tx);
         await storedFileService.requestReplacedDeletion(tx, replaced?.storedFileId ?? null, keptFileId);
         await releaseCanvasFiles(tx, eventId, replaced?.pngStoredFileId ?? null, { pngId: null, assetIds: [] });
         return toOrganiserDesign(saved, null);
@@ -279,6 +283,7 @@ export const invitationDesignService = {
         altText: input.altText,
         hasRsvpButton: doc.hasRsvpButton,
       };
+      if (!current) await invitationDesignRepository.archiveRetiredKinds(eventId, userId, tx);
       const saved = current
         ? await invitationDesignRepository.update(current.id, userId, columns, null, tx)
         : await invitationDesignRepository.create(eventId, userId, columns, null, tx);
@@ -294,8 +299,8 @@ export const invitationDesignService = {
     try {
       saved = await write();
     } catch (err) {
-      // A template-engine save (which doesn't take the lock) created the
-      // row between our read and our write: write again, over it.
+      // An UPLOAD save (which doesn't take the lock) created the row
+      // between our read and our write: write again, over it.
       if (!isActiveDesignUniqueViolation(err)) throw err;
       saved = await write();
     }

@@ -1,32 +1,11 @@
-import { type InvitationFont } from './invitation-design-fonts.js';
 import { type CanvasFormat } from './canvas-design.constants.js';
 
 // ─────────────────────────────────────────
-//  OVERRIDES — the ONLY per-element properties an organiser may change.
-//  Every other key is rejected (invitation-design-validation.util.ts):
-//  no free-form CSS, ever.
+//  UPLOAD — the organiser's own image.
 // ─────────────────────────────────────────
-export interface InvitationElementOverride {
-  color?: string;           // #rrggbb
-  backgroundColor?: string; // #rrggbb
-  fontFamily?: InvitationFont;
-  fontSize?: number;        // template canvas units, see INVITATION_FONT_SIZE_MIN/MAX
-  text?: string;            // at most 300 characters
-}
 
-export interface InvitationOverrides {
-  elements: Record<string, InvitationElementOverride>;
-}
-
-// PUT body — a discriminated union on `kind`. Arrives as unknown JSON and
-// is narrowed by assertValidDesignInput, never trusted as typed.
-export interface PutTemplateDesignDto {
-  kind: 'TEMPLATE';
-  templateId: string;
-  templateVersion: number;
-  overrides: InvitationOverrides;
-}
-
+// PUT body for an UPLOAD. Arrives as unknown JSON and is narrowed by
+// assertValidDesignInput, never trusted as typed.
 export interface PutUploadDesignDto {
   kind: 'UPLOAD';
   imageUrl: string;
@@ -38,8 +17,6 @@ export interface PutUploadDesignDto {
   // size checked is Cloudinary's own (storedFileService.acceptUpload).
   bytes?: number;
 }
-
-export type PutInvitationDesignDto = PutTemplateDesignDto | PutUploadDesignDto;
 
 // ─────────────────────────────────────────
 //  CANVAS — the organiser's own design, made in the editor.
@@ -75,13 +52,12 @@ export interface CanvasDesignColumns {
   hasRsvpButton: boolean;
 }
 
-export type StoredDesignColumns = PutInvitationDesignDto | CanvasDesignColumns;
+export type StoredDesignColumns = PutUploadDesignDto | CanvasDesignColumns;
 
 // Guest-facing projection (RSVP validate only). No ids, no audit fields, no
 // publicId, and never a CANVAS design's document — see STEERING
 // "Guest-facing responses".
 export type GuestInvitationDesign =
-  | { kind: 'TEMPLATE'; templateId: string; templateVersion: number; overrides: InvitationOverrides }
   | { kind: 'UPLOAD'; imageUrl: string; width: number; height: number; altText: string | null }
   | {
       kind: 'CANVAS';
