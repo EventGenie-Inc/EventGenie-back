@@ -1,6 +1,5 @@
 import prisma from '../../shared/prisma/prisma.client.js';
 import { INVITE_TOKEN_USABLE } from '../registration-approval/registration-approval-gate.util.js';
-import { ACTIVE_DESIGN } from '../invitation-design/design-kinds.js';
 
 // ─────────────────────────────────────────
 //  What a link preview may read: the EVENT behind a share link and its
@@ -25,7 +24,7 @@ const PREVIEW_EVENT_SELECT = {
     select: { date: true, endTime: true, location: true, locationType: true },
   },
   invitationDesigns: {
-    where: ACTIVE_DESIGN,
+    where: { isArchived: false },
     take: 1,
     select: { kind: true, altText: true, envelopeColor: true, pngStoredFile: { select: { publicId: true, status: true } } },
   },

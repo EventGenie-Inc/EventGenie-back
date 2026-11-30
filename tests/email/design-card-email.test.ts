@@ -22,7 +22,7 @@ import {
   deleteTestGuest,
   prisma,
 } from '../helpers/fixtures.js';
-import { addCanvasDesign, addLeftoverTemplateDesign, addUploadDesign, removeDesigns } from '../helpers/design-card.js';
+import { addCanvasDesign, addUploadDesign, removeDesigns } from '../helpers/design-card.js';
 import { createPublicEvent, cleanupPublicEventFixtures, register, freshEmail } from '../public-events/helpers.js';
 
 // ─────────────────────────────────────────
@@ -33,7 +33,7 @@ import { createPublicEvent, cleanupPublicEventFixtures, register, freshEmail } f
 //  enlarged (c_limit), shown at 600px, automatic quality, with the design's
 //  alt text, linking to the guest's own invitation. Never SVG. A missing
 //  card (no file, or one no longer ATTACHED) means no card, logged by event
-//  id only. A leftover row of the retired template engine is no design.
+//  id only.
 // ─────────────────────────────────────────
 
 const CLOUD = 'democloud';
@@ -227,18 +227,4 @@ describe('the card through dispatch', () => {
       }
     }, 60000);
   }
-
-  // Until the clean-up migration: a leftover row of the retired template
-  // engine is no design (design-kinds.ts), so the email goes without one.
-  it('a leftover TEMPLATE row is no design: the email goes without an image', async () => {
-    const o = await privateEvent();
-    await addLeftoverTemplateDesign(o.event.id, o.organiser.id);
-    const ctx = await inviteEmailRendering.buildDispatchContext(
-      await prisma.event.findUniqueOrThrow({ where: { id: o.event.id }, include: { eventDays: true } })
-    );
-    expect(ctx.design).toBeNull();
-    const html = await reminderHtmlFor(o.event.id, o.invite.id);
-    expect(html).not.toContain('res.cloudinary.com');
-    expect(html).toContain('Open your e-velope');
-  }, 60000);
 });

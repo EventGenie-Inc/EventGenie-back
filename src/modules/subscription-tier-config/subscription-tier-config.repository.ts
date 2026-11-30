@@ -7,14 +7,12 @@ import { type SubscriptionTier, type SubscriptionTierConfig } from '@prisma/clie
 // this file with them as plain numbers instead: a bigint can't be written to JSON (every response
 // carrying a config would be a 500) and can't be compared with the
 // number of bytes in use. A number holds whole bytes exactly up to 8 PB.
-// dragDropBuilder, a setting nothing ever used, is left out (its column
-// stays until the design clean-up migration drops it).
-export type TierConfigRow = Omit<SubscriptionTierConfig, 'maxMemoryHubBytesPerEvent' | 'maxDocumentBytesPerEvent' | 'dragDropBuilder'> & {
+export type TierConfigRow = Omit<SubscriptionTierConfig, 'maxMemoryHubBytesPerEvent' | 'maxDocumentBytesPerEvent'> & {
   maxMemoryHubBytesPerEvent: number | null;
   maxDocumentBytesPerEvent: number | null;
 };
 
-const toPlain = ({ dragDropBuilder: _unused, ...row }: SubscriptionTierConfig): TierConfigRow => ({
+const toPlain = (row: SubscriptionTierConfig): TierConfigRow => ({
   ...row,
   maxMemoryHubBytesPerEvent: row.maxMemoryHubBytesPerEvent === null ? null : Number(row.maxMemoryHubBytesPerEvent),
   maxDocumentBytesPerEvent: row.maxDocumentBytesPerEvent === null ? null : Number(row.maxDocumentBytesPerEvent),

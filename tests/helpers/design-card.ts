@@ -6,8 +6,7 @@ import prisma from '../../src/shared/prisma/prisma.client.js';
 //  An event's active design, written straight to the database (the save
 //  route is tested in tests/invitation-design/): a CANVAS design with its
 //  rendered card's StoredFile (DESIGN_RENDER) in the status asked for, or
-//  none; an UPLOAD; a leftover row of the retired template engine (until
-//  the clean-up migration drops its kind). removeDesigns before the event goes
+//  none; an UPLOAD. removeDesigns before the event goes
 //  (InvitationDesign has no cascade from Event).
 // ─────────────────────────────────────────
 
@@ -70,17 +69,6 @@ export const addUploadDesign = (eventId: string, userId: string, cloudName: stri
       altText: 'Ivory card with gold lettering',
       createdBy: userId,
       updatedBy: userId,
-    },
-  });
-
-// A row of the retired template engine's kind, as one left in a database
-// from before EG-64: what the code must treat as no design. Removed with
-// the kind by the clean-up migration.
-export const addLeftoverTemplateDesign = (eventId: string, userId: string, opts: { isArchived?: boolean } = {}) =>
-  prisma.invitationDesign.create({
-    data: {
-      eventId, kind: 'TEMPLATE', templateId: 'classic', templateVersion: 1, overrides: { elements: {} },
-      isArchived: opts.isArchived ?? false, createdBy: userId, updatedBy: userId,
     },
   });
 

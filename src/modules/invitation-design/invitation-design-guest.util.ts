@@ -29,10 +29,8 @@ export type GuestDesignRow = Omit<InvitationDesign, 'document'> & {
 // view never has). An explicit allowlist, never a spread of the row (STEERING
 // "Guest-facing responses"): no id, eventId, audit fields, isArchived or
 // cloudinaryPublicId, and for a CANVAS design never its document, only the
-// cleaned SVG. A row of any other kind (a retired one, which the guest read
-// already leaves out: design-kinds.ts) is no design. Kept apart from
-// invitation-design.service.ts so the guest modules don't import
-// eventService just for this.
+// cleaned SVG. Kept apart from invitation-design.service.ts so the guest
+// modules don't import eventService just for this.
 export const toGuestDesign = (design: GuestDesignRow | null | undefined): GuestInvitationDesign | null => {
   if (!design) return null;
   if (design.kind === 'CANVAS') {
@@ -47,7 +45,6 @@ export const toGuestDesign = (design: GuestDesignRow | null | undefined): GuestI
       hasRsvpButton: design.hasRsvpButton === true,
     };
   }
-  if (design.kind !== 'UPLOAD') return null;
   return {
     kind: 'UPLOAD',
     imageUrl: design.imageUrl as string,

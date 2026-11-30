@@ -1,5 +1,4 @@
-import { type EventDayLocationType } from '@prisma/client';
-import { type DesignKind } from '../invitation-design/design-kinds.js';
+import { type EventDayLocationType, type InvitationDesignKind } from '@prisma/client';
 import { ONLINE_VENUE_LABEL } from '../event-day/event-day-venue.util.js';
 import { SMS_SINGLE_PART_LIMIT, gsmLength, toGsmText, truncateGsm } from '../../shared/messaging/sms-segments.util.js';
 import { renderEmail, type EmailBlock } from '../../shared/messaging/email-layout.js';
@@ -97,7 +96,7 @@ const dayGroups = (days: InviteDayLine[], fallbackDateLabel: string | null) => {
 //            invite-dispatch.service.ts logs it.
 // ─────────────────────────────────────────
 export interface InviteEmailDesign {
-  kind: DesignKind;
+  kind: InvitationDesignKind;
   imageUrl: string | null;
   width: number | null;
   height: number | null;

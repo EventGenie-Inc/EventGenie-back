@@ -30,15 +30,12 @@ type Tx = Prisma.TransactionClient;
 //  lookups), which 404 another tenant's event exactly like a missing one.
 //  SUPER_ADMIN passes through unscoped, as everywhere.
 //
-//  Two kinds share one active row per event (design-kinds.ts):
+//  Two kinds share one active row per event:
 //    UPLOAD  the organiser's own image: every plan, no tier gating.
 //    CANVAS  the editor's design: saving it, and signing its uploads, need
 //            the plan setting invitationDesignsEnabled
 //            (invitation-design-plan.util.ts). Reading it and resetting to
 //            default never do.
-//  The retired template engine's kind (TEMPLATE) is refused on save (422
-//  DESIGN_KIND_RETIRED), and a row of it left in the database is no design
-//  until the clean-up migration removes it.
 // ─────────────────────────────────────────
 
 // The same words the validator uses for an image signed for another event.
@@ -99,9 +96,9 @@ export const invitationDesignService = {
   },
 
   // Create or replace. One active row per event: an existing design is
-  // rewritten in place, whichever kind it was (a retired kind's row is
-  // archived and a new row written). A CANVAS body goes to putCanvas; any
-  // other must be an UPLOAD. Only the current image is kept: a NEW upload is accepted
+  // rewritten in place, whichever kind it was. A CANVAS body goes to
+  // putCanvas; any other must be an UPLOAD. Only the current image is kept:
+  // a NEW upload is accepted
   // through its StoredFile (signed for this event, measured by Cloudinary:
   // over INVITATION_DESIGN_MAX_BYTES it is refused and deleted), and the
   // files it replaces, or switches away from, are requested for deletion in
@@ -151,7 +148,6 @@ export const invitationDesignService = {
     const save = (replaced: { id: string; storedFileId: string | null; pngStoredFileId: string | null } | null) =>
       prisma.$transaction(async (tx) => {
         if (isNewUpload && keptFileId) await storedFileService.attach(tx, keptFileId, { eventId });
-        if (!replaced) await invitationDesignRepository.archiveRetiredKinds(eventId, userId, tx);
         const saved = replaced
           ? await invitationDesignRepository.update(replaced.id, userId, data, keptFileId, tx)
           : await invitationDesignRepository.create(eventId, userId, data, keptFileId, tx);
@@ -283,7 +279,6 @@ export const invitationDesignService = {
         altText: input.altText,
         hasRsvpButton: doc.hasRsvpButton,
       };
-      if (!current) await invitationDesignRepository.archiveRetiredKinds(eventId, userId, tx);
       const saved = current
         ? await invitationDesignRepository.update(current.id, userId, columns, null, tx)
         : await invitationDesignRepository.create(eventId, userId, columns, null, tx);

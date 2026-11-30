@@ -1,7 +1,6 @@
 import { HttpError } from '../../shared/errors/http-error.js';
 import { invitationDesignFolders, isCloudinaryDeliveryUrlFor, isSignedPublicIdInAnyFolder } from '../upload/upload-folders.js';
 import { uploadNotFound } from '../storage/stored-file.service.js';
-import { CANVAS_ERROR_CODES } from './canvas-design.constants.js';
 import { type PutUploadDesignDto } from './invitation-design.types.js';
 
 // ─────────────────────────────────────────
@@ -21,11 +20,6 @@ export const INVITATION_ALT_TEXT_MAX_CHARS = 300;
 const IMAGE_DIMENSION_MAX = 20000;
 
 const UPLOAD_BODY_KEYS: ReadonlySet<string> = new Set(['kind', 'imageUrl', 'cloudinaryPublicId', 'width', 'height', 'altText', 'bytes']);
-
-// The template engine's kind, retired by EG-64 (STEERING "Invitation
-// designs"): refused by name, so an old client learns why. Becomes an
-// unknown kind once the clean-up migration drops it from the enum.
-const RETIRED_KINDS: ReadonlySet<unknown> = new Set(['TEMPLATE']);
 
 const invalid = (message: string): HttpError => new HttpError(422, message);
 
@@ -73,22 +67,14 @@ const assertDimension = (value: unknown, name: string): number => {
 };
 
 // A PUT body that isn't a CANVAS design (the service sends those to
-// putCanvas first): an UPLOAD, checked; a retired kind, 422
-// DESIGN_KIND_RETIRED; anything else, 422.
+// putCanvas first): an UPLOAD, checked; any other kind (the retired
+// TEMPLATE included), 422.
 export const assertValidDesignInput = (
   body: unknown,
   ctx: { cloudName: string; tenantId: string; eventId: string }
 ): PutUploadDesignDto => {
   if (!isPlainObject(body)) {
     throw invalid("Send the design as { kind: 'UPLOAD', ... } or { kind: 'CANVAS', ... }.");
-  }
-
-  if (RETIRED_KINDS.has(body['kind'])) {
-    throw new HttpError(
-      422,
-      "Template designs are no longer available. Design your invitation in the editor, or upload your own image.",
-      CANVAS_ERROR_CODES.KIND_RETIRED
-    );
   }
 
   if (body['kind'] !== 'UPLOAD') {

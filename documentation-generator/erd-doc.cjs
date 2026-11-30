@@ -450,7 +450,6 @@ const doc = new Document({
         ['smsEnabled', 'Boolean', 'No', 'Whether SMS invitations are available on this tier'],
         ['vendorMarketplace', 'Boolean', 'No', 'Whether vendor marketplace is accessible'],
         ['memoryHubEnabled', 'Boolean', 'No', 'Whether Memory Hub is accessible'],
-        ['dragDropBuilder', 'Boolean', 'No', 'Whether drag-and-drop RSVP builder is accessible'],
       ]),
       spacer(2),
 

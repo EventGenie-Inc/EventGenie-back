@@ -154,6 +154,17 @@ describe('invitation design — validation (422)', () => {
     expect((await put(['UPLOAD'])).status).toBe(422);
   });
 
+  // The retired template engine's kind is now an unknown kind like any other
+  // (20261130090000_design_cleanup dropped it from the enum).
+  it('rejects TEMPLATE as an unknown kind, with no code of its own', async () => {
+    for (const body of [{ kind: 'TEMPLATE', templateId: 'wedding', templateVersion: 1, overrides: { elements: {} } }, { kind: 'TEMPLATE' }]) {
+      const res = await put(body);
+      expect(res.status).toBe(422);
+      expect(res.body.message).toBe("The design kind must be 'UPLOAD' or 'CANVAS'.");
+      expect(res.body.code).toBeUndefined();
+    }
+  });
+
   it.each([
     ['another host entirely', { imageUrl: 'https://evil.example.com/a.png' }],
     ['another Cloudinary account', { imageUrl: 'https://res.cloudinary.com/someone-else/image/upload/v1/x.png' }],

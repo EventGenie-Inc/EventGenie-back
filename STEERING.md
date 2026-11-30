@@ -1001,8 +1001,6 @@ button's link). Until 2026-11 the UPLOAD image was a bare image, not a link.
   `invite-dispatch.service.ts`'s `toEmailDesign` logs it once per batch by
   event id only (no guest, no file).
 - **Both are shown 600px wide** (the email's column), whatever their size.
-- A leftover TEMPLATE row (until the clean-up migration) is no design: the
-  email goes without one.
 
 **Never `f_auto` in email**: image proxies fetch with their own `Accept`
 header. The announcement and cancellation emails carry no design.
@@ -3364,8 +3362,7 @@ events); the route's `duplicate` scopes the source and calls it.
   design (an upload as a copied file; a CANVAS design
   with its card and every image as copied files, its document and SVG
   naming the copies, and only onto a plan with `invitationDesignsEnabled`:
-  otherwise the copy has the default design and `designNotOnPlan` is true;
-  a leftover TEMPLATE row is no design, so it isn't copied),
+  otherwise the copy has the default design and `designNotOnPlan` is true),
   the cover (an upload as a copied file, an external link as it is).
 - **Files** are new files in the copy's own folder with their own
   StoredFile rows (see "Storage"), copied before the transaction. One
@@ -5494,19 +5491,16 @@ frontend-drawn templates with the organiser's overrides) was removed from
 the code in 2026-11. An UPLOAD is the organiser's own finished image, not a
 design system.
 
-**The retired kind, until the clean-up migration.** The database still has
-the TEMPLATE enum value and its columns (`templateId`, `templateVersion`,
-`overrides`), and `dragDropBuilder` on `SubscriptionTierConfig` and
-`CustomTier`, until the clean-up migration drops them (branch
-`chore/design-cleanup-migration`, deployed after the code, once
-`scripts/sql/design-cleanup-check.sql` has been run on each environment).
-Until then no code reads them, and:
-- **saving kind TEMPLATE is 422 `DESIGN_KIND_RETIRED`**, on every plan;
-- **a stored TEMPLATE row is no design**: every read of an event's design
-  matches `ACTIVE_DESIGN` (`design-kinds.ts`: UPLOAD and CANVAS only), so
-  guests get `design: null`, the organiser's GET shows nothing, duplication
-  doesn't copy it, emails and link previews go without it, and a save
-  archives it and writes a new row.
+**The template engine is gone from the database too**
+(`20261130090000_design_cleanup`, an approved exception to additive-only
+migrations, deployed after the code stopped reading it): TEMPLATE rows were
+deleted, the TEMPLATE enum value and the `templateId`, `templateVersion`
+and `overrides` columns dropped, the kind CHECK rewritten for UPLOAD and
+CANVAS, and the unused plan setting `dragDropBuilder` dropped from
+`SubscriptionTierConfig` and `CustomTier`. A save with kind TEMPLATE is
+an unknown kind like any other: 422 "The design kind must be 'UPLOAD' or
+'CANVAS'.", with no code of its own. `scripts/sql/design-cleanup-check.sql`
+is what was run on each environment before it.
 
 **The security allowlist is one file**, `design-allowlist.json` (see
 "Invitation designs: the allowlist file"). **Any change to what a design
@@ -5638,7 +5632,7 @@ PUT    /api/events/:eventId/invitation-design
          svg, pngPublicId, envelopeColor: '#RRGGBB', sealColor: '#RRGGBB', altText (1–300) }
        or { kind: 'UPLOAD', imageUrl, cloudinaryPublicId, width, height, altText? }
        → 200 the same shape as GET
-       { kind: 'TEMPLATE', ... } → 422 DESIGN_KIND_RETIRED (any plan); another kind → 422
+       any other kind (TEMPLATE included) → 422
 DELETE /api/events/:eventId/invitation-design     → 200 { data: null }   (reset to default: archived, any plan)
 POST   /api/events/:eventId/invitation-design/canvas-upload-signature
        { purpose: 'ASSET' | 'RENDER' } → 200 the usual upload signature (60 / 5 min per user)
@@ -6532,7 +6526,7 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
     sanitised, no "RSVP" in a subject, the design image for UPLOAD and the
     rendered card for CANVAS in the same four emails (its URL, alt and link
     to the invitation, at its real width and never enlarged, no card when
-    its file is missing, none for a leftover TEMPLATE row;
+    its file is missing;
     `design-card-email.test.ts`), and every URL built from
     `FRONTEND_BASE_URL`.
   - **Link previews and share links** (`tests/share-preview/`,
@@ -6552,9 +6546,8 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
     `canvas-fixtures.ts`): every document refusal, every SVG attack payload
     removed while a real export passes unchanged, the rendered card's checks,
     the plan gate per plan and pass, a downgrade, the guest shape, the
-    files through replacement, deletion, the purge and duplication, and a
-    retired TEMPLATE (refused as `DESIGN_KIND_RETIRED`; a leftover row is
-    no design and a save archives it). The allowlist file
+    files through replacement, deletion, the purge and duplication, and
+    TEMPLATE refused as an unknown kind. The allowlist file
     (`design-allowlist.test.ts`): a font or a cap changed in it changes what
     the validator and the cleaner accept, and a broken file stops the app.
   - **Starter designs** (`tests/invitation-starter/`): super admin only with
@@ -7067,12 +7060,6 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
   to; and the frontend's editor and guest page cleaner don't yet build
   their rules from their copy of the allowlist file (see "Invitation
   designs").
-- **The design clean-up migration is pending** (branch
-  `chore/design-cleanup-migration`, not merged): it deletes TEMPLATE rows,
-  drops `templateId`, `templateVersion`, `overrides`, the TEMPLATE enum value
-  and `dragDropBuilder`. It waits for `scripts/sql/design-cleanup-check.sql`
-  on each environment. Until it is deployed the code tolerates TEMPLATE rows
-  (see "Invitation designs").
 - **Link previews need the share hosts set up** (DNS, Render custom domains,
   `SHARE_BASE_URL`; see "Link previews and share links"); until then every
   link previews as the site's default. The frontend still builds the Memory

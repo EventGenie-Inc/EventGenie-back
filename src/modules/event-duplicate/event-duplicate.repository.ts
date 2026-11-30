@@ -1,6 +1,5 @@
 import { Prisma, type EventStatus } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
-import { ACTIVE_DESIGN } from '../invitation-design/design-kinds.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -22,10 +21,8 @@ export const eventDuplicateRepository = {
         rsvpFields: { where: { isArchived: false }, orderBy: [{ order: 'asc' }, { createdAt: 'asc' }] },
         program: { include: { programItems: { where: { isArchived: false }, orderBy: [{ order: 'asc' }, { createdAt: 'asc' }] } } },
         memoryHub: true,
-        // The active design (design-kinds.ts): a row of a retired kind is no
-        // design, so it isn't copied.
         invitationDesigns: {
-          where: ACTIVE_DESIGN,
+          where: { isArchived: false },
           take: 1,
           include: { storedFile: { select: { status: true } }, pngStoredFile: { select: { publicId: true, status: true } } },
         },

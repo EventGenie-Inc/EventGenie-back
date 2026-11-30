@@ -84,7 +84,4 @@ export const CANVAS_ERROR_CODES = {
   RENDER_TOO_LARGE: 'DESIGN_RENDER_TOO_LARGE',
   // An upload signature for something the route doesn't sign.
   UPLOAD_PURPOSE_INVALID: 'DESIGN_UPLOAD_PURPOSE_INVALID',
-  // A save of the retired template engine's kind (TEMPLATE), any plan
-  // (invitation-design-validation.util.ts).
-  KIND_RETIRED: 'DESIGN_KIND_RETIRED',
 } as const;

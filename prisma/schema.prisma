@@ -73,7 +73,6 @@ enum EventTicketing {
 // rows keep the kind they were saved with. CANVAS: the organiser's own
 // free-form design, made in the browser's editor (EG-64).
 enum InvitationDesignKind {
-  TEMPLATE
   UPLOAD
   CANVAS
 }
@@ -1680,26 +1679,20 @@ model InviteReminderLog {
 }
 
 // ─────────────────────────────────────────
-//  INVITATION DESIGN (v1)
+//  INVITATION DESIGN
 //
-//  What a guest's invitation card looks like: EITHER a template defined in
-//  the frontend plus the organiser's overrides, OR an image the organiser
-//  designed elsewhere and uploaded. v1 of a future design engine — the
-//  engine grows by adding kinds and new top-level keys inside `overrides`,
-//  never by reinterpreting what is already stored.
+//  What a guest's invitation card looks like: EITHER the organiser's own
+//  design made in the editor (CANVAS, the design system: STEERING
+//  "Invitation designs"), OR an image the organiser designed elsewhere and
+//  uploaded (UPLOAD). The template engine (kind TEMPLATE, its templateId,
+//  templateVersion and overrides) was removed by 20261130090000_design_cleanup.
 //
 //  At most ONE non-archived row per event — a partial unique index in the
 //  invitation_design migration, which Prisma cannot express (so `eventId`
-//  carries only a plain index here). Switching between TEMPLATE and UPLOAD
+//  carries only a plain index here). Switching between UPLOAD and CANVAS
 //  rewrites this SAME row and nulls the other kind's columns; a CHECK
-//  constraint in the same migration keeps the two column sets consistent
-//  with `kind`.
-//
-//  TEMPLATE: templateId is the frontend's slug; templateVersion pins the
-//  exact template revision the overrides were written against (a saved
-//  version never changes meaning — see STEERING's invitation-design
-//  rules). overrides is { elements: { [elementId]: {...} } }, validated
-//  key-by-key in invitation-design-validation.util.ts — never free CSS.
+//  constraint (20261130090000_design_cleanup) keeps the column sets
+//  consistent with `kind`.
 //
 //  UPLOAD: an image in this event's own Cloudinary folder. A replaced or
 //  switched-away-from upload is NOT destroyed in Cloudinary (no hard
@@ -1896,12 +1889,9 @@ model InvitationDesign {
   id                 String               @id @default(cuid())
   eventId            String
   kind               InvitationDesignKind
-  templateId         String?
-  templateVersion    Int?
-  overrides          Json?
   imageUrl           String?
   cloudinaryPublicId String?
-  // The UPLOAD's StoredFile; null for a TEMPLATE.
+  // The UPLOAD's StoredFile; null for a CANVAS design.
   storedFileId       String?
   width              Int?
   height             Int?
@@ -2036,9 +2026,8 @@ model SubscriptionTierConfig {
   smsEnabled                Boolean          @default(false)
   vendorMarketplace         Boolean          @default(false)
   memoryHubEnabled          Boolean          @default(false)
-  dragDropBuilder           Boolean          @default(false)
   // Guest list export (.xlsx) — Celebrate and above. All-or-nothing
-  // capability gate, same shape as memoryHubEnabled/dragDropBuilder.
+  // capability gate, same shape as memoryHubEnabled.
   guestExportEnabled        Boolean          @default(false)
   // Free Pilot — capabilities that used to be tied to a tier by name in
   // code (tier-capabilities.util.ts). Set per tier by their migration to
@@ -2088,7 +2077,6 @@ model CustomTier {
   smsEnabled                Boolean  @default(false)
   vendorMarketplace         Boolean  @default(false)
   memoryHubEnabled          Boolean  @default(false)
-  dragDropBuilder           Boolean  @default(false)
   guestExportEnabled        Boolean  @default(false)
   publicEventsEnabled       Boolean  @default(false)
   paidTicketingEnabled      Boolean  @default(false)

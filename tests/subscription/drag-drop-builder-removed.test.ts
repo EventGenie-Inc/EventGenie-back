@@ -8,9 +8,9 @@ import { PLAN_SWITCH_KEYS, resolveStandardPlan } from '../../src/modules/subscri
 
 // ─────────────────────────────────────────
 //  dragDropBuilder: a plan setting nothing ever used, gone from the code
-//  (its columns stay until the design clean-up migration drops them). The
-//  super admin's tier and custom tier responses no longer carry it, a plan
-//  no longer resolves it, and sending it changes nothing.
+//  and, since 20261130090000_design_cleanup, the database. The super
+//  admin's tier and custom tier responses don't carry it, a plan doesn't
+//  resolve it, and sending it changes nothing.
 // ─────────────────────────────────────────
 
 let superAdmin: Actor;
