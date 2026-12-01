@@ -65,7 +65,6 @@ const BASE_CONFIG = {
   smsEnabled: false,
   vendorMarketplace: false,
   memoryHubEnabled: false,
-  dragDropBuilder: false,
   guestExportEnabled: false,
   publicEventsEnabled: false,
   paidTicketingEnabled: false,
@@ -92,6 +91,8 @@ const eventFor = (overrides: Partial<{ eventPass: { passTier: 'SMALL' } | null }
   tenantId,
   eventPass: null,
   eventDays: [],
+  grantedTier: null,
+  grantedCustomTierId: null,
   ...overrides,
 });
 

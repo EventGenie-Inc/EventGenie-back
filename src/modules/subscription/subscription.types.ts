@@ -1,5 +1,8 @@
 import { type SubscriptionTier, type SubscriptionPeriod } from '@prisma/client';
 import { type PaidSubscriptionTier } from './subscription-plans.config.js';
+import { type TenantCustomTierView } from '../custom-tier/custom-tier.types.js';
+import { type LatestSubscriptionPaymentDto } from './latest-subscription-payment.util.js';
+import { type CannotSubscribeReason } from './subscription-state.util.js';
 
 // The single source of truth for what each tier+period costs, exposed
 // read-only — see subscription.service.ts's getPricing for why this
@@ -22,16 +25,46 @@ export interface ChangeTierDto {
 }
 
 export interface SubscriptionStatusDto {
+  // Custom tiers: the tenant's custom tier while it is current (its name,
+  // description, end date; null = no end), else null. When set, it IS the
+  // plan (tier below is what the tenant falls back to), invoiced outside
+  // the app: nothing here asks for payment.
+  customTier: TenantCustomTierView | null;
   // The tenant's CURRENT, EFFECTIVE tier — already resolved through
   // effective-tier.util.ts, never the raw stored value.
   tier: SubscriptionTier;
   storedTier: SubscriptionTier;
+  // The paid plan's period and when it ends or renews: null on Spark.
   period: SubscriptionPeriod | null;
   currentPeriodEnd: Date | null;
+  // True only while the tenant is on a paid tier that ends at
+  // currentPeriodEnd, a date still ahead (never on Spark, never without a
+  // date); pendingTierAfterPeriodEnd only then.
   cancelAtPeriodEnd: boolean;
   pendingTierAfterPeriodEnd: SubscriptionTier | null;
   inGrace: boolean;
   graceDeadline: Date | null;
+  // Whether the tenant can start a subscription now (POST
+  // /api/subscriptions/subscribe), and why not (subscription-state.util.ts).
+  // The frontend offers plans to subscribe to exactly when canSubscribe.
+  canSubscribe: boolean;
+  cannotSubscribeReason: CannotSubscribeReason | null;
+  // Payments release 1: a checkout or plan change started and not yet
+  // confirmed by Paystack (null when none). The billing callback page polls
+  // GET /api/subscriptions, or calls POST /api/subscriptions/verify.
+  // authorizationUrl: the checkout to continue (null for a plan change).
+  pendingChange: {
+    tier: SubscriptionTier;
+    period: SubscriptionPeriod;
+    startedAt: Date | null;
+    isPlanChange: boolean;
+    authorizationUrl: string | null;
+  } | null;
+  // The outcome of the latest subscription payment (null when there has
+  // never been one): PENDING, PAID, FAILED, REFUNDED, REVERSED or
+  // UNDER_REVIEW (latest-subscription-payment.util.ts). The billing callback
+  // says what happened from this, not from the tier.
+  latestPayment: LatestSubscriptionPaymentDto | null;
   card: {
     brand: string | null;
     last4: string | null;
@@ -59,8 +92,11 @@ export interface ActivateSubscriptionInput {
 // a server misconfiguration like a missing plan code) so the caller
 // gets a real status code instead of a 200 carrying bad news. See
 // subscription.service.ts's subscribe().
+// reused: a pending checkout for the same plan was handed back instead of
+// a new one being started (payments release 1).
 export interface CheckoutResult {
   authorizationUrl: string;
+  reused: boolean;
 }
 
 // changeTier's upgrade path charges an already-saved card directly —
@@ -70,4 +106,10 @@ export interface CheckoutResult {
 // "Paystack took the request", not "the tenant is on the new plan yet".
 // Same as CheckoutResult above: a failed upgrade is a thrown HttpError,
 // not an `{outcome: 'failed'}` value.
-export type ChangeTierResult = { outcome: 'accepted' } | { outcome: 'scheduled'; effectiveAt: Date | null };
+// pending_confirmation (payments release 1): Paystack gave no clear answer
+// to the new subscription; it may have started. Recorded as uncertain and
+// re-checked by the subscription sync; never reported as failed.
+export type ChangeTierResult =
+  | { outcome: 'accepted' }
+  | { outcome: 'pending_confirmation' }
+  | { outcome: 'scheduled'; effectiveAt: Date | null };

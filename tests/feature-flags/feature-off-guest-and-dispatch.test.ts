@@ -1,9 +1,10 @@
+import { fakeSms } from '../helpers/fake-sms.js';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { randomUUID } from 'crypto';
 import { sentEmails, clearSentEmails } from '../helpers/sent-emails.js';
 import { rsvpService } from '../../src/modules/rsvp/rsvp.service.js';
 import { eventService } from '../../src/modules/event/event.service.js';
-import { inviteDispatchService, SMS_UNAVAILABLE_REASON } from '../../src/modules/invite/invite-dispatch.service.js';
+import { inviteDispatchService, SMS_UNAVAILABLE_REASON, SMS_UNAVAILABLE_CODE } from '../../src/modules/invite/invite-dispatch.service.js';
 import { emailSendWorker } from '../../src/modules/email-send/email-send.worker.js';
 import { TICKETING_UNAVAILABLE_MESSAGE } from '../../src/modules/ticket/ticketing-availability.util.js';
 import { guestRepository } from '../../src/modules/guest/guest.repository.js';
@@ -28,20 +29,15 @@ import {
 //  - ticketing off: validate offers no tickets; a paid event can't be
 //    created (422, before any plan message).
 //  - sms off: an SMS-only guest is a failure the organiser sees, nothing
-//    reaches Twilio, and email guests in the same batch still go out.
+//    is texted, and email guests in the same batch still go out.
 //
 //  Each case also runs with the flag ON, so the difference is the flag.
 // ─────────────────────────────────────────
 
-const mockTwilioCreate = vi.fn();
-vi.mock('twilio', () => ({
-  default: () => ({ messages: { create: (...args: unknown[]) => mockTwilioCreate(...args) } }),
-}));
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
   vi.unstubAllEnvs();
-  mockTwilioCreate.mockReset();
   while (cleanup.length) {
     const fn = cleanup.shift();
     if (fn) await fn();
@@ -137,7 +133,7 @@ describe('sms off — invite sending', () => {
     ).rejects.toMatchObject({ statusCode: 403, message: expect.stringMatching(/plan/) });
   }, 60000);
 
-  it('flag off: the SMS guest is a visible failure, Twilio is never called, the email guest is sent', async () => {
+  it('flag off: the SMS guest is a visible failure, no text is sent, the email guest is sent', async () => {
     const { event, organiser, guest, addPhoneGuest } = await setup();
     const phoneGuest = await addPhoneGuest();
     vi.stubEnv('FEATURES_DISABLED', 'sms');
@@ -147,9 +143,9 @@ describe('sms off — invite sending', () => {
 
     expect(result).toMatchObject({ totalSelected: 2, queued: 1, sent: 0, failed: 1 });
     expect(result.failures).toEqual([
-      { guestId: phoneGuest.id, name: 'Phone Only', contact: '+27825550123', reason: SMS_UNAVAILABLE_REASON },
+      { guestId: phoneGuest.id, name: 'Phone Only', contact: '+27825550123', reason: SMS_UNAVAILABLE_REASON, code: SMS_UNAVAILABLE_CODE },
     ]);
-    expect(mockTwilioCreate).not.toHaveBeenCalled();
+    expect(fakeSms.sent()).toHaveLength(0);
     expect(sentEmails()).toHaveLength(1);
     // Not delivered, so it can be sent again once the guest has an email.
     const smsInvite = await prisma.invite.findFirstOrThrow({ where: { guestId: phoneGuest.id } });
@@ -163,13 +159,15 @@ describe('ticketing off — guests and event creation', () => {
     const { event, organiser, invite } = await setup();
     await prisma.event.update({ where: { id: event.id }, data: { ticketing: 'PAID' } });
     await prisma.ticket.create({
-      data: { eventId: event.id, name: 'General', price: 150, createdBy: organiser.id, updatedBy: organiser.id },
+      data: { eventId: event.id, name: 'General', price: 150, priceCents: 15000, createdBy: organiser.id, updatedBy: organiser.id },
     });
 
     vi.stubEnv('FEATURES_DISABLED', '');
     const on = await rsvpService.validate(invite.token);
     expect(on.invite.event.ticketing).toBe('PAID');
-    expect(on.invite.event.tickets).toHaveLength(1);
+    // An invitation offers no tickets since ticket sales Round B (the
+    // invitation purchase path is retired), whatever the flag.
+    expect(on.invite.event.tickets).toEqual([]);
 
     vi.stubEnv('FEATURES_DISABLED', 'ticketing');
     const off = await rsvpService.validate(invite.token);
@@ -181,10 +179,12 @@ describe('ticketing off — guests and event creation', () => {
   it('creating a paid event is a 422 while ticketing is off, before any plan message', async () => {
     const { tenant, organiser } = await setup();
 
+    // On: never created paid (ticket sales Round A): the switch's own 422,
+    // still before any plan message.
     vi.stubEnv('FEATURES_DISABLED', '');
     await expect(
       eventService.create(tenant.id, organiser.id, { name: `Launch Mode ${randomUUID()}`, hostName: 'Test Host', ticketing: 'PAID' })
-    ).rejects.toMatchObject({ statusCode: 403, message: expect.stringMatching(/plan/) });
+    ).rejects.toMatchObject({ statusCode: 422, code: 'TICKET_SALES_USE_SWITCH' });
 
     vi.stubEnv('FEATURES_DISABLED', 'ticketing');
     await expect(

@@ -1,19 +1,24 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { requireFeature } from '../../shared/middleware/feature.middleware.js';
 import { rsvpService } from './rsvp.service.js';
+import { ticketPurchaseRetired } from '../ticket-purchase/ticket-purchase-retired.util.js';
 import { eventProgramService } from '../event-program/event-program.service.js';
 import {
-  ticketQuoteLimiter,
   rsvpProgramLimiter,
   rsvpProgramIpLimiter,
   rsvpQrLimiter,
   rsvpQrIpLimiter,
+  rsvpPassesLimiter,
+  rsvpPassesIpLimiter,
   rsvpSubmitInviteLimiter,
+  shortLinkIpLimiter,
+  shortLinkLimiter,
   documentUploadInviteLimiter,
   documentUploadIpLimiter,
 } from '../../shared/middleware/rate-limit.middleware.js';
 import { guestDocumentService } from '../guest-document/guest-document.service.js';
 import { receiveDocument } from '../guest-document/guest-document.router.js';
+import { checkInPassService } from '../check-in-pass/check-in-pass.service.js';
 
 // Fully public surface — a guest only has a bare invite token, never a
 // platform session. No auth middleware anywhere in this file.
@@ -29,12 +34,10 @@ router.get('/validate/:token', async (req: Request, res: Response, next: NextFun
 
 // POST rather than a query string: the invite token is the guest's
 // credential and must not be placed in URLs, logs, or referrers.
-router.post('/ticket-quote', requireFeature('ticketing'), ticketQuoteLimiter, async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const quote = await rsvpService.quoteTicket(req.body);
-    res.status(200).json({ status: 'ok', data: quote });
-  } catch (err) { next(err); }
-});
+//
+// RETIRED (ticket sales Round B): tickets are sold for public events only,
+// through /api/ticket-orders. 410 TICKET_PURCHASE_RETIRED, whatever the body.
+router.post('/ticket-quote', (_req: Request, _res: Response, next: NextFunction) => next(ticketPurchaseRetired()));
 
 // POST /api/rsvp/program
 // { token } — Contract A. Tells the guest's page whether to show a
@@ -60,6 +63,34 @@ router.post('/program', rsvpProgramIpLimiter, rsvpProgramLimiter, async (req: Re
 router.post('/qr', rsvpQrIpLimiter, rsvpQrLimiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const result = await rsvpService.getInviteQr(req.body?.token);
+    res.set('Cache-Control', 'no-store');
+    res.status(200).json({ status: 'ok', data: result });
+  } catch (err) { next(err); }
+});
+
+// POST /api/rsvp/passes
+// { token } → { passes: [{ personName, isPlusOne, day: { id, label, date },
+// payload }] }: the accepted guest's door codes, one per person per day,
+// issued on first ask (check-in-pass.service.ts's listForToken). POST so
+// the token stays out of URLs and logs; never cached (each payload is a
+// credential). Behind qrCheckIn. Its own two limiters, the QR code's shape.
+router.post('/passes', requireFeature('qrCheckIn'), rsvpPassesIpLimiter, rsvpPassesLimiter, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const result = await checkInPassService.listForToken(req.body?.token);
+    res.set('Cache-Control', 'no-store');
+    res.status(200).json({ status: 'ok', data: result });
+  } catch (err) { next(err); }
+});
+
+// POST /api/rsvp/short-link
+// { code } → { token }: a text message's short link (<site>/r/<code>),
+// for the frontend's /r/:code page to open /rsvp?token=… (rsvp.service.ts's
+// resolveShortLink). POST, and never cached: the answer is the guest's
+// credential. The guessing backstop per IP in front, then per code
+// (rate-limit.middleware.ts).
+router.post('/short-link', shortLinkIpLimiter, shortLinkLimiter, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const result = await rsvpService.resolveShortLink(req.body?.code);
     res.set('Cache-Control', 'no-store');
     res.status(200).json({ status: 'ok', data: result });
   } catch (err) { next(err); }
@@ -97,23 +128,17 @@ router.post('/documents', documentUploadIpLimiter, receiveDocument, documentUplo
 // Re-initiates payment for an existing FAILED/EXPIRED ticket purchase —
 // never resubmits the whole RSVP form. See rsvp.service.ts's
 // retryTicketPayment.
-router.post('/ticket-purchase/retry', requireFeature('ticketing'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const result = await rsvpService.retryTicketPayment(req.body?.token as string);
-    res.status(200).json({ status: 'ok', data: result });
-  } catch (err) { next(err); }
-});
+// RETIRED (ticket sales Round B): 410 TICKET_PURCHASE_RETIRED.
+router.post('/ticket-purchase/retry', (_req: Request, _res: Response, next: NextFunction) => next(ticketPurchaseRetired()));
 
 // GET /api/rsvp/ticket-purchase/confirm/:token
 // Called from the guest's Paystack callback landing page. Never trusts
 // the callback's own query parameters as proof of payment — this makes
 // an authoritative call back to Paystack if still PENDING. See
 // rsvp.service.ts's confirmTicketPayment / ticketPurchaseService.reconcile.
-router.get('/ticket-purchase/confirm/:token', requireFeature('ticketing'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const result = await rsvpService.confirmTicketPayment(req.params['token'] as string);
-    res.status(200).json({ status: 'ok', data: result });
-  } catch (err) { next(err); }
-});
+// RETIRED (ticket sales Round B): 410 TICKET_PURCHASE_RETIRED. Existing
+// purchases stay readable to the organiser (/api/ticket-purchases), and a
+// late Paystack success on one is still recorded by the webhook.
+router.get('/ticket-purchase/confirm/:token', (_req: Request, _res: Response, next: NextFunction) => next(ticketPurchaseRetired()));
 
 export default router;

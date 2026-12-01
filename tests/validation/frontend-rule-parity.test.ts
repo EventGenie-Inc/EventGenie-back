@@ -105,18 +105,27 @@ describe('whole numbers: program item duration, ticket quantity', () => {
     expect(blankEdit.body.data.durationMins).toBeNull();
   }, 60000);
 
-  it('a decimal or negative ticket quantity is 422; blank means unlimited', async () => {
-    for (const totalQuantity of [2.5, -3]) {
-      const res = await post('/tickets', { name: 'General', price: 100, totalQuantity });
-      expect(res.status).toBe(422);
-      expect(res.body.message).toBe("Enter a whole number of tickets for 'General', or leave it blank for unlimited.");
+  // Since ticket sales Round A (2026-11) a new ticket type needs a quantity:
+  // there is no "blank means unlimited" any more.
+  it('a decimal, negative or missing ticket quantity is 422', async () => {
+    for (const quantity of [2.5, '3']) {
+      const res = await post('/tickets', { name: 'General', priceCents: 10000, quantity });
+      expect(res.status, JSON.stringify(quantity)).toBe(422);
+      expect(res.body).toMatchObject({ code: 'TICKET_QUANTITY_INVALID', message: "Enter how many 'General' tickets there are, as a whole number." });
     }
+    for (const quantity of [-3, 0]) {
+      const res = await post('/tickets', { name: 'General', priceCents: 10000, quantity });
+      expect(res.status, JSON.stringify(quantity)).toBe(422);
+      expect(res.body.code).toBe('TICKET_QUANTITY_INVALID');
+    }
+    const missing = await post('/tickets', { name: 'General', priceCents: 10000 });
+    expect(missing.body).toMatchObject({ code: 'TICKET_QUANTITY_REQUIRED', message: "Enter how many 'General' tickets there are." });
     expect(await prisma.ticket.count({ where: { eventId } })).toBe(0);
 
-    const blank = await post('/tickets', { name: 'General', price: 100, totalQuantity: '' });
-    expect(blank.status).toBe(201);
-    expect(blank.body.data.totalQuantity).toBeNull();
-    const edit = await put(`/tickets/${blank.body.data.id}`, { totalQuantity: 0.5 });
+    const ok = await post('/tickets', { name: 'General', priceCents: 10000, quantity: 50 });
+    expect(ok.status).toBe(201);
+    expect(ok.body.data.quantity).toBe(50);
+    const edit = await put(`/tickets/${ok.body.data.id}`, { quantity: 0.5 });
     expect(edit.status).toBe(422);
   }, 60000);
 });
@@ -260,8 +269,8 @@ describe('custom question answers by type', () => {
 
     const cases: [string, string, string][] = [
       [email.id, 'not-an-email', "Enter an email address like name@example.com for 'Work email'."],
-      [phone.id, '0821234567', "Use the format +27 82 123 4567 for 'Emergency contact'."],
-      [phone.id, '+27 12', "Use the format +27 82 123 4567 for 'Emergency contact'."],
+      [phone.id, '082 12', "Enter a valid phone number for 'Emergency contact'."],
+      [phone.id, '+27 12', "Enter a valid phone number for 'Emergency contact'."],
       [number.id, 'eight', "Enter a number for 'Shoe size'."],
       [number.id, '0x1f', "Enter a number for 'Shoe size'."],
     ];
@@ -276,6 +285,7 @@ describe('custom question answers by type', () => {
     for (const [fieldId, value] of [
       [email.id, 'thandi@example.com'],
       [phone.id, '+27 82 123 4567'],
+      [phone.id, '0821234567'],
       [number.id, '-7.5'],
       [number.id, '   '],
       [text.id, 'anything at all'],
@@ -286,16 +296,16 @@ describe('custom question answers by type', () => {
 });
 
 describe('an invalid international phone number', () => {
-  it('says "Use the format +27 82 123 4567" with CONTACT_PHONE_INVALID, on RSVP and on guest create', async () => {
+  it('says "Enter a valid phone number" with CONTACT_PHONE_INVALID, on RSVP and on guest create', async () => {
     const { guest, invite } = await createTestGuestWithInvite(eventId, owner.id, [dayId]);
     guestIds.push(guest.id);
     const rsvp = await request(app).post('/api/rsvp/submit').send({ token: invite.token, attending: false, phoneNumber: '+27 12' });
     expect(rsvp.status).toBe(422);
-    expect(rsvp.body).toMatchObject({ message: 'Use the format +27 82 123 4567', code: 'CONTACT_PHONE_INVALID' });
+    expect(rsvp.body).toMatchObject({ message: 'Enter a valid phone number', code: 'CONTACT_PHONE_INVALID' });
 
     // Guest create keeps its long-standing 400 (see the report); same words and code.
     const created = await post('/guests', { phoneNumber: '+27 12', eventDayIds: [dayId], firstName: `G ${randomUUID()}` });
     expect(created.status).toBe(400);
-    expect(created.body).toMatchObject({ message: 'Use the format +27 82 123 4567', code: 'CONTACT_PHONE_INVALID' });
+    expect(created.body).toMatchObject({ message: 'Enter a valid phone number', code: 'CONTACT_PHONE_INVALID' });
   }, 60000);
 });

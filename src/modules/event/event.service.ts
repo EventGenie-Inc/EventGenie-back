@@ -1,12 +1,13 @@
+import { adminAuditService } from '../admin-audit/admin-audit.service.js';
+import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
 import { dayHasVenue } from '../event-day/event-day-venue.util.js';
 import { resolveEventDocumentStorage } from '../storage-retention/document-storage.util.js';
 import { eventRepository } from './event.repository.js';
 import { type CreateEventDto, type UpdateEventDto } from './event.types.js';
 import { type PlatformRole, type EventStatus, type EventTicketing, type EventVisibility } from '@prisma/client';
 import { HttpError } from '../../shared/errors/http-error.js';
-import { assertEventCreatable, assertEventRestorable, assertEventUpdatable } from '../subscription-tier-config/event-tier-enforcement.util.js';
+import { assertEventCreatable, assertEventRestorable, assertEventUpdatable, assertWithinEventLimit } from '../subscription-tier-config/event-tier-enforcement.util.js';
 import { withMediaRetention } from './event-media-retention.util.js';
-import { assertTenantReadyToSellTickets, assertEventReadyToSellTickets } from '../payment-account/payment-account-readiness.util.js';
 import { withEffectiveStatus, assertEventIsPublished, type EventDayLike } from './event-status.util.js';
 import { type EntitlementDerivableEvent } from '../event-pass/event-entitlement.util.js';
 import { assertValidRsvpDeadline, parseDeadline } from './event-rsvp-deadline.util.js';
@@ -14,14 +15,17 @@ import { assertValidCapacity } from './event-capacity.util.js';
 import { eventDayRepository } from '../event-day/event-day.repository.js';
 import { capacityWarningsFor, countAttendingForDays, logLegacyCapacity, warningsFromCounts } from '../event-day/day-capacity.util.js';
 import { assertValidHostName, assertHostNamePresent, assertHostNamePresentAfterEdit } from './event-host-name.util.js';
+import { isInternalTenant } from '../tenant/internal-tenant.util.js';
 import { acceptCover, applyCoverChange, planCoverChange, type CoverChange } from './event-cover-image.util.js';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { storedFileService } from '../storage/stored-file.service.js';
 import { resolveGuestLimit } from '../subscription-tier-config/guest-tier-enforcement.util.js';
+import { resolveEventPlanView } from '../subscription-tier-config/event-plan-view.util.js';
 import { guestRepository } from '../guest/guest.repository.js';
 import { resolveTenantScope, isTenantScopeEmptyForList } from '../../shared/utils/tenant-scope.util.js';
-import { frontendUrl } from '../../shared/utils/frontend-url.util.js';
+import { publicEventLinkFor } from '../../shared/utils/share-url.util.js';
 import { assertPaidTicketingAvailable } from '../ticket/ticketing-availability.util.js';
+import { assertNotCreatedPaid, assertTicketingSaveAllowed, assertPaidEventIsPublic } from '../ticket-sales/ticket-sales-rules.util.js';
 import { assertPublicEventsAvailable } from './public-events-availability.util.js';
 import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
 import { eventAssignmentLock, eventIdsFilter } from '../event-assignment/event-assignment-lock.util.js';
@@ -145,15 +149,20 @@ export const assertEventUpdateAllowed = async (
   // details, whose routes are off too.
   assertPaidTicketingAvailable(data.ticketing, event.ticketing);
   assertPublicEventsAvailable(data.visibility, event.visibility);
-  const ticketing = isFeatureEnabled('ticketing') ? data.ticketing : undefined;
-  const visibility = isFeatureEnabled('publicEvents') ? data.visibility : undefined;
+  // Paid only through the ticket sales switch; a paid event stays public
+  // (ticket-sales-rules.util.ts). Before any plan check.
+  await assertTicketingSaveAllowed(event, data);
+  // Limits are checked when something is created or switched on, never
+  // when it is used: only a CHANGE to public is held to the plan. The stored
+  // value re-sent by a full-form save passes, so an organisation whose plan
+  // lapsed (to Spark, say) can still edit its public or paid event, and a
+  // paid event keeps selling. (A change to PAID never gets here: it is the
+  // ticket sales switch's, which checks the plan and the payout account when
+  // sales are switched on; ticket-sales.service.ts.)
+  const visibility = isFeatureEnabled('publicEvents') && data.visibility !== event.visibility ? data.visibility : undefined;
   await assertEventUpdatable(event, {
     ...(visibility !== undefined && { visibility }),
-    ...(ticketing !== undefined && { ticketing }),
   });
-  if (ticketing === 'PAID') {
-    await assertEventReadyToSellTickets(event);
-  }
   return coverChange;
 };
 
@@ -265,11 +274,17 @@ export const eventService = {
     const guestLimitInfo = await resolveGuestLimit(event);
     const currentGuestCount = await guestRepository.countForEvent(id);
     const documentStorage = isFeatureEnabled('documentFields') ? await resolveEventDocumentStorage(event) : undefined;
-    // Per day: how many people attend it (day-capacity.util.ts's rule, the
-    // same one as acceptedGuestCount), against its own capacity.
+    // What applies to this event after the custom tier, Event Pass and grant
+    // rules (event-plan-view.util.ts): the frontend reads these, never
+    // working out a granted event's features itself.
+    const plan = await resolveEventPlanView(event, guestLimitInfo);
+    // Per day: how many people attend it (day-capacity.util.ts's ATTENDING
+    // count: accepted guests, by acceptedGuestCount's rule, plus valid sold
+    // tickets admitting the day; never holds), against its own capacity.
     const attendingByDay = await countAttendingForDays(event.eventDays.map((d) => d.id));
     return {
       ...event,
+      plan,
       eventDays: event.eventDays.map((d) => ({ ...d, attendingCount: attendingByDay.get(d.id) ?? 0 })),
       // Every live day with more people attending than its venue capacity
       // (informational: nothing is refused for it). Empty when none is.
@@ -288,14 +303,20 @@ export const eventService = {
         limit: guestLimitInfo.limit, // null = unlimited; the object itself is always present
         currentCount: currentGuestCount,
         source: guestLimitInfo.boundByPass ? 'PASS' : 'PLAN',
+        // The effective standard tier; null on a custom tier, which planName
+        // names (display only).
         tenantTier: guestLimitInfo.tenantTier,
+        planName: guestLimitInfo.planName,
         passTier: guestLimitInfo.passTier,
         passActive: guestLimitInfo.passActive,
       },
     };
   },
 
-  create: async (tenantId: string, userId: string, data: CreateEventDto) => {
+  // `template`: a super admin's template in the internal organisation
+  // (event-grant.service.ts), which needs no host name: each granted copy
+  // takes its receiving organisation's name (STEERING "Host name").
+  create: async (tenantId: string, userId: string, data: CreateEventDto, { template = false }: { template?: boolean } = {}) => {
     assertEventName(data.name);
     assertValidCapacity(data.capacity);
     // Deprecated (day-capacity.util.ts). This route creates no days, so
@@ -313,24 +334,24 @@ export const eventService = {
     assertValidRsvpDeadline(data.rsvpDeadline ? parseDeadline(data.rsvpDeadline) : null, [], { rejectPast: true });
     assertPaidTicketingAvailable(data.ticketing);
     assertPublicEventsAvailable(data.visibility);
+    // Never created paid: ticket sales are switched on afterwards, once the
+    // event has ticket types (ticket-sales-rules.util.ts).
+    assertNotCreatedPaid(data.ticketing);
     await assertEventCreatable(tenantId, {
       ...(data.visibility !== undefined && { visibility: data.visibility }),
       ...(data.ticketing !== undefined && { ticketing: data.ticketing }),
     });
-    // A paid event needs somewhere for a ticket split to land — see
-    // payment-account-readiness.util.ts's own comment.
-    if (data.ticketing === 'PAID') {
-      await assertTenantReadyToSellTickets(tenantId);
-    }
     // Last, so every other refusal (and its code) comes first.
-    assertHostNamePresent(data.hostName);
+    if (!template) assertHostNamePresent(data.hostName);
     return eventRepository.create(
       tenantId,
       userId,
       data,
       await isCreatorLocked(userId),
       coverFileId,
-      coverFileId ? (tx, eventId) => storedFileService.attach(tx, coverFileId, { eventId }) : undefined
+      coverFileId ? (tx, eventId) => storedFileService.attach(tx, coverFileId, { eventId }) : undefined,
+      // Counted again under the tenant's event-creation lock.
+      (tx) => assertWithinEventLimit(tenantId, tx)
     );
   },
 
@@ -343,8 +364,9 @@ export const eventService = {
     const event = await eventService.getById(id, requestingRole, tenantId);
     const coverChange = await assertEventUpdateAllowed(event, data, event.eventDays);
     // Last, as in the full update: an older event with no host name gets
-    // one on its next edit.
-    assertHostNamePresentAfterEdit(event.hostName, data.hostName);
+    // one on its next edit. A template (the internal organisation's) needs
+    // none.
+    if (!(await isInternalTenant(event.tenantId))) assertHostNamePresentAfterEdit(event.hostName, data.hostName);
     // Compatibility (day-capacity.util.ts): this route has no days, so an
     // event-level capacity from an older frontend goes to every live venue
     // day whose number it changes. The event column is still written, never read.
@@ -389,7 +411,7 @@ export const eventService = {
       const row = await eventRepository.archive(id, userId, tx);
       await storedFileService.requestDeletion(tx, {
         eventId: id,
-        kind: { in: ['COVER', 'INVITATION_DESIGN', 'MEMORY_ITEM', 'FEEDBACK_LOGO'] },
+        kind: { in: ['COVER', 'INVITATION_DESIGN', 'DESIGN_ASSET', 'DESIGN_RENDER', 'MEMORY_ITEM', 'FEEDBACK_LOGO'] },
         status: { in: ['SIGNED', 'UPLOADED'] },
       });
       return row;
@@ -417,6 +439,15 @@ export const eventService = {
     if (!event.isArchived) return event;
     await assertEventRestorable(event);
     await eventRepository.reactivate(id, userId);
+    // A super admin action (the route is requireSuperAdmin): audit-logged.
+    if (requestingRole === 'SUPER_ADMIN') {
+      await adminAuditService.record({
+        actorUserId: userId,
+        tenantId: event.tenantId,
+        action: ADMIN_AUDIT_ACTIONS.EVENT_RESTORED,
+        details: { eventId: id, eventName: event.name, archivedAt: event.archivedAt },
+      });
+    }
     return eventService.getById(id, requestingRole, tenantId, true);
   },
 
@@ -439,7 +470,7 @@ export const eventService = {
     }
 
     const shareToken = event.shareToken ?? (await eventRepository.generateShareToken(id, userId)).shareToken;
-    return { url: frontendUrl(`/register?token=${shareToken}`) };
+    return { url: publicEventLinkFor(shareToken!) };
   },
 
   // Explicit regenerate (Task-parallel to Memory Hub's regenerateShareLink)
@@ -456,7 +487,7 @@ export const eventService = {
     }
 
     const updated = await eventRepository.generateShareToken(id, userId);
-    return { url: frontendUrl(`/register?token=${updated.shareToken}`) };
+    return { url: publicEventLinkFor(updated.shareToken!) };
   },
 
   // ─────────────────────────────────────────
@@ -507,9 +538,10 @@ export const eventService = {
     // update attempt) — see payment-account-readiness.util.ts.
     assertPaidTicketingAvailable(event.ticketing);
     assertPublicEventsAvailable(event.visibility);
-    if (event.ticketing === 'PAID') {
-      await assertEventReadyToSellTickets(event);
-    }
+    // A paid private event (possible before 2026-11) isn't published.
+    assertPaidEventIsPublic(event);
+    // No plan or payout check for a paid event here: those are the ticket
+    // sales switch's, when sales are switched on (STEERING "Ticket sales").
 
     await eventRepository.updateStatus(id, userId, 'PUBLISHED');
     return eventService.getById(id, requestingRole, tenantId);

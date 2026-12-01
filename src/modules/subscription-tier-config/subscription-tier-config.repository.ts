@@ -7,12 +7,14 @@ import { type SubscriptionTier, type SubscriptionTierConfig } from '@prisma/clie
 // this file with them as plain numbers instead: a bigint can't be written to JSON (every response
 // carrying a config would be a 500) and can't be compared with the
 // number of bytes in use. A number holds whole bytes exactly up to 8 PB.
-export type TierConfigRow = Omit<SubscriptionTierConfig, 'maxMemoryHubBytesPerEvent' | 'maxDocumentBytesPerEvent'> & {
+// dragDropBuilder, a setting nothing ever used, is left out (its column
+// stays until the design clean-up migration drops it).
+export type TierConfigRow = Omit<SubscriptionTierConfig, 'maxMemoryHubBytesPerEvent' | 'maxDocumentBytesPerEvent' | 'dragDropBuilder'> & {
   maxMemoryHubBytesPerEvent: number | null;
   maxDocumentBytesPerEvent: number | null;
 };
 
-const toPlain = (row: SubscriptionTierConfig): TierConfigRow => ({
+const toPlain = ({ dragDropBuilder: _unused, ...row }: SubscriptionTierConfig): TierConfigRow => ({
   ...row,
   maxMemoryHubBytesPerEvent: row.maxMemoryHubBytesPerEvent === null ? null : Number(row.maxMemoryHubBytesPerEvent),
   maxDocumentBytesPerEvent: row.maxDocumentBytesPerEvent === null ? null : Number(row.maxDocumentBytesPerEvent),
@@ -50,12 +52,13 @@ export const subscriptionTierConfigRepository = {
         smsEnabled: data.smsEnabled,
         vendorMarketplace: data.vendorMarketplace,
         memoryHubEnabled: data.memoryHubEnabled,
-        dragDropBuilder: data.dragDropBuilder,
         guestExportEnabled: data.guestExportEnabled,
         publicEventsEnabled: data.publicEventsEnabled ?? false,
         paidTicketingEnabled: data.paidTicketingEnabled ?? false,
         customRsvpFieldsEnabled: data.customRsvpFieldsEnabled ?? false,
         vendorPriorityPlacement: data.vendorPriorityPlacement ?? false,
+        qrCheckInEnabled: data.qrCheckInEnabled ?? true,
+        invitationDesignsEnabled: data.invitationDesignsEnabled ?? false,
       },
     }).then(toPlain),
 
@@ -74,12 +77,13 @@ export const subscriptionTierConfigRepository = {
         ...(data.smsEnabled !== undefined && { smsEnabled: data.smsEnabled }),
         ...(data.vendorMarketplace !== undefined && { vendorMarketplace: data.vendorMarketplace }),
         ...(data.memoryHubEnabled !== undefined && { memoryHubEnabled: data.memoryHubEnabled }),
-        ...(data.dragDropBuilder !== undefined && { dragDropBuilder: data.dragDropBuilder }),
         ...(data.guestExportEnabled !== undefined && { guestExportEnabled: data.guestExportEnabled }),
         ...(data.publicEventsEnabled !== undefined && { publicEventsEnabled: data.publicEventsEnabled }),
         ...(data.paidTicketingEnabled !== undefined && { paidTicketingEnabled: data.paidTicketingEnabled }),
         ...(data.customRsvpFieldsEnabled !== undefined && { customRsvpFieldsEnabled: data.customRsvpFieldsEnabled }),
         ...(data.vendorPriorityPlacement !== undefined && { vendorPriorityPlacement: data.vendorPriorityPlacement }),
+        ...(data.qrCheckInEnabled !== undefined && { qrCheckInEnabled: data.qrCheckInEnabled }),
+        ...(data.invitationDesignsEnabled !== undefined && { invitationDesignsEnabled: data.invitationDesignsEnabled }),
         ...(data.isAvailable !== undefined && { isAvailable: data.isAvailable }),
       },
     }).then(toPlain),

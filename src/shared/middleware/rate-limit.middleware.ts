@@ -1,4 +1,5 @@
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import { type NextFunction, type Request, type Response } from 'express';
 import { hashToken } from '../../modules/auth/device-token.util.js';
 import { normalizeEmail } from '../utils/email.util.js';
 import {
@@ -231,6 +232,77 @@ export const uploadSignatureLimiter = rateLimit({
 });
 
 // ─────────────────────────────────────────
+//  RATE LIMITER — INVITATION DESIGN EDITOR UPLOADS
+//
+//  The editor (CANVAS designs) uploads more than a cover does: up to 10
+//  images in a design, and a fresh rendered card on every save. 60 in 5
+//  minutes per user covers placing a design's ten images and saving a few
+//  times a minute, and is its own budget, so designing never uses up the
+//  cover and logo signatures above. Still a grant to upload: every one is
+//  into this event's own folder with its StoredFile written first, and
+//  unsaved ones are swept after 24 hours.
+// ─────────────────────────────────────────
+export const DESIGN_UPLOAD_SIGNATURES_PER_5_MIN = 60;
+
+export const designUploadSignatureLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: DESIGN_UPLOAD_SIGNATURES_PER_5_MIN,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id ?? ipKeyGenerator(req.ip ?? 'unknown'),
+  message: {
+    status: 'error',
+    message: 'Too many upload requests. Please wait a few minutes and try again.',
+  },
+});
+
+// ─────────────────────────────────────────
+//  RATE LIMITER — STARTING A DESIGN FROM A STARTER
+//
+//  Each pick copies up to 10 images in Cloudinary into the event's folder
+//  (POST .../invitation-design/from-starter). 20 in 5 minutes per user covers
+//  trying several starters, and stops a script filling an event's folder.
+// ─────────────────────────────────────────
+export const STARTER_COPIES_PER_5_MIN = 20;
+
+export const starterCopyLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: STARTER_COPIES_PER_5_MIN,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id ?? ipKeyGenerator(req.ip ?? 'unknown'),
+  message: {
+    status: 'error',
+    message: 'Too many starter designs opened. Please wait a few minutes and try again.',
+  },
+});
+
+// ─────────────────────────────────────────
+//  RATE LIMITER — PAYMENT VERIFY / RECONCILE (payments release 1)
+//
+//  Each call may make a server-to-server call to Paystack's verify
+//  endpoint, and a callback page left open polls it. 30 in 5 minutes per
+//  signed-in user covers a callback page polling every 10 seconds plus a
+//  few manual retries, and keeps a stuck page from spending Paystack's own
+//  rate limit for everyone. Keyed by user id (the routes need
+//  `authenticate`).
+// ─────────────────────────────────────────
+export const PAYMENT_VERIFIES_PER_USER_PER_5_MIN = 30;
+
+export const paymentVerifyLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: PAYMENT_VERIFIES_PER_USER_PER_5_MIN,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `payment-verify:${req.user?.id ?? ipKeyGenerator(req.ip ?? 'unknown')}`,
+  message: {
+    status: 'error',
+    code: 'PAYMENT_VERIFY_RATE_LIMITED',
+    message: "We're still checking this payment. Please wait a minute and look again.",
+  },
+});
+
+// ─────────────────────────────────────────
 //  RATE LIMITER — RELEASING AN UNSAVED UPLOAD (POST /api/storage/files/release)
 //
 //  Its own budget, not the signature limiter's: a release grants nothing
@@ -453,6 +525,160 @@ export const rsvpQrIpLimiter = rateLimit({
     status: 'error',
     message: 'Too many requests from this network. Please wait a few minutes and try again.',
   },
+});
+
+// ─────────────────────────────────────────
+//  RATE LIMITERS — THE INVITATION'S CHECK-IN CODES (POST /api/rsvp/passes)
+//
+//  The QR code's shape, with their own budgets: per invite (the SHA-256 of
+//  the token in the body, never the raw token; no token falls back to the
+//  IP and the service refuses it with a 400), and a backstop of FAILED
+//  requests per IP for a made-up token per request. The page asks once per
+//  open, and at the door a whole room opens it on one Wi-Fi, which is why it
+//  isn't keyed by IP.
+// ─────────────────────────────────────────
+export const RSVP_PASS_VIEWS_PER_INVITE_PER_5_MIN = 60;
+
+export const rsvpPassesInviteKey = (rawToken: string): string => `rsvp-passes-invite:${hashToken(rawToken)}`;
+
+export const rsvpPassesLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: RSVP_PASS_VIEWS_PER_INVITE_PER_5_MIN,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) =>
+    typeof req.body?.token === 'string' && req.body.token
+      ? rsvpPassesInviteKey(req.body.token as string)
+      : `rsvp-passes-ip:${ipKeyGenerator(req.ip ?? 'unknown')}`,
+  message: {
+    status: 'error',
+    message: 'Too many requests. Please wait a few minutes and try again.',
+  },
+});
+
+export const rsvpPassesIpLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: 100,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => `rsvp-passes-ip-failures:${ipKeyGenerator(req.ip ?? 'unknown')}`,
+  message: {
+    status: 'error',
+    message: 'Too many requests from this network. Please wait a few minutes and try again.',
+  },
+});
+
+// ─────────────────────────────────────────
+//  RATE LIMITER — SCANNING CHECK-IN CODES
+//  (POST /api/events/:eventId/check-in/scan)
+//
+//  Per signed-in user (the route needs `authenticate`). A busy door scans
+//  about one code a second; 900 in 5 minutes is three a second sustained,
+//  so a fast scanner and its retries never meet it, while a script looping
+//  on codes is cut off. Each door phone is its own user's budget.
+// ─────────────────────────────────────────
+export const CHECK_IN_SCANS_PER_USER_PER_5_MIN = 900;
+
+export const checkInScanLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: CHECK_IN_SCANS_PER_USER_PER_5_MIN,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `check-in-scan:${req.user?.id ?? ipKeyGenerator(req.ip ?? 'unknown')}`,
+  message: {
+    status: 'error',
+    code: 'CHECK_IN_SCAN_RATE_LIMITED',
+    message: 'Too many scans in a short time. Please wait a moment and scan again.',
+  },
+});
+
+// ─────────────────────────────────────────
+//  RATE LIMITERS — A TEXT'S SHORT LINK (POST /api/rsvp/short-link)
+//
+//  Against guessing: SHORT_LINK_FAILURES_PER_IP_PER_15_MIN failed lookups
+//  (an unknown, removed or malformed code) per IP, successes not counted,
+//  so a guest opening their own link is never slowed. At that rate one IP
+//  tries under 3,000 codes a day against 62^10 (about 8.4 × 10^17). Plus a
+//  per-code budget (the SHA-256 of the code, never the code itself), for a
+//  script looping on one link: a guest opens it a few times at most.
+// ─────────────────────────────────────────
+export const SHORT_LINK_FAILURES_PER_IP_PER_15_MIN = 30;
+export const SHORT_LINK_LOOKUPS_PER_CODE_PER_5_MIN = 30;
+
+export const shortLinkCodeKey = (code: string): string => `short-link-code:${hashToken(code)}`;
+
+export const shortLinkIpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: SHORT_LINK_FAILURES_PER_IP_PER_15_MIN,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => `short-link-ip:${ipKeyGenerator(req.ip ?? 'unknown')}`,
+  message: {
+    status: 'error',
+    message: 'Too many requests from this network. Please wait a few minutes and try again.',
+  },
+});
+
+export const shortLinkLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: SHORT_LINK_LOOKUPS_PER_CODE_PER_5_MIN,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) =>
+    typeof req.body?.code === 'string' && req.body.code
+      ? shortLinkCodeKey(req.body.code as string)
+      : `short-link-noc:${ipKeyGenerator(req.ip ?? 'unknown')}`,
+  message: {
+    status: 'error',
+    message: 'Too many requests. Please wait a few minutes and try again.',
+  },
+});
+
+// ─────────────────────────────────────────
+//  RATE LIMITERS — LINK PREVIEWS (GET /r/:code, GET /e/:shareToken)
+//
+//  Every open of a shared link passes through the preview page, people and
+//  preview tools alike, so neither limiter ever refuses: over a limit the
+//  request is marked (res.locals.sharePreviewLimited) and the router answers
+//  429 with the DEFAULT preview, looked up from nothing, that still sends
+//  the person on to the frontend, where the link opens as it does today.
+//  - SHARE_PREVIEWS_PER_IP_PER_5_MIN (600, the gallery's and the public
+//    view's number): a room on one venue Wi-Fi opening the same link, and a
+//    preview tool's own fetchers. Bounds load only.
+//  - SHARE_PREVIEW_FAILURES_PER_IP_PER_15_MIN (30, as the short-link
+//    lookup's): links that named no live event. A preview names the event
+//    a code belongs to, so it must never be a faster way to test codes than
+//    POST /api/rsvp/short-link. Counted by requestWasSuccessful, from
+//    res.locals.sharePreviewFound, since every answer is a 200 page.
+// ─────────────────────────────────────────
+export const SHARE_PREVIEWS_PER_IP_PER_5_MIN = 600;
+export const SHARE_PREVIEW_FAILURES_PER_IP_PER_15_MIN = 30;
+
+const markSharePreviewLimited = (_req: Request, res: Response, next: NextFunction): void => {
+  res.locals['sharePreviewLimited'] = true;
+  next();
+};
+
+export const sharePreviewLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: SHARE_PREVIEWS_PER_IP_PER_5_MIN,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `share-preview-ip:${ipKeyGenerator(req.ip ?? 'unknown')}`,
+  handler: markSharePreviewLimited,
+});
+
+export const sharePreviewFailureLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: SHARE_PREVIEW_FAILURES_PER_IP_PER_15_MIN,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  requestWasSuccessful: (_req, res) => res.locals['sharePreviewFound'] === true,
+  keyGenerator: (req) => `share-preview-fail:${ipKeyGenerator(req.ip ?? 'unknown')}`,
+  handler: markSharePreviewLimited,
 });
 
 // ─────────────────────────────────────────
@@ -871,4 +1097,91 @@ export const memoryHubDownloadLimiter = rateLimit({
       "You've prepared this event's download several times in the last hour. Use the links you already have, or try again in an hour.",
     code: MEMORY_HUB_DOWNLOAD_RATE_LIMIT,
   },
+});
+
+// ─────────────────────────────────────────
+//  RATE LIMITER — CANCELLING A PAYOUT ACCOUNT CHANGE BY ITS EMAILED LINK
+//  (POST /api/payments/subaccount/change/cancel-by-link, no sign-in)
+//
+//  The token is 64 hex: guessing is hopeless, so this only bounds load and
+//  a script trying made-up tokens. Failed requests only, per IP: a real
+//  admin uses the link once.
+// ─────────────────────────────────────────
+export const PAYOUT_CANCEL_LINK_FAILURES_PER_IP_PER_15_MIN = 20;
+
+export const payoutCancelLinkLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: PAYOUT_CANCEL_LINK_FAILURES_PER_IP_PER_15_MIN,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => `payout-cancel:${ipKeyGenerator(req.ip ?? 'unknown')}`,
+  message: {
+    status: 'error',
+    message: 'Too many attempts from this network. Please wait a few minutes and try again.',
+  },
+});
+
+// ─────────────────────────────────────────
+//  RATE LIMITERS — TICKET CHECKOUT AND ORDERS (ticket sales Round B; public)
+//
+//  Checkout: per IP (a box office's queue on one Wi-Fi: generous, counting
+//  every request) and per buyer email (the SHA-256 of the normalised
+//  address, never the address: one person can't start a flood of holds).
+//  The order status, retry: per order token (its SHA-256), with an IP
+//  backstop counting failures only (a script trying made-up tokens).
+// ─────────────────────────────────────────
+export const TICKET_CHECKOUTS_PER_IP_PER_15_MIN = 300;
+export const TICKET_CHECKOUTS_PER_EMAIL_PER_HOUR = 10;
+export const TICKET_ORDER_VIEWS_PER_ORDER_PER_5_MIN = 60;
+
+const buyerEmailOf = (body: unknown): string | null => {
+  const buyer = typeof body === 'object' && body !== null ? (body as Record<string, unknown>)['buyer'] : undefined;
+  const raw = typeof buyer === 'object' && buyer !== null ? (buyer as Record<string, unknown>)['email'] : undefined;
+  return typeof raw === 'string' && raw.trim() ? normalizeEmail(raw) : null;
+};
+
+export const ticketCheckoutIpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: TICKET_CHECKOUTS_PER_IP_PER_15_MIN,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `ticket-checkout-ip:${ipKeyGenerator(req.ip ?? 'unknown')}`,
+  message: { status: 'error', message: 'Too many ticket orders from this network. Please wait a few minutes and try again.', code: 'TICKET_ORDER_RATE_LIMITED' },
+});
+
+export const ticketCheckoutEmailLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: TICKET_CHECKOUTS_PER_EMAIL_PER_HOUR,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const email = buyerEmailOf(req.body);
+    return email ? `ticket-checkout-email:${hashToken(email)}` : `ticket-checkout-email-ip:${ipKeyGenerator(req.ip ?? 'unknown')}`;
+  },
+  message: { status: 'error', message: 'Too many ticket orders for this email address. Please wait a while and try again.', code: 'TICKET_ORDER_RATE_LIMITED' },
+});
+
+export const ticketOrderTokenLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: TICKET_ORDER_VIEWS_PER_ORDER_PER_5_MIN,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const token = typeof req.body === 'object' && req.body !== null ? (req.body as Record<string, unknown>)['token'] : undefined;
+    return typeof token === 'string' && token
+      ? `ticket-order:${hashToken(token)}`
+      : `ticket-order-ip:${ipKeyGenerator(req.ip ?? 'unknown')}`;
+  },
+  message: { status: 'error', message: 'Too many requests for this order. Please wait a few minutes and try again.', code: 'TICKET_ORDER_RATE_LIMITED' },
+});
+
+export const ticketOrderIpLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: 100,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => `ticket-order-fail-ip:${ipKeyGenerator(req.ip ?? 'unknown')}`,
+  message: { status: 'error', message: 'Too many requests from this network. Please wait a few minutes and try again.', code: 'TICKET_ORDER_RATE_LIMITED' },
 });

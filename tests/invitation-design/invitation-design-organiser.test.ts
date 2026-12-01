@@ -16,7 +16,9 @@ import {
 } from '../helpers/fixtures.js';
 
 // ─────────────────────────────────────────
-//  INVITATION DESIGNS (V1) — organiser endpoints, over HTTP
+//  INVITATION DESIGNS — organiser endpoints for an UPLOAD design, over HTTP
+//  (a CANVAS design has its own: canvas-design-organiser.test.ts; a retired
+//  kind, retired-design-kind.test.ts)
 //
 //  Real Express app, real test database; only Firebase's verifyIdToken is
 //  stubbed (tests/setup.ts). The session JWT is signed here with the same
@@ -48,18 +50,6 @@ let eventId: string;
 let cancelledEventId: string;
 
 const url = (id: string) => `/api/events/${id}/invitation-design`;
-
-const TEMPLATE_BODY = {
-  kind: 'TEMPLATE',
-  templateId: 'wedding',
-  templateVersion: 1,
-  overrides: {
-    elements: {
-      'host-names': { color: '#1f2937', fontFamily: 'Great Vibes', fontSize: 72, text: 'Sarah & Tom' },
-      'day:date(dd month yyyy)': { backgroundColor: '#FAF7F2' },
-    },
-  },
-};
 
 // A real signed upload for event `id` of `tenantId` (its StoredFile, and
 // the file in the fake Cloudinary at `bytes`, Cloudinary's own figure),
@@ -118,7 +108,7 @@ describe('invitation design — tenant scoping', () => {
     const get = await request(app).get(url(eventId)).set(h);
     expect(get.status).toBe(404);
 
-    const put = await request(app).put(url(eventId)).set(h).send(TEMPLATE_BODY);
+    const put = await request(app).put(url(eventId)).set(h).send(await uploadBodyFor(eventId, ownerTenantId));
     expect(put.status).toBe(404);
 
     const sig = await request(app).post(`${url(eventId)}/upload-signature`).set(h).send();
@@ -132,7 +122,7 @@ describe('invitation design — cancelled event', () => {
   it('PUT and upload-signature on a CANCELLED event are 409; GET still works', async () => {
     const h = headersFor(owner);
 
-    const put = await request(app).put(url(cancelledEventId)).set(h).send(TEMPLATE_BODY);
+    const put = await request(app).put(url(cancelledEventId)).set(h).send(await uploadBodyFor(cancelledEventId, ownerTenantId));
     expect(put.status).toBe(409);
     expect(put.body.message).toMatch(/cancelled/i);
 
@@ -147,63 +137,21 @@ describe('invitation design — cancelled event', () => {
 
 describe('invitation design — validation (422)', () => {
   const put = (body: unknown) => request(app).put(url(eventId)).set(headersFor(owner)).send(body as object);
-  const withElement = (el: Record<string, unknown>) => ({
-    ...TEMPLATE_BODY,
-    overrides: { elements: { 'host-names': el } },
-  });
 
   it.each([
-    ['free-form CSS key on an element', withElement({ color: '#112233', style: 'position:fixed' })],
-    ['CSS property name on an element', withElement({ 'font-weight': 700 })],
-    ['unknown top-level overrides key', { ...TEMPLATE_BODY, overrides: { elements: {}, css: 'body{}' } }],
-    ['unknown key on the PUT body', { ...TEMPLATE_BODY, customCss: 'x' }],
-    ['upload field on a template body', { ...TEMPLATE_BODY, imageUrl: 'https://example.com/a.png' }],
-  ])('rejects %s', async (_label, body) => {
-    const res = await put(body);
+    ['an unknown key on the PUT body', { customCss: 'x' }],
+    ['a CANVAS field on an upload body', { svg: '<svg/>' }],
+  ])('rejects %s', async (_label, patch) => {
+    const res = await put({ ...(await uploadBodyFor(eventId, ownerTenantId)), ...patch });
     expect(res.status).toBe(422);
     expect(res.body.message).toMatch(/can't be saved/);
   });
 
-  it.each([
-    ['a named colour', 'red'],
-    ['a 3-digit hex', '#fff'],
-    ['an 8-digit hex', '#11223344'],
-    ['rgb()', 'rgb(0,0,0)'],
-    ['a CSS injection attempt', '#112233;background:url(x)'],
-  ])('rejects %s as a colour', async (_label, color) => {
-    const res = await put(withElement({ color }));
-    expect(res.status).toBe(422);
-    expect(res.body.message).toMatch(/#1f2937/);
-
-    const bg = await put(withElement({ backgroundColor: color }));
-    expect(bg.status).toBe(422);
-  });
-
-  it.each(['Comic Sans MS', 'poppins', 'Poppins, sans-serif', 'Arial'])('rejects the font %j', async (fontFamily) => {
-    const res = await put(withElement({ fontFamily }));
-    expect(res.status).toBe(422);
-    expect(res.body.message).toMatch(/available fonts/);
-  });
-
-  it('rejects overrides over 20KB', async () => {
-    const elements: Record<string, { text: string }> = {};
-    for (let i = 0; i < 80; i++) elements[`el-${i}`] = { text: 'x'.repeat(290) };
-    const res = await put({ ...TEMPLATE_BODY, overrides: { elements } });
-    expect(res.status).toBe(422);
-    expect(res.body.message).toMatch(/too large/);
-  });
-
-  it('rejects fontSize outside 10-200 and text over 300 characters', async () => {
-    expect((await put(withElement({ fontSize: 9 }))).status).toBe(422);
-    expect((await put(withElement({ fontSize: 201 }))).status).toBe(422);
-    expect((await put(withElement({ fontSize: '20px' }))).status).toBe(422);
-    expect((await put(withElement({ text: 'a'.repeat(301) }))).status).toBe(422);
-  });
-
-  it('rejects a bad templateId or templateVersion', async () => {
-    expect((await put({ ...TEMPLATE_BODY, templateId: 'Wedding Classic' })).status).toBe(422);
-    expect((await put({ ...TEMPLATE_BODY, templateVersion: 0 })).status).toBe(422);
-    expect((await put({ ...TEMPLATE_BODY, templateVersion: 1.5 })).status).toBe(422);
+  it('rejects an unknown kind, and a body that is not an object', async () => {
+    const unknown = await put({ kind: 'SVG' });
+    expect(unknown.status).toBe(422);
+    expect(unknown.body.message).toBe("The design kind must be 'UPLOAD' or 'CANVAS'.");
+    expect((await put(['UPLOAD'])).status).toBe(422);
   });
 
   it.each([
@@ -248,40 +196,36 @@ describe('invitation design — validation (422)', () => {
   });
 });
 
-describe('invitation design — create, replace, switch kind', () => {
-  it('PUT creates, a second PUT replaces, switching kind updates the SAME record', async () => {
+describe('invitation design — create and replace', () => {
+  it('PUT creates, a second PUT replaces the SAME record', async () => {
     const h = headersFor(owner);
 
     const empty = await request(app).get(url(eventId)).set(h);
     expect(empty.status).toBe(200);
     expect(empty.body.data).toBeNull();
 
-    const created = await request(app).put(url(eventId)).set(h).send(TEMPLATE_BODY);
+    const first = await uploadBodyFor(eventId, ownerTenantId);
+    const created = await request(app).put(url(eventId)).set(h).send(first);
     expect(created.status).toBe(200);
-    expect(created.body.data.kind).toBe('TEMPLATE');
-    expect(created.body.data.overrides).toEqual(TEMPLATE_BODY.overrides);
+    expect(created.body.data).toMatchObject({ kind: 'UPLOAD', cloudinaryPublicId: first.cloudinaryPublicId, editable: true });
     const id = created.body.data.id as string;
 
     const upload = await uploadBodyFor(eventId, ownerTenantId);
-    const switched = await request(app).put(url(eventId)).set(h).send(upload);
-    expect(switched.status).toBe(200);
-    expect(switched.body.data.id).toBe(id);
-    expect(switched.body.data).toMatchObject({
+    const replaced = await request(app).put(url(eventId)).set(h).send(upload);
+    expect(replaced.status).toBe(200);
+    expect(replaced.body.data.id).toBe(id);
+    expect(replaced.body.data).toMatchObject({
       kind: 'UPLOAD',
       imageUrl: upload.imageUrl,
       cloudinaryPublicId: upload.cloudinaryPublicId,
       width: 1080,
       height: 1350,
       altText: 'Our wedding invitation',
-      templateId: null,
-      templateVersion: null,
-      overrides: null,
+      document: null,
+      svgMarkup: null,
+      pngStoredFileId: null,
     });
-    expect(switched.body.data).not.toHaveProperty('bytes');
-
-    const back = await request(app).put(url(eventId)).set(h).send(TEMPLATE_BODY);
-    expect(back.body.data.id).toBe(id);
-    expect(back.body.data).toMatchObject({ kind: 'TEMPLATE', imageUrl: null, cloudinaryPublicId: null, width: null });
+    expect(replaced.body.data).not.toHaveProperty('bytes');
 
     expect(await prisma.invitationDesign.count({ where: { eventId } })).toBe(1);
   }, 30000);
@@ -302,8 +246,8 @@ describe('invitation design — create, replace, switch kind', () => {
     await expect(
       prisma.invitationDesign.create({
         data: {
-          eventId, kind: 'TEMPLATE', templateId: 'wedding', templateVersion: 1,
-          overrides: { elements: {} }, createdBy: owner.id, updatedBy: owner.id,
+          eventId, kind: 'UPLOAD', imageUrl: existing.imageUrl, cloudinaryPublicId: existing.cloudinaryPublicId,
+          width: 1080, height: 1350, createdBy: owner.id, updatedBy: owner.id,
         },
       })
     ).rejects.toMatchObject({ code: 'P2002' });
@@ -334,7 +278,7 @@ describe('invitation design — only the current image is kept', () => {
     expect((await storedFile(upload.cloudinaryPublicId)).status).toBe('ATTACHED');
   }, 30000);
 
-  it('a replacement requests the old image deleted; switching to a template requests the last one deleted', async () => {
+  it('a replacement requests the old image deleted; resetting to default requests the last one deleted', async () => {
     const before = await prisma.invitationDesign.findFirstOrThrow({ where: { eventId, isArchived: false } });
     const replacement = await uploadBodyFor(eventId, ownerTenantId);
     expect((await put(replacement)).status).toBe(200);
@@ -343,9 +287,9 @@ describe('invitation design — only the current image is kept', () => {
     expect(replaced.status).toBe('ATTACHED');
     expect((await prisma.invitationDesign.findFirstOrThrow({ where: { eventId, isArchived: false } })).storedFileId).toBe(replaced.id);
 
-    expect((await put(TEMPLATE_BODY)).status).toBe(200);
+    expect((await request(app).delete(url(eventId)).set(headersFor(owner))).status).toBe(200);
     expect((await storedFile(replacement.cloudinaryPublicId)).status).toBe('DELETE_REQUESTED');
-    expect((await prisma.invitationDesign.findFirstOrThrow({ where: { eventId, isArchived: false } })).storedFileId).toBeNull();
+    expect(await prisma.invitationDesign.count({ where: { eventId, isArchived: false } })).toBe(0);
   }, 30000);
 
   it('an upload that was never made (signed, nothing in Cloudinary) is a 422', async () => {

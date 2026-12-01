@@ -2,27 +2,26 @@ import prisma from '../../shared/prisma/prisma.client.js';
 import { type Prisma } from '@prisma/client';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { paymentAccountRepository } from './payment-account.repository.js';
-import { resolveEffectiveTier } from '../subscription/effective-tier.util.js';
-import { resolveEventEntitlement, type EntitlementDerivableEvent } from '../event-pass/event-entitlement.util.js';
-import { isTierCapabilityEnabled } from '../subscription-tier-config/tier-capabilities.util.js';
+import { resolveEventPlan, resolveTenantPlan } from '../subscription-tier-config/effective-plan.util.js';
+import { type EntitlementDerivableEvent } from '../event-pass/event-entitlement.util.js';
 import { paidTicketingRefusal } from '../subscription-tier-config/event-tier-enforcement.util.js';
+import { ORGANISATION_NOT_FOUND_MESSAGE } from '../../shared/payments/payment-errors.util.js';
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
 // ─────────────────────────────────────────
-//  Guard used by event.service.ts's create/update/publish — a paid
-//  event cannot be newly created, or newly published, unless (a) the
-//  tenant's CURRENT EFFECTIVE plan permits ticketing at all (SPARK
-//  doesn't) and (b) there is somewhere for the split to land.
+//  A tenant-level check that (a) the tenant's CURRENT EFFECTIVE plan
+//  permits paid ticketing (paidTicketingEnabled) and (b) there is an active
+//  payout account for the split to land in.
 //
-//  CREATION-TIME ONLY. Checked at event create/update time (ticketing
-//  being set to PAID) and again at publish time — a tenant's subaccount
-//  can regress from ACTIVE to FAILED after an event was already created
-//  as PAID (a bad bank-detail update attempt — see
-//  payment-account.service.ts's update, which calls markFailed on a
-//  rejected Paystack update even when a previous submission had
-//  succeeded), and a tenant's effective tier can lapse to SPARK
-//  (Subscription Billing batch) after a PAID event already exists.
+//  Since ticket sales Round A (2026-11) no event is CREATED paid (only the
+//  paid switch, ticket-sales.service.ts, makes one paid), so event.service.ts
+//  no longer calls this; it stays for its tests and any tenant-level check.
+//  A payout account no longer regresses to FAILED on a refused change (a
+//  change makes a new subaccount and leaves the current one alone,
+//  payment-account.service.ts); a tenant's effective tier can still lapse to
+//  SPARK after a paid event exists, which is why publish re-checks
+//  (assertEventReadyToSellTickets, below).
 //
 //  Deliberately NOT used to gate an actual ticket PURCHASE on an
 //  already-published event — see assertSubaccountReadyForPurchase
@@ -30,11 +29,11 @@ type Db = Prisma.TransactionClient | typeof prisma;
 // ─────────────────────────────────────────
 export const assertTenantReadyToSellTickets = async (tenantId: string, db: Db = prisma): Promise<{ subaccountCode: string }> => {
   const tenant = await paymentAccountRepository.findStatusByTenantId(tenantId, db);
-  if (!tenant) throw new HttpError(404, 'Tenant not found');
+  if (!tenant) throw new HttpError(404, ORGANISATION_NOT_FOUND_MESSAGE);
 
-  const tier = resolveEffectiveTier(tenant);
-  if (!(await isTierCapabilityEnabled(tier, 'paidTicketingEnabled'))) {
-    throw new HttpError(403, paidTicketingRefusal(tier));
+  const plan = await resolveTenantPlan(tenant);
+  if (!plan.values.paidTicketingEnabled) {
+    throw new HttpError(403, paidTicketingRefusal(plan));
   }
 
   if (tenant.paystackSubaccountStatus !== 'ACTIVE' || !tenant.paystackSubaccountCode) {
@@ -66,11 +65,11 @@ export const assertTenantReadyToSellTickets = async (tenantId: string, db: Db = 
 // ─────────────────────────────────────────
 export const assertEventReadyToSellTickets = async (event: EntitlementDerivableEvent, db: Db = prisma): Promise<{ subaccountCode: string }> => {
   const tenant = await paymentAccountRepository.findStatusByTenantId(event.tenantId, db);
-  if (!tenant) throw new HttpError(404, 'Tenant not found');
+  if (!tenant) throw new HttpError(404, ORGANISATION_NOT_FOUND_MESSAGE);
 
-  const tier = resolveEventEntitlement(tenant, event);
-  if (!(await isTierCapabilityEnabled(tier, 'paidTicketingEnabled'))) {
-    throw new HttpError(403, paidTicketingRefusal(tier, true));
+  const plan = await resolveEventPlan(tenant, event);
+  if (!plan.values.paidTicketingEnabled) {
+    throw new HttpError(403, paidTicketingRefusal(plan, true));
   }
 
   if (tenant.paystackSubaccountStatus !== 'ACTIVE' || !tenant.paystackSubaccountCode) {
@@ -107,7 +106,7 @@ export const assertEventReadyToSellTickets = async (event: EntitlementDerivableE
 // ─────────────────────────────────────────
 export const assertSubaccountReadyForPurchase = async (tenantId: string, db: Db = prisma): Promise<{ subaccountCode: string }> => {
   const tenant = await paymentAccountRepository.findStatusByTenantId(tenantId, db);
-  if (!tenant) throw new HttpError(404, 'Tenant not found');
+  if (!tenant) throw new HttpError(404, ORGANISATION_NOT_FOUND_MESSAGE);
 
   if (tenant.paystackSubaccountStatus !== 'ACTIVE' || !tenant.paystackSubaccountCode) {
     throw new HttpError(

@@ -9,23 +9,27 @@ import { hasDeadlinePassed } from '../event/event-rsvp-deadline.util.js';
 import { assertAnswersValid, assertAnswersKnown, answerRows, isValidRsvpResponseShape, answerableFields, withAnswerValues } from './rsvp-answers.util.js';
 import { guestDocumentService } from '../guest-document/guest-document.service.js';
 import { resolveDocumentLimits } from '../guest-document/guest-document-allowance.util.js';
+import { ticketPurchaseRetired } from '../ticket-purchase/ticket-purchase-retired.util.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { formatGuestDate } from '../../shared/utils/guest-date.util.js';
 import { frontendUrl } from '../../shared/utils/frontend-url.util.js';
 import { QR_PNG_WIDTH } from '../../shared/utils/qr-code.util.js';
 import { inviteQrPng } from '../invite/invite-qr.util.js';
+import { isShortCodeShaped } from '../invite/invite-short-code.service.js';
 import { buildInviteRsvpLink } from '../invite/invite-message.util.js';
 import { INVITE_TOKEN_USABLE } from '../registration-approval/registration-approval-gate.util.js';
 import {
   normalizeEmail,
   assertValidEmail,
   normalizePhoneToE164,
+  resolvePhoneCountry,
   CONTACT_ERROR_CODES,
   GUEST_EMAIL_REQUIRED_MESSAGE,
   CONTACT_EMAIL_UNAVAILABLE_MESSAGE,
   isGuestEmailUniqueViolation,
 } from '../guest/guest-validation.util.js';
 import { guestRepository } from '../guest/guest.repository.js';
+import { checkInPassService } from '../check-in-pass/check-in-pass.service.js';
 import { centsToDecimalString } from '../../shared/payments/money.util.js';
 import { toGuestDesign } from '../invitation-design/invitation-design-guest.util.js';
 import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
@@ -180,10 +184,10 @@ const contactIntent = (value: string | null | undefined): ContactIntent => {
 // The guest-import validators (guest-validation.util.ts) throw 400 — right
 // for an organiser's spreadsheet row, which is malformed input. On the RSVP
 // form it is a well-formed answer that fails a precondition, so the same
-// specific message ("'0821234567' is missing a country code, use
-// +27821234567") is re-raised as 422, its machine-readable code kept. The
-// normalisation itself is exactly guest import's: same functions, same
-// default country (ZA).
+// specific message ("'12345' is not a valid phone number") is re-raised as
+// 422, its machine-readable code kept. The normalisation itself is exactly
+// guest import's: same functions, same default country (ZA), the guest's
+// selected country (phoneCountry) when they send one.
 const asUnprocessable = <T>(fn: () => T): T => {
   try {
     return fn();
@@ -243,6 +247,26 @@ export const rsvpService = {
       width: QR_PNG_WIDTH,
       height: QR_PNG_WIDTH,
     };
+  },
+
+  // POST /api/rsvp/short-link — the frontend's /r/:code page (a text
+  // message's short link, invite-short-code.service.ts) swaps the code for
+  // the invite's token, then opens /rsvp?token=… as any other link. Refused
+  // exactly as a token is (validate, the QR code): an unknown code, or a
+  // removed, pending or declined guest's, or an archived invite's, is the
+  // standard 404 with the standard words; an archived event the same 410.
+  // A string that isn't code-shaped is an unknown code, not a 400, so the
+  // answer never says what a code looks like; only a missing one is 400.
+  resolveShortLink: async (code: unknown) => {
+    if (typeof code !== 'string' || !code) {
+      throw new HttpError(400, 'code is required');
+    }
+    const invite = isShortCodeShaped(code) ? await inviteRepository.findTokenByShortCode(code) : null;
+    if (!invite) {
+      throw new HttpError(404, "This invitation link isn't valid. Check the link in your message, or ask the organiser to resend it.");
+    }
+    assertEventNotArchived(invite.event);
+    return { token: invite.token };
   },
 
   // Public, unauthenticated read — returns flags rather than throwing on
@@ -362,7 +386,8 @@ export const rsvpService = {
           })),
           // Only non-archived, isAvailable tickets — see
           // invite.repository.ts's findByToken.
-          tickets: (ticketingOn ? invite.event.tickets : []).map((t) => ({
+          // None since ticket sales Round B: an invitation sells nothing.
+          tickets: ([] as typeof invite.event.tickets).map((t) => ({
             id: t.id,
             name: t.name,
             price: t.price,
@@ -370,8 +395,8 @@ export const rsvpService = {
           })),
         },
       },
-      // The invitation card's design: null, a template + overrides, or an
-      // uploaded image. Guest-safe projection (toGuestDesign): no ids,
+      // The invitation card's design: null, an uploaded image or the
+      // editor's design. Guest-safe projection (toGuestDesign): no ids,
       // audit fields or Cloudinary publicId.
       design: isFeatureEnabled('invitationDesigns') ? toGuestDesign(invite.event.invitationDesigns[0]) : null,
       isExpired,
@@ -425,6 +450,9 @@ export const rsvpService = {
     if (data.ticketId && !isFeatureEnabled('ticketing')) {
       throw new HttpError(422, "Tickets aren't available for this event. Please refresh the page and reply again.");
     }
+    // Buying a ticket through the invitation is retired (ticket sales
+    // Round B): only public events sell tickets, from their own page.
+    if (data.ticketId) throw ticketPurchaseRetired();
 
     const documentFieldsOn = isFeatureEnabled('documentFields');
     const result = await prisma.$transaction(async (tx) => {
@@ -535,7 +563,7 @@ export const rsvpService = {
         guestUpdateData.email = null;
       }
       if (phoneIntent.kind === 'set') {
-        const normalizedPhone = asUnprocessable(() => normalizePhoneToE164(phoneIntent.value));
+        const normalizedPhone = asUnprocessable(() => normalizePhoneToE164(phoneIntent.value, resolvePhoneCountry(data.phoneCountry)));
         if (normalizedPhone !== invite.guest.phoneNumber) guestUpdateData.phoneNumber = normalizedPhone;
       } else if (phoneIntent.kind === 'remove' && invite.guest.phoneNumber !== null) {
         guestUpdateData.phoneNumber = null;
@@ -592,7 +620,8 @@ export const rsvpService = {
 
       // Required questions (when attending), then each answer's type;
       // unknown field ids are checked further down (rsvp-answers.util.ts).
-      assertAnswersValid(invite.event.rsvpFields, data.rsvpResponses ?? [], data.attending);
+      // As stored: a PHONE answer in international form.
+      const validAnswers = assertAnswersValid(invite.event.rsvpFields, data.rsvpResponses ?? [], data.attending);
 
       // A self-registered guest on an event with a registration cap can't
       // take more seats than are left: someone who registered alone and
@@ -820,7 +849,7 @@ export const rsvpService = {
       }
 
       const rsvpResponses = [];
-      const submittedResponses = data.rsvpResponses ?? [];
+      const submittedResponses = validAnswers;
       if (submittedResponses.length > 0) {
         assertAnswersKnown(
           invite.event.rsvpFields,
@@ -989,6 +1018,12 @@ export const rsvpService = {
     // Files this reply replaced or removed, deleted now the reply is saved;
     // a failure is the documents sweep's to retry, never the guest's.
     if (documentsReplaced > 0) await guestDocumentService.deleteRequestedNow({ inviteId: rest.invite.id });
+
+    // Their door codes, now the answer is saved: issued for each person and
+    // day they accept, and revoked for what they no longer do (a decline,
+    // other days, other plus-ones). Never fails the reply
+    // (check-in-pass.service.ts).
+    await checkInPassService.syncPartyQuietly(rest.invite.guestId);
 
     // Explicit guest-facing shape — never the raw Invite/TicketPurchase
     // rows the transaction above worked with. `rest.invite` is

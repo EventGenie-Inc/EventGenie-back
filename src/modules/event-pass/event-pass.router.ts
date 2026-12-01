@@ -5,6 +5,7 @@ import { requireEventAdmin, requireTenantAdmin } from '../../shared/middleware/r
 import { requireFeature } from '../../shared/middleware/feature.middleware.js';
 import { type AuthenticatedRequest } from '../../shared/types/common.types.js';
 import { frontendUrl } from '../../shared/utils/frontend-url.util.js';
+import { paymentVerifyLimiter } from '../../shared/middleware/rate-limit.middleware.js';
 
 // Nested under /api/events/:eventId/pass (app.ts) — mergeParams is set
 // there, same as every other event-child router (event-day, guest,
@@ -25,7 +26,19 @@ router.get('/', requireEventAdmin, async (req: Request, res: Response, next: Nex
   } catch (err) { next(err); }
 });
 
-router.get('/sms-bundle', requireFeature('sms'), requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+// Every pass and SMS bundle purchase of the event (the event's payments
+// list): no feature flag and no pass needed, a refunded pass's purchases
+// included. Same access as GET / above.
+router.get('/purchases', requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    const eventId = req.params['eventId'] as string;
+    const purchases = await eventPassService.getPurchasesForEvent(eventId, auth.user.role, auth.user.tenantId);
+    res.status(200).json({ status: 'ok', data: purchases });
+  } catch (err) { next(err); }
+});
+
+router.get('/sms-bundle', requireFeature('sms'),requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;
     const eventId = req.params['eventId'] as string;
@@ -48,7 +61,7 @@ router.post('/purchase', requireFeature('payments'), requireTenantAdmin, async (
   } catch (err) { next(err); }
 });
 
-router.post('/purchases/:purchaseId/reconcile', requireFeature('payments'), requireTenantAdmin, async (req: Request, res: Response, next: NextFunction) => {
+router.post('/purchases/:purchaseId/reconcile', requireFeature('payments'), requireTenantAdmin, paymentVerifyLimiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;
     const result = await eventPassService.reconcilePassPurchase(
@@ -71,7 +84,7 @@ router.post('/sms-bundle/purchase', requireFeature('sms'), requireFeature('payme
   } catch (err) { next(err); }
 });
 
-router.post('/sms-bundle/purchases/:purchaseId/reconcile', requireFeature('sms'), requireFeature('payments'), requireTenantAdmin, async (req: Request, res: Response, next: NextFunction) => {
+router.post('/sms-bundle/purchases/:purchaseId/reconcile', requireFeature('sms'), requireFeature('payments'), requireTenantAdmin, paymentVerifyLimiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;
     const result = await eventPassService.reconcileSmsBundlePurchase(

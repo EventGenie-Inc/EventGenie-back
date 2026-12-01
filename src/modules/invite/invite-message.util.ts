@@ -1,11 +1,13 @@
-import { type EventDayLocationType, type InvitationDesignKind } from '@prisma/client';
+import { type EventDayLocationType } from '@prisma/client';
+import { type DesignKind } from '../invitation-design/design-kinds.js';
 import { ONLINE_VENUE_LABEL } from '../event-day/event-day-venue.util.js';
-import { normalizeSmsPunctuation } from '../../shared/messaging/sms-segments.util.js';
+import { SMS_SINGLE_PART_LIMIT, gsmLength, toGsmText, truncateGsm } from '../../shared/messaging/sms-segments.util.js';
 import { renderEmail, type EmailBlock } from '../../shared/messaging/email-layout.js';
 import { formatFromHeader, sanitizeDisplayName, sanitizeHeaderText } from '../../shared/messaging/email-address.util.js';
 import { inviteSenderAddress, type InlineImage, type OutgoingEmail, type OutgoingEmailWithImages } from '../../shared/messaging/email.engine.js';
 import { frontendUrl } from '../../shared/utils/frontend-url.util.js';
 import { QR_DISPLAY_WIDTH } from '../../shared/utils/qr-code.util.js';
+import { cardSize, cloudinaryJpegUrl } from '../invitation-design/design-card-image.util.js';
 import { formatGuestDate, formatGuestDateShort, formatGuestTime } from '../../shared/utils/guest-date.util.js';
 
 // Domain-aware content builders — this is where "invite"/"event"/"RSVP
@@ -77,23 +79,37 @@ const dayGroups = (days: InviteDayLine[], fallbackDateLabel: string | null) => {
 // ─────────────────────────────────────────
 //  THE INVITATION DESIGN IN THE EMAIL
 //
-//  Only an UPLOAD design is shown (a TEMPLATE is drawn by the frontend and
-//  has no image to send). The stored imageUrl is a Cloudinary delivery URL
-//  already checked by invitation-design-validation.util.ts; it is rewritten
-//  to an explicit JPEG, 1200px wide (2x for the 600px column), never
-//  upscaled. Never f_auto: email image proxies (Gmail's especially) fetch
+//  An UPLOAD design's image or a CANVAS design's rendered card, in the same
+//  place, linking to the guest's own invitation (the button's link). Never
+//  SVG, and never f_auto: email image proxies (Gmail's especially) fetch
 //  with their own Accept header and get a format the reader may not show.
-//  A URL not in the expected shape is left out rather than sent as is.
+//  Both are shown 600px wide (the column), and neither is ever enlarged.
+//    UPLOAD  the stored imageUrl, a Cloudinary delivery URL already checked
+//            by invitation-design-validation.util.ts, rewritten to an
+//            explicit JPEG at most 1200px wide (2x for the 600px column),
+//            never upscaled (c_limit). A URL not in the expected shape is
+//            left out.
+//    CANVAS  the rendered card (pngStoredFileId), built from its public id
+//            in this account's cloud: a JPEG at its real width, 1080px
+//            (c_limit at 1080: never enlarged), automatic quality. A
+//            missing card (cardPublicId null: no file, or one no longer
+//            ATTACHED) means no image, as with no design;
+//            invite-dispatch.service.ts logs it.
 // ─────────────────────────────────────────
 export interface InviteEmailDesign {
-  kind: InvitationDesignKind;
+  kind: DesignKind;
   imageUrl: string | null;
   width: number | null;
   height: number | null;
   altText: string | null;
+  // CANVAS only: the rendered card's Cloudinary public id (null when the
+  // card is missing) and the design's format, for the card's proportions.
+  cardPublicId?: string | null;
+  format?: string | null;
 }
 
 export const EMAIL_DESIGN_TRANSFORM = 'f_jpg,w_1200,c_limit';
+export const EMAIL_CARD_TRANSFORM = 'f_jpg,q_auto,w_1080,c_limit';
 
 const CLOUDINARY_IMAGE_UPLOAD = /^(https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\/)(.+)$/;
 
@@ -102,11 +118,21 @@ export const emailDesignImageUrl = (imageUrl: string): string | null => {
   return match ? `${match[1]}${EMAIL_DESIGN_TRANSFORM}/${match[2]}` : null;
 };
 
-const designBlock = (design: InviteEmailDesign | null, eventName: string): EmailBlock[] => {
-  if (design?.kind !== 'UPLOAD' || !design.imageUrl) return [];
-  const src = emailDesignImageUrl(design.imageUrl);
-  if (!src) return [];
-  return [{ kind: 'image', src, alt: design.altText?.trim() || `Invitation to ${eventName}`, width: design.width, height: design.height }];
+export const emailCardImageUrl = (cardPublicId: string): string | null => cloudinaryJpegUrl(cardPublicId, EMAIL_CARD_TRANSFORM);
+
+const designAlt = (design: InviteEmailDesign, eventName: string): string => design.altText?.trim() || `Invitation to ${eventName}`;
+
+const designBlock = (design: InviteEmailDesign | null, eventName: string, href: string): EmailBlock[] => {
+  if (design?.kind === 'UPLOAD' && design.imageUrl) {
+    const src = emailDesignImageUrl(design.imageUrl);
+    return src ? [{ kind: 'image', src, alt: designAlt(design, eventName), width: design.width, height: design.height, href }] : [];
+  }
+  if (design?.kind === 'CANVAS' && design.cardPublicId) {
+    const src = emailCardImageUrl(design.cardPublicId);
+    const size = cardSize(design.format);
+    return src ? [{ kind: 'image', src, alt: designAlt(design, eventName), width: size?.width ?? null, height: size?.height ?? null, href }] : [];
+  }
+  return [];
 };
 
 // ─────────────────────────────────────────
@@ -181,7 +207,7 @@ const buildGuestEmail = (
     { kind: 'eyebrow', text: eyebrow },
     { kind: 'title', text: input.eventName },
     ...hostLine(input),
-    ...designBlock(input.design, input.eventName),
+    ...designBlock(input.design, input.eventName, input.rsvpLink),
     ...extra,
     { kind: 'details', groups: dayGroups(input.days, input.fallbackDateLabel) },
     { kind: 'button', label: 'Open your e-velope', href: input.rsvpLink },
@@ -398,29 +424,72 @@ export const buildCancellationEmail = (input: CancellationEmailInput): BuiltEmai
   );
 };
 
-export const buildInviteSmsBody = (eventName: string, rsvpLink: string): string =>
-  `You're invited to ${eventName}! RSVP: ${rsvpLink}`;
+// ─────────────────────────────────────────
+//  TEXT MESSAGES (invitation and reminder)
+//
+//  South Africa doesn't allow a named sender, so the text arrives from a
+//  number the guest doesn't know. Every text therefore starts by saying who
+//  it is from and why (the host's name and the event), then gives the
+//  guest's own link, and nothing else:
+//    invitation  "<host> invites you to <event>: <link>"
+//    reminder    "Reminder from <host>: reply to <event> by <20 Sep> <link>"
+//                (without "by <date>" when there is no reply deadline)
+//  When the host name is the event's name (or there is none), the host
+//  isn't repeated: "You're invited to <event>: <link>",
+//  "Reminder: reply to <event> by <date> <link>".
+//
+//  ALWAYS ONE SMS: at most 160 GSM-7 septets (SMS_SINGLE_PART_LIMIT). The
+//  link is about 100 of them (the frontend address and a 64-character
+//  token), so the names share what is left: if both don't fit, the shorter
+//  keeps its full length when it fits in half, the other takes the rest,
+//  and a name that is cut ends in "...". Names go through toGsmText first:
+//  a typographic apostrophe, quote or dash becomes the plain one, an emoji
+//  is left out, so nothing switches the text to UCS-2 (70 characters, and
+//  double the cost). "RSVP" is never used, as in email subjects.
+// ─────────────────────────────────────────
 
-// Segments cost money, and the RSVP link alone (base URL + a 64-character
-// token) is ~105 characters of a 160-character segment. So the wording is
-// as short as it can be while still saying "reminder", naming the event
-// and giving the deadline; the fuller "we haven't heard from you" lives in
-// the email. Plain ASCII only — a single non-GSM character (curly
-// apostrophes from phone keyboards are the usual culprit) would drop the
-// whole message to UCS-2's 70-character segments, so punctuation is
-// normalised, and the event name is capped so a very long one cannot push
-// the message past two segments.
-const MAX_SMS_EVENT_NAME_LENGTH = 40;
+const sameName = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-export const buildReminderSmsBody = (eventName: string, rsvpLink: string, rsvpDeadline: Date | null): string => {
-  const name = normalizeSmsPunctuation(eventName).trim();
-  const shortName = name.length > MAX_SMS_EVENT_NAME_LENGTH
-    ? `${name.slice(0, MAX_SMS_EVENT_NAME_LENGTH - 3).trimEnd()}...`
-    : name;
-  // "please" is dropped from the deadline variant: it costs 7 characters,
-  // which decides which side of the 160 limit typical names (~20-25
-  // characters) land on — measured, not guessed, against the invitation SMS.
-  return rsvpDeadline
-    ? `Reminder: RSVP to ${shortName} by ${formatGuestDateShort(rsvpDeadline)}. ${rsvpLink}`
-    : `Reminder: please RSVP to ${shortName}. ${rsvpLink}`;
+// The host and event names cut to share `budget` septets between them.
+const fitNames = (host: string, event: string, budget: number): { host: string; event: string } => {
+  const room = Math.max(0, budget);
+  const hostLength = gsmLength(host);
+  const eventLength = gsmLength(event);
+  if (hostLength + eventLength <= room) return { host, event };
+  const half = Math.floor(room / 2);
+  if (hostLength <= half) return { host, event: truncateGsm(event, room - hostLength) };
+  if (eventLength <= half) return { host: truncateGsm(host, room - eventLength), event };
+  return { host: truncateGsm(host, half), event: truncateGsm(event, room - half) };
+};
+
+// Builds `template(host, event)` with the names cut to fit one SMS.
+const fitSms = (
+  hostName: string | null,
+  eventName: string,
+  template: (host: string | null, event: string) => string
+): string => {
+  const event = toGsmText(eventName) || 'an event';
+  const rawHost = hostName ? toGsmText(hostName) : '';
+  const host = rawHost && !sameName(rawHost, event) ? rawHost : null;
+  // Everything but the names, measured with both left empty.
+  const fixed = gsmLength(template(host === null ? null : '', ''));
+  const names = fitNames(host ?? '', event, SMS_SINGLE_PART_LIMIT - fixed);
+  return template(host === null ? null : names.host, names.event);
+};
+
+export const buildInviteSmsBody = (hostName: string | null, eventName: string, rsvpLink: string): string =>
+  fitSms(hostName, eventName, (host, event) =>
+    host === null ? `You're invited to ${event}: ${rsvpLink}` : `${host} invites you to ${event}: ${rsvpLink}`
+  );
+
+export const buildReminderSmsBody = (
+  hostName: string | null,
+  eventName: string,
+  rsvpLink: string,
+  rsvpDeadline: Date | null
+): string => {
+  const by = rsvpDeadline ? ` by ${formatGuestDateShort(rsvpDeadline)}` : '';
+  return fitSms(hostName, eventName, (host, event) =>
+    host === null ? `Reminder: reply to ${event}${by} ${rsvpLink}` : `Reminder from ${host}: reply to ${event}${by} ${rsvpLink}`
+  );
 };

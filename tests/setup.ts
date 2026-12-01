@@ -1,6 +1,9 @@
 import { vi, beforeEach } from 'vitest';
 import dotenv from 'dotenv';
 import { fakeCloudinary, installFakeCloudinary } from './helpers/fake-cloudinary.js';
+import { fakeSms } from './helpers/fake-sms.js';
+import { fakePaystack, installFakePaystack } from './helpers/fake-paystack.js';
+import { setSmsProviderForTests } from '../src/shared/messaging/sms-provider.js';
 
 // ─────────────────────────────────────────
 //  NODE_ENV=test — set here, not just in the npm script, so it is true
@@ -47,6 +50,16 @@ process.env.FEATURES_DISABLED = '';
 process.env.EMAIL_SENDS_PER_SECOND = '1000';
 
 // ─────────────────────────────────────────
+//  SMS — no test ever reaches SMSPortal: every text goes to the fake
+//  provider (tests/helpers/fake-sms.ts), installed below and reset before
+//  every test. Test mode is forced on and the pace lifted, before dotenv,
+//  so a developer's .env (SMSPORTAL_TEST_MODE=false, say) changes nothing
+//  here. The test of the SMSPortal provider itself stubs fetch.
+// ─────────────────────────────────────────
+process.env.SMSPORTAL_TEST_MODE = 'true';
+process.env.SMS_SENDS_PER_SECOND = '1000';
+
+// ─────────────────────────────────────────
 //  STORAGE — every new file's path starts with STORAGE_ENV, which the
 //  server refuses to start without. Tests use dev's, whatever .env says,
 //  and Cloudinary itself is the in-memory fake (tests/helpers/
@@ -57,6 +70,23 @@ process.env.EMAIL_SENDS_PER_SECOND = '1000';
 process.env.STORAGE_ENV = 'dev';
 process.env.STORAGE_NOTIFICATION_URL = '';
 installFakeCloudinary();
+
+// ─────────────────────────────────────────
+//  PAYSTACK — no test ever reaches Paystack, test mode included: every
+//  request to api.paystack.co goes to the in-memory fake
+//  (tests/helpers/fake-paystack.ts), reset before every test. Retries wait
+//  1 ms instead of half a second, before dotenv, so .env can't slow them.
+//  A test file that vi.mocks paystack.client.js keeps doing so.
+// ─────────────────────────────────────────
+process.env.PAYSTACK_RETRY_DELAY_MS = '1';
+installFakePaystack();
+
+// ─────────────────────────────────────────
+//  CHECK-IN QR CODES — signed with a fixed test key, set before dotenv so a
+//  developer's .env can't change it (check-in-pass-token.util.ts). A test of
+//  another key or of a missing one stubs it itself.
+// ─────────────────────────────────────────
+process.env.CHECKIN_QR_SECRET = 'test-checkin-qr-secret-0123456789abcdefghijkl';
 
 // ─────────────────────────────────────────
 //  A STALLED DATABASE QUERY FAILS, IT DOESN'T WAIT.
@@ -150,6 +180,9 @@ vi.mock('resend', () => ({
 
 beforeEach(() => {
   fakeCloudinary.reset();
+  fakePaystack.reset();
+  fakeSms.reset();
+  setSmsProviderForTests(fakeSms.provider);
   mockVerifyIdToken.mockReset();
   mockGetUserByEmail.mockReset();
   mockGeneratePasswordResetLink.mockReset();

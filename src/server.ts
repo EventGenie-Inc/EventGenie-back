@@ -12,7 +12,14 @@ import { startStorageSweeps } from './modules/storage/storage-deletion.worker.js
 import { startStorageRetentionSweeps } from './modules/storage-retention/storage-retention.service.js';
 import { startEmailSendWorker } from './modules/email-send/email-send.worker.js';
 import { startReminderScheduleWorker } from './modules/reminder-schedule/reminder-schedule.worker.js';
+import { startCustomTierSweeps } from './modules/custom-tier/custom-tier-ending.service.js';
+import { startEventGrantSweeps } from './modules/event-grant/event-grant.service.js';
 import { assertStorageEnvValid } from './modules/upload/upload-folders.js';
+import { assertPaystackKeyMode } from './shared/payments/paystack.client.js';
+import { assertCheckInQrSecretConfigured } from './modules/check-in-pass/check-in-pass-token.util.js';
+import { startPaymentMaintenance } from './modules/payment-reconciliation/payment-maintenance.service.js';
+import { startPayoutAccountWorker } from './modules/payment-account/payment-account.worker.js';
+import { startTicketOrderWorker } from './modules/ticket-order/ticket-order.worker.js';
 
 // ─────────────────────────────────────────
 //  PORT
@@ -31,13 +38,21 @@ const PORT = process.env.PORT ?? 5000;
 //     storage sweep (storage-deletion.worker.ts) and the email-send
 //     worker (email-send.worker.ts: queued invitations and reminders,
 //     first whatever a restart left behind) and the scheduled-reminder
-//     worker (reminder-schedule.worker.ts: due schedules into that queue) —
+//     worker (reminder-schedule.worker.ts: due schedules into that queue)
+//     and the custom tiers sweeps (custom-tier-ending.service.ts: the
+//     "your plan ends in 7 days" email; event-grant.service.ts: grants to
+//     every tenant) —
 //     here, not in app.ts, so nothing that imports the app (the tests)
 //     starts a timer
 // ─────────────────────────────────────────
 const start = async (): Promise<void> => {
   try {
     assertStorageEnvValid();
+    // Live keys in production (STORAGE_ENV=prod), test keys everywhere else.
+    assertPaystackKeyMode();
+    // The key that signs check-in QR codes: required on a deployed server
+    // (check-in-pass-token.util.ts).
+    assertCheckInQrSecretConfigured();
 
     // Verify Prisma can reach the database
     // before accepting any traffic.
@@ -57,6 +72,11 @@ const start = async (): Promise<void> => {
     startStorageRetentionSweeps();
     startEmailSendWorker();
     startReminderScheduleWorker();
+    startCustomTierSweeps();
+    startEventGrantSweeps();
+    startPaymentMaintenance();
+    startPayoutAccountWorker();
+    startTicketOrderWorker();
   } catch (error) {
     console.error('✘  Failed to start server:', error);
     reportError(error);

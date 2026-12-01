@@ -35,6 +35,8 @@ import rsvpResponseRouter from './modules/rsvp-response/rsvp-response.router.js'
 import eventProgramRouter from './modules/event-program/event-program.router.js';
 import programItemRouter from './modules/program-item/program-item.router.js';
 import ticketRouter from './modules/ticket/ticket.router.js';
+import ticketSalesRouter from './modules/ticket-sales/ticket-sales.router.js';
+import ticketOrderRouter from './modules/ticket-order/ticket-order.router.js';
 import ticketPurchaseRouter from './modules/ticket-purchase/ticket-purchase.router.js';
 import rsvpRouter from './modules/rsvp/rsvp.router.js';
 import eventPublicRouter from './modules/event-public/event-public.router.js';
@@ -45,11 +47,13 @@ import geocodingRouter from './modules/geocoding/geocoding.router.js';
 import uploadRouter from './modules/upload/upload.router.js';
 import paymentAccountRouter from './modules/payment-account/payment-account.router.js';
 import paymentWebhookRouter from './modules/payment-webhook/payment-webhook.router.js';
+import paymentReconciliationRouter from './modules/payment-reconciliation/payment-reconciliation.router.js';
 import subscriptionRouter from './modules/subscription/subscription.router.js';
 import paymentLedgerRouter from './modules/payment-ledger/payment-ledger.router.js';
 import eventPassRouter from './modules/event-pass/event-pass.router.js';
 import eventPassSignalRouter from './modules/event-pass/event-pass-signal.router.js';
 import invitationDesignRouter from './modules/invitation-design/invitation-design.router.js';
+import { adminInvitationStarterRouter, invitationStarterRouter } from './modules/invitation-starter/invitation-starter.router.js';
 import featureConfigRouter from './modules/feature-config/feature-config.router.js';
 import termsRouter from './modules/terms/terms.router.js';
 import systemHealthRouter from './modules/system-health/system-health.router.js';
@@ -59,6 +63,16 @@ import mediaRetentionRouter from './modules/media-retention/media-retention.rout
 import storageRouter from './modules/storage/storage.router.js';
 import storageAdminRouter from './modules/storage/storage-admin.router.js';
 import guestDocumentRouter from './modules/guest-document/guest-document.router.js';
+import smsDeliveryRouter from './modules/sms-delivery/sms-delivery.router.js';
+import { recordSuperAdminWrites } from './modules/admin-audit/admin-audit.middleware.js';
+import adminConsoleRouter from './modules/admin-console/admin-console.router.js';
+import { auditLogRouter, tenantAuditLogRouter } from './modules/admin-audit/admin-audit.router.js';
+import { customTierRouter, tenantCustomTierRouter } from './modules/custom-tier/custom-tier.router.js';
+import { customTierRequestRouter, adminCustomTierRequestRouter } from './modules/custom-tier/custom-tier-request.router.js';
+import { eventTemplateRouter, eventGrantRouter } from './modules/event-grant/event-grant.router.js';
+import { assertSmsProviderConfigValid } from './shared/messaging/sms-provider.js';
+import { assertShareUrlConfigValid } from './shared/utils/share-url.util.js';
+import sharePreviewRouter from './modules/share-preview/share-preview.router.js';
 
 // ─────────────────────────────────────────
 //  FEATURE FLAGS
@@ -75,6 +89,21 @@ assertFeatureConfigValid();
 //  instead of sending "undefined/…" links. See frontend-url.util.ts.
 // ─────────────────────────────────────────
 assertFrontendUrlConfigured();
+
+// ─────────────────────────────────────────
+//  SMS_PROVIDER
+//  Unset means no texts are sent; "smsportal" is the one provider. Any
+//  other value stops the app here. See shared/messaging/sms-provider.ts.
+// ─────────────────────────────────────────
+assertSmsProviderConfigValid();
+
+// ─────────────────────────────────────────
+//  SHARE_BASE_URL
+//  Optional: the share host's origin (share-url.util.ts). Unset or blank
+//  keeps today's frontend links; set to anything but an origin stops the
+//  app here, before a text carries a broken link.
+// ─────────────────────────────────────────
+assertShareUrlConfigValid();
 
 const app: Application = express();
 
@@ -156,6 +185,12 @@ app.use(express.urlencoded({ extended: true, limit: `${REQUEST_BODY_LIMIT_MB}mb`
 // 413; neither is a 500.
 app.use(rejectBodyParseErrors);
 
+// The super admin audit log's catch-all: every SUPER_ADMIN write that
+// succeeds and wasn't already recorded by its service is recorded after the
+// response (admin-audit.middleware.ts). Before every router, so it sees them
+// all.
+app.use('/api', recordSuperAdminWrites);
+
 // ─────────────────────────────────────────
 //  HEALTH CHECK
 // ─────────────────────────────────────────
@@ -230,8 +265,12 @@ app.use('/api/events/:eventId/rsvp-fields', rsvpFieldRouter);
 app.use('/api/events/:eventId/program', eventProgramRouter);
 app.use('/api/events/:eventId/program/:programId/items', programItemRouter);
 app.use('/api/events/:eventId/tickets', ticketRouter);
+app.use('/api/events/:eventId/ticket-sales', ticketSalesRouter);
 app.use('/api/events/:eventId/pass', eventPassRouter);
 app.use('/api/events/:eventId/invitation-design', invitationDesignRouter);
+// Starter designs: the published ones for organisers' pickers (STEERING
+// "Invitation designs: starter designs"); the super admin's are below.
+app.use('/api/invitation-starters', invitationStarterRouter);
 app.use('/api/events/:eventId/registration-settings', registrationSettingsRouter);
 app.use('/api/events/:eventId/registrations', registrationApprovalRouter);
 app.use('/api/events/:eventId/announcements', announcementRouter);
@@ -240,6 +279,8 @@ app.use('/api/events/:eventId/documents', guestDocumentRouter);
 app.use('/api/event-drafts', eventDraftRouter);
 app.use('/api/invites/:inviteId/rsvp-responses', rsvpResponseRouter);
 app.use('/api/ticket-purchases', ticketPurchaseRouter);
+// Ticket sales Round B: public checkout and orders (no sign-in).
+app.use('/api/ticket-orders', ticketOrderRouter);
 
 // ─────────────────────────────────────────
 //  AUTH ROUTES
@@ -310,9 +351,13 @@ app.use('/api/storage', storageRouter);
 //  /api/billing-history             — tenant admin read-only view of their subscription ledger entries
 //  /api/events/:eventId/pass        — one-off Event Pass + per-event SMS bundle purchase/status (Event Pass batch)
 //  /api/event-passes/signal         — tenant-wide repeat-purchase signal (Event Pass batch)
+//  /api/admin/payments              — SUPER_ADMIN: ledger, mismatches, reconciliation runs (payments release 1)
 // ─────────────────────────────────────────
+app.use('/api/admin/payments', paymentReconciliationRouter);
 app.use('/api/payments/subaccount', paymentAccountRouter);
 app.use('/api/payments/webhook', paymentWebhookRouter);
+// SMSPortal's delivery reports — public, signed (sms-delivery.service.ts)
+app.use('/api/sms/delivery-reports', smsDeliveryRouter);
 app.use('/api/subscriptions', subscriptionRouter);
 app.use('/api/billing-history', paymentLedgerRouter);
 app.use('/api/event-passes', eventPassSignalRouter);
@@ -336,6 +381,15 @@ app.use('/api/admin/system', systemHealthRouter);
 app.use('/api/admin/feedback', feedbackAdminRouter);
 
 // ─────────────────────────────────────────
+//  THE SUPER ADMIN CONSOLE (read only; super admin only, anyone else gets
+//  the global 404). STEERING "Super admin console".
+//  /api/admin/stats, /api/admin/users, /api/admin/events,
+//  /api/admin/events/:eventId, /api/admin/events/:eventId/guests
+//  Guards are per route, so other /api/admin/* paths pass through.
+// ─────────────────────────────────────────
+app.use('/api/admin', adminConsoleRouter);
+
+// ─────────────────────────────────────────
 //  ARCHIVED-EVENT MEDIA (super admin only; anyone else gets the global 404)
 //  /api/admin/events/:eventId/media-purge — delete an archived event's
 //  Memory Hub media now (media-retention.service.ts)
@@ -348,6 +402,39 @@ app.use('/api/admin/events', mediaRetentionRouter);
 //  environment's Cloudinary files against their records; never deletes
 // ─────────────────────────────────────────
 app.use('/api/admin/storage', storageAdminRouter);
+
+// ─────────────────────────────────────────
+//  CUSTOM TIERS (STEERING "Custom tiers")
+//  /api/admin/custom-tiers                   — the super admin's own tiers
+//  /api/admin/tenants/:tenantId/custom-tier  — assign one to a tenant, or take it off
+//  /api/admin/tenants/:tenantId/audit-log    — the super admin audit log, per tenant
+//  /api/admin/audit-log                      — the whole audit log
+//  Behind customTiers:
+//  /api/custom-tier-requests                 — a tenant asks for a custom tier
+//  /api/admin/custom-tier-requests           — the super admin's list and replies
+//  /api/admin/event-templates                — event templates (internal organisation)
+//  /api/admin/event-grants                   — granting a template to tenants
+//  Super admin routes give anyone else the global 404.
+// ─────────────────────────────────────────
+app.use('/api/admin/custom-tiers', customTierRouter);
+app.use('/api/admin/tenants/:tenantId/custom-tier', tenantCustomTierRouter);
+app.use('/api/admin/tenants/:tenantId/audit-log', tenantAuditLogRouter);
+app.use('/api/admin/audit-log', auditLogRouter);
+app.use('/api/custom-tier-requests', customTierRequestRouter);
+app.use('/api/admin/custom-tier-requests', adminCustomTierRequestRouter);
+app.use('/api/admin/event-templates', eventTemplateRouter);
+app.use('/api/admin/event-grants', eventGrantRouter);
+// Starter designs, made and published by the super admin (global 404 for anyone else).
+app.use('/api/admin/invitation-starters', adminInvitationStarterRouter);
+
+// ─────────────────────────────────────────
+//  SHARE LINKS (the share host, SHARE_BASE_URL)
+//  /r/:code (a text's short link) and /e/:shareToken (a public event's
+//  link): the event's link preview, then on to the frontend. At the root,
+//  not under /api: these are the links people paste. STEERING "Link
+//  previews".
+// ─────────────────────────────────────────
+app.use('/', sharePreviewRouter);
 
 // ─────────────────────────────────────────
 //  404 HANDLER
@@ -382,6 +469,7 @@ app.use((err: Error, req: Request, res: Response, _next: NextFunction) => {
       status: 'error',
       message: err.message,
       ...(err.code !== undefined && { code: err.code }),
+      ...(err.details !== undefined && { details: err.details }),
     });
     return;
   }

@@ -1,6 +1,7 @@
 import { type EventStatus, type PlatformRole } from '@prisma/client';
 import { toDayVenueView } from '../event-day/event-day-venue.util.js';
 import { checkInRepository, type RosterInvite } from './check-in.repository.js';
+import { findRosterTickets, findTicket, recordTicketArrival, ticketAdmits, ticketAdmitsDay, undoTicketArrival } from './ticket-check-in.js';
 import { eventService } from '../event/event.service.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 import {
@@ -11,6 +12,8 @@ import {
   type DayRosterRow,
   type RsvpForDay,
   type UndoCheckInResult,
+  type DayRosterTicketRow,
+  type UndoTicketCheckInResult,
 } from './check-in.types.js';
 
 // ─────────────────────────────────────────
@@ -56,6 +59,16 @@ const assertCheckInOpen = (effectiveStatus: EventStatus): void => {
   const message = CHECK_IN_BLOCKED[effectiveStatus];
   if (message) throw new HttpError(409, message);
 };
+
+const toTicketRow = (t: Awaited<ReturnType<typeof findRosterTickets>>[number]): DayRosterTicketRow => ({
+  ticketId: t.id,
+  ticketNumber: t.number,
+  buyerName: t.order.buyerName,
+  typeName: t.item.typeName,
+  label: `Ticket ${t.indexInOrder} of ${t.order._count.tickets}`,
+  checkedIn: t.checkIns.length > 0,
+  checkedInAt: t.checkIns[0] ? t.checkIns[0].checkedInAt.toISOString() : null,
+});
 
 const rsvpForDay = (invite: RosterInvite): RsvpForDay => {
   if (invite.status === 'PENDING') return 'NO_RESPONSE';
@@ -139,6 +152,38 @@ const loadEventAndDay = async (eventId: string, dayId: string, role: PlatformRol
 
 const isUniqueViolation = (err: unknown): boolean => (err as { code?: string } | null)?.code === 'P2002';
 
+// THE ONE CHECK-IN WRITE, for the guest list and a QR scan alike
+// (check-in-scan.service.ts): both record the person's CheckIn row for the
+// day on their invite, so the two can never disagree, and undo removes it
+// whichever made it. Idempotent and race-safe: the unique (invite, day) row
+// decides, never a read-then-write, so two taps or scans at once record one
+// check-in and the second sees it (created: false, the original time and
+// who). null when the person has no live invite to the day.
+const recordArrival = async (
+  eventId: string,
+  dayId: string,
+  guestId: string,
+  userId: string
+): Promise<{ created: boolean; invite: RosterInvite } | null> => {
+  const invites = await checkInRepository.findGuestInvites(eventId, guestId, dayId);
+  if (!invites.length) return null;
+
+  const already = onePerGuest(invites)[0]!;
+  if (already.checkIns.length) return { created: false, invite: already };
+
+  try {
+    const created = await checkInRepository.create(already.id, dayId, userId);
+    return { created: true, invite: { ...already, checkIns: [created] } };
+  } catch (err) {
+    // Lost a race with another tap on the same guest+day: the unique
+    // (invite, day) row already exists, which is exactly the "already
+    // checked in" outcome — read it back rather than fail.
+    if (!isUniqueViolation(err)) throw err;
+    const reread = await checkInRepository.findGuestInvites(eventId, guestId, dayId);
+    return { created: false, invite: onePerGuest(reread)[0]! };
+  }
+};
+
 export const checkInService = {
   // The door screen: everyone invited to the day, whether they have arrived,
   // and the day's counts.
@@ -160,6 +205,7 @@ export const checkInService = {
     const { day } = await loadEventAndDay(eventId, dayId, requestingRole, tenantId);
     const invites = await checkInRepository.findRoster(eventId, dayId);
     const guests = sortForDoor(onePerGuest(invites).map(toRow));
+    const tickets = (await findRosterTickets(eventId, dayId)).map(toTicketRow);
     // The day's own venue — the venue belongs to the day, and a door screen
     // for a multi-venue event should say which door it is.
     return {
@@ -167,6 +213,8 @@ export const checkInService = {
       day: { id: day.id, label: day.label, date: day.date, ...rosterVenue(day) },
       counts: countRows(guests),
       guests,
+      tickets,
+      ticketCounts: { valid: tickets.length, arrived: tickets.filter((t) => t.checkedIn).length },
     };
   },
 
@@ -189,8 +237,23 @@ export const checkInService = {
 
     const hasGuestId = typeof input?.guestId === 'string' && input.guestId.length > 0;
     const hasToken = typeof input?.inviteToken === 'string' && input.inviteToken.length > 0;
-    if (hasGuestId === hasToken) {
-      throw new HttpError(400, 'Provide exactly one of guestId or inviteToken.');
+    const hasTicket = typeof input?.ticketId === 'string' && input.ticketId.length > 0;
+    if (Number(hasGuestId) + Number(hasToken) + Number(hasTicket) !== 1) {
+      throw new HttpError(400, 'Provide exactly one of guestId, inviteToken or ticketId.');
+    }
+
+    // A ticket from the door list (ticket sales Round B): the same row a
+    // scan records, so the two always agree.
+    if (hasTicket) {
+      const ticket = await findTicket(input.ticketId as string);
+      if (!ticket || ticket.eventId !== eventId) throw new HttpError(404, 'Ticket not found');
+      if (!ticketAdmits(ticket)) throw new HttpError(422, 'This ticket has been cancelled.', 'TICKET_CANCELLED');
+      if (!ticketAdmitsDay(ticket.item, dayId)) {
+        throw new HttpError(422, `Ticket ${ticket.number} isn't for ${day.label}, so it can't be checked in for that day.`, 'TICKET_WRONG_DAY');
+      }
+      const recorded = await recordTicketArrival(ticket.id, dayId, userId);
+      const row = (await findRosterTickets(eventId, dayId)).find((t) => t.id === ticket.id)!;
+      return { created: recorded.created, guest: null, ticket: toTicketRow(row) };
     }
 
     let guestId = input.guestId as string;
@@ -200,27 +263,32 @@ export const checkInService = {
       guestId = match.guestId;
     }
 
-    const invites = await checkInRepository.findGuestInvites(eventId, guestId, dayId);
-    if (!invites.length) {
+    const recorded = await recordArrival(eventId, dayId, guestId, userId);
+    if (!recorded) {
       const guest = await checkInRepository.findGuestOnEvent(eventId, guestId);
       if (!guest) throw new HttpError(404, 'Guest not found');
       throw new HttpError(422, `${displayName(guest)} isn't invited to ${day.label}, so they can't be checked in for that day.`);
     }
+    return { created: recorded.created, guest: toRow(recorded.invite), ticket: null };
+  },
 
-    const already = onePerGuest(invites)[0]!;
-    if (already.checkIns.length) return { created: false, guest: toRow(already) };
+  recordArrival,
 
-    try {
-      const created = await checkInRepository.create(already.id, dayId, userId);
-      return { created: true, guest: toRow({ ...already, checkIns: [created] }) };
-    } catch (err) {
-      // Lost a race with another tap on the same guest+day: the unique
-      // (invite, day) row already exists, which is exactly the "already
-      // checked in" outcome — read it back rather than fail.
-      if (!isUniqueViolation(err)) throw err;
-      const reread = await checkInRepository.findGuestInvites(eventId, guestId, dayId);
-      return { created: false, guest: toRow(onePerGuest(reread)[0]!) };
-    }
+  // Undo a ticket's check-in for the day (a wrong tap or scan): idempotent.
+  undoTicket: async (
+    eventId: string,
+    dayId: string,
+    ticketId: string,
+    requestingRole: PlatformRole,
+    tenantId: string | null
+  ): Promise<UndoTicketCheckInResult> => {
+    const { event } = await loadEventAndDay(eventId, dayId, requestingRole, tenantId);
+    assertCheckInOpen(event.status);
+    const ticket = await findTicket(ticketId);
+    if (!ticket || ticket.eventId !== eventId) throw new HttpError(404, 'Ticket not found');
+    const removed = await undoTicketArrival(ticketId, dayId);
+    const row = (await findRosterTickets(eventId, dayId)).find((t) => t.id === ticketId);
+    return { removed, ticket: row ? toTicketRow(row) : null };
   },
 
   // Undo a wrong tap. Attendance-style hard delete: the row is removed

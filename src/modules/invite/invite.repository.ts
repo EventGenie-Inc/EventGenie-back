@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { parseClientDateTime } from '../../shared/utils/date-input.util.js';
 import { GUEST_NOT_AWAITING_APPROVAL, INVITE_TOKEN_USABLE } from '../registration-approval/registration-approval-gate.util.js';
 import { type Prisma } from '@prisma/client';
+import { ACTIVE_DESIGN } from '../invitation-design/design-kinds.js';
 
 // The client or a transaction: the scheduled-reminder worker claims and
 // releases cooldowns inside its own transaction.
@@ -178,8 +179,16 @@ export const inviteRepository = {
             eventPass: true,
             // The active invitation design (at most one non-archived row,
             // enforced by a partial unique index) for rsvp.service.ts's
-            // validate(), which projects it through toGuestDesign.
-            invitationDesigns: { where: { isArchived: false }, take: 1 },
+            // validate(), which projects it through toGuestDesign. A CANVAS
+            // design's document is the organiser's only and never read here
+            // (up to 200KB per validate); its rendered card's file gives its URL.
+            // A row of a retired kind isn't found (design-kinds.ts): no design.
+            invitationDesigns: {
+              where: ACTIVE_DESIGN,
+              take: 1,
+              omit: { document: true },
+              include: { pngStoredFile: { select: { publicId: true, format: true } } },
+            },
           },
         },
       },
@@ -194,6 +203,26 @@ export const inviteRepository = {
       where: { token, ...INVITE_TOKEN_USABLE },
       select: { token: true, event: { select: { isArchived: true } } },
     }),
+
+  // POST /api/rsvp/short-link (rsvp.service.ts's resolveShortLink):
+  // findByToken's own `where` on the short code, so a code opens exactly
+  // what its token does (a removed, pending or declined guest's, or an
+  // archived invite's, is null, like an unknown code).
+  findTokenByShortCode: (shortCode: string) =>
+    prisma.invite.findUnique({
+      where: { shortCode, ...INVITE_TOKEN_USABLE },
+      select: { token: true, event: { select: { isArchived: true } } },
+    }),
+
+  // invite-short-code.service.ts: a code is written only where the invite
+  // has none, so it is never changed once given. Whether it was written.
+  setShortCodeIfMissing: async (inviteId: string, shortCode: string): Promise<boolean> => {
+    const { count } = await prisma.invite.updateMany({ where: { id: inviteId, shortCode: null }, data: { shortCode } });
+    return count === 1;
+  },
+
+  findShortCode: async (inviteId: string): Promise<string | null> =>
+    (await prisma.invite.findUnique({ where: { id: inviteId }, select: { shortCode: true } }))?.shortCode ?? null,
 
   // Feeds event-public.service.ts's duplicate-registration path: a
   // returning public registrant is matched back to their existing Guest

@@ -27,6 +27,9 @@
     "verbatimModuleSyntax": true,
     "isolatedModules": true,
     "moduleDetection": "force",
+    // design-allowlist.json is imported (with { type: 'json' }), so tsc
+    // emits it beside the code in dist/.
+    "resolveJsonModule": true,
 
     // ── Strict Type Checking ───────────────────
     "strict": true,

@@ -31,5 +31,46 @@ export const launchUnavailableMessage = (feature: string, { plural = false }: { 
   `${feature} ${plural ? "aren't" : "isn't"} available during your free trial. ` +
   `Contact us at ${LAUNCH_CONTACT_EMAIL} if you need ${plural ? 'them' : 'it'}.`;
 
-export const tierRefusalMessage = (planMessage: string, launchMessage: string): string =>
-  isFeatureEnabled('payments') ? planMessage : launchMessage;
+// Custom tiers: a tenant on a custom tier (invoiced outside the app) is
+// never pointed at a plan to buy either, payments on or off. It gets the
+// launch wording with its own plan named instead of the free trial: "...
+// isn't available on your Free trial plan. Contact us at ... if you need
+// it." `plan` is the effective plan (effective-plan.util.ts); a caller with
+// none (or a standard tier) gets the wording above, unchanged.
+const FREE_TRIAL_PHRASES = [' during your free trial', ' during its free trial'] as const;
+
+export const customPlanMessage = (launchMessage: string, planName: string): string =>
+  launchMessage
+    .replace(FREE_TRIAL_PHRASES[0], ` on your ${planName} plan`)
+    .replace(FREE_TRIAL_PHRASES[1], ` on its ${planName} plan`);
+
+// A plan's or a pass's name as customers read it: "Spark", not the code
+// "SPARK" (STEERING "Payments": never a tier's code). A custom tier's name
+// is its own and passes through as it is.
+const DISPLAY_NAMES: Record<string, string> = {
+  SPARK: 'Spark',
+  CELEBRATE: 'Celebrate',
+  ELEVATE: 'Elevate',
+  SMALL: 'Small',
+  STANDARD: 'Standard',
+  LARGE: 'Large',
+};
+
+export const planDisplayName = (name: string): string => DISPLAY_NAMES[name] ?? name;
+
+// Every tier or pass code in a message, in customers' words. The messages
+// are built by each enforcement point from ResolvedPlan.name (the code, for
+// a standard tier: other code compares it), so the one place they all pass
+// through puts them right: "The SPARK plan … Upgrade to CELEBRATE or
+// ELEVATE" reads "The Spark plan … Upgrade to Celebrate or Elevate".
+const TIER_CODE = new RegExp(`\\b(${Object.keys(DISPLAY_NAMES).join('|')})\\b`, 'g');
+export const withPlanDisplayNames = (message: string): string => message.replace(TIER_CODE, (code) => planDisplayName(code));
+
+export const tierRefusalMessage = (
+  planMessage: string,
+  launchMessage: string,
+  plan?: { customTier: { name: string } | null } | null
+): string => {
+  if (plan?.customTier) return customPlanMessage(launchMessage, plan.customTier.name);
+  return isFeatureEnabled('payments') ? withPlanDisplayNames(planMessage) : launchMessage;
+};

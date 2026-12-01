@@ -1,4 +1,5 @@
 import { guestRepository } from './guest.repository.js';
+import { checkInPassService } from '../check-in-pass/check-in-pass.service.js';
 import { type CreateGuestDto, type UpdateGuestDto } from './guest.types.js';
 import { type PlatformRole } from '@prisma/client';
 import { HttpError } from '../../shared/errors/http-error.js';
@@ -11,6 +12,7 @@ import {
   normalizeEmail,
   assertValidEmail,
   normalizePhoneToE164,
+  resolvePhoneCountry,
   assertExactlyOneContact,
   assertGuestHasEmail,
   assertValidPlusOnesAllowed,
@@ -113,7 +115,7 @@ export const guestService = {
     // Blank (or whitespace) is "not supplied", never a stored "".
     const email = data.email?.trim() ? normalizeEmail(data.email) : null;
     if (email) assertValidEmail(email);
-    const phoneNumber = data.phoneNumber?.trim() ? normalizePhoneToE164(data.phoneNumber) : null;
+    const phoneNumber = data.phoneNumber?.trim() ? normalizePhoneToE164(data.phoneNumber, resolvePhoneCountry(data.phoneCountry)) : null;
     // Organiser-created guests are never plus-ones — hostGuestId isn't
     // settable through this path — so contact stays required here.
     assertExactlyOneContact(email, phoneNumber);
@@ -164,7 +166,7 @@ export const guestService = {
       ? (data.email === null || !data.email.trim() ? null : normalizeEmail(data.email))
       : guest.email;
     const nextPhone = data.phoneNumber !== undefined
-      ? (data.phoneNumber === null || !data.phoneNumber.trim() ? null : normalizePhoneToE164(data.phoneNumber))
+      ? (data.phoneNumber === null || !data.phoneNumber.trim() ? null : normalizePhoneToE164(data.phoneNumber, resolvePhoneCountry(data.phoneCountry)))
       : guest.phoneNumber;
 
     // Only when a contact field changes is the contact judged, on the
@@ -212,6 +214,10 @@ export const guestService = {
         await tx.invite.update({ where: { id: invite.id }, data: { isArchived: true } });
       }
     });
+
+    // A removed guest's door codes stop scanning (a removed plus-one's too:
+    // the party is reconciled). Restoring issues new ones.
+    await checkInPassService.syncPartyQuietly(id);
 
     // Their uploaded documents are kept, so restoring the guest brings
     // them back. Still archived when the event finishes, they are deleted
@@ -294,6 +300,8 @@ export const guestService = {
       }
     }).catch(rethrowGuestEmailTaken);
 
+    // Back on the list: their door codes again, if they had accepted.
+    await checkInPassService.syncPartyQuietly(id);
     return guestRepository.findById(id, true);
   },
 
@@ -308,10 +316,14 @@ export const guestService = {
     userId: string,
     requestingRole: PlatformRole,
     tenantId: string | null,
-    file: { buffer: Buffer; originalname: string; mimetype: string }
+    file: { buffer: Buffer; originalname: string; mimetype: string },
+    // The upload's `phoneCountry` form field: the country a number in the
+    // file without a country code is read in. Default ZA.
+    phoneCountryRaw?: unknown
   ) => {
     const event = await eventService.getById(eventId, requestingRole, tenantId);
     assertEventAcceptsOrganiserGuestList(event.visibility);
+    const phoneCountry = resolvePhoneCountry(phoneCountryRaw);
 
     const rows = await parseImportFile(file.buffer, file.originalname, file.mimetype);
     const eventDays = await eventDayRepository.findAll(eventId);
@@ -320,6 +332,7 @@ export const guestService = {
 
     const { totalRows, validRows, failures } = validateImportRows(rows, eventDays, existingContacts, {
       requireEmail: !isFeatureEnabled('sms'),
+      phoneCountry,
     });
 
     if (validRows.length > 0) {

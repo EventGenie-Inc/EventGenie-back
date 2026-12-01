@@ -190,6 +190,9 @@ before the pilot merge:
 | `/invites/send`, `/invites/remind` (body `guestIds`) | safe (queried by the URL's event; a guest of another event the caller can see is skipped and named, any other id refuses the whole request naming nobody: `sortOutUnsendable`) |
 | `/memory-hub/:id…`, `/memory-hub/:hubId/items…` | **fixed** in the wave 2 follow-ups |
 | `/check-in/days/:dayId`, `…/guests/:guestId` (and an `inviteToken`) | safe (the day from the event's own days; guest and token looked up by event) |
+| `/check-in/scan` (body `eventDayId`, a pass id in the payload) | safe (the day from the event's own days, else 404; a pass of another event is `WRONG_EVENT` and names nothing; a ticket the same) |
+| `/check-in/days/:dayId/tickets/:ticketId`, body `ticketId` | safe (the ticket's own `eventId` must be the URL's, else 404) |
+| `/ticket-sales/orders/:orderId/cancel` (body `ticketIds`) | safe (the order looked up by id and event; a ticket not the order's is 404) |
 | `/guests` create and import (body `eventDayIds`, the file's days) | safe (the event's own days) |
 | `/announcements` (body `eventDayId`) | safe (one of the event's live days, else 422) |
 | `/registration-settings` (body `openDayIds`) | safe (422 `REGISTRATION_SETTINGS_OPEN_DAY_UNKNOWN`) |
@@ -203,8 +206,11 @@ before the pilot merge:
 
 **Tickets are organiser-only on `/api/events/:eventId/tickets`.** Guests
 read tickets only through their invite token (`/rsvp/validate`'s
-projection, `POST /api/rsvp/ticket-quote`); the public event page shows
-none. Do not reopen these reads to the public.
+projection, `POST /api/rsvp/ticket-quote`, the invitation purchase path
+Round B removes) and, since ticket sales Round A, on a paid public event's
+page (`GET /api/public-events/:shareToken`'s `ticketSales`): its own
+hand-built projection, ACTIVE types only, no counts or payout details (see
+"Ticket sales"). Do not reopen the organiser's reads to the public.
 
 **Fails closed.** A non-`SUPER_ADMIN` caller with no `tenantId` must never
 reach the unscoped branch above — `tenantId ?? undefined` looks harmless
@@ -274,8 +280,9 @@ assignment moves them from a few resources to all of them, so it is 409
 `ASSIGNMENT_LOCK_RELEASE` unless the request carries `confirmWidening:
 true` (`assertReleaseConfirmed`). A row for an archived resource still
 counts as an assignment, so archiving someone's last event never widens
-them either. A locked member who creates an event (direct create or the
-wizard's materialize) is assigned to it in the same transaction.
+them either. A locked member who creates an event (direct create, the
+wizard's materialize, or duplicating one) is assigned to it in the same
+transaction.
 
 ### Guest-facing responses
 
@@ -514,7 +521,9 @@ has a record, and is deleted only through it** (`src/modules/storage/`).
 - **One record per file: `StoredFile`.** `publicId` (unique),
   `resourceType` (IMAGE, VIDEO, RAW), `deliveryType` (UPLOAD, PRIVATE),
   `kind` (COVER, MEMORY_ITEM, INVITATION_DESIGN, FEEDBACK_LOGO,
-  GUEST_DOCUMENT), `tenantId`, `eventId`, `draftId` (a wizard draft
+  GUEST_DOCUMENT, and for a CANVAS design DESIGN_ASSET, an image placed in
+  it, and DESIGN_RENDER, its rendered card; for a starter design
+  STARTER_ASSET and STARTER_RENDER, with `starterId`), `tenantId`, `eventId`, `draftId` (a wizard draft
   holding a cover), the uploader (`uploadedByUserId` or
   `uploadedByInviteId`), `bytes` and `format` (Cloudinary's, never the
   browser's), `status`, timestamps, `deleteAttempts`,
@@ -524,19 +533,25 @@ has a record, and is deleted only through it** (`src/modules/storage/`).
   (`storedFileService.signUpload`; a guest document: before it is sent),
   so a file whose save never happens still has one. Owners point at it:
   `Event.coverFileId`, `MemoryItem.storedFileId`,
-  `InvitationDesign.storedFileId`, `EventFeedback.logoFileId`,
-  `GuestDocument.storedFileId`. Attaching is a conditional write, so one
+  `InvitationDesign.storedFileId` (an UPLOAD's image),
+  `InvitationDesign.pngStoredFileId` (a CANVAS design's card),
+  `EventFeedback.logoFileId`, `GuestDocument.storedFileId`. A CANVAS
+  design's images have no pointer: they are the event's ATTACHED
+  DESIGN_ASSET files (one active design per event). Attaching is a conditional write, so one
   upload can't be saved twice (409 `UPLOAD_ALREADY_USED`, "This upload has
   already been saved.": the other save happened). A new kind of
   upload gets a kind here, signs through `signUpload` and saves through
   `acceptUpload`; it never signs its own.
 - **Paths are fixed by the owner alone** (`upload-folders.ts`):
   `<env>/t/<tenantId>/e/<eventId>/<kind>/<uuid>` for an event's files
-  (`cover`, `memory`, `design`, `document`) and
+  (`cover`, `memory`, `design`, `document`, `design-asset`, `design-render`) and
   `<env>/t/<tenantId>/<kind>/<uuid>` for a tenant's (`feedback-logo`, and
   `cover` for a cover uploaded before its event exists: the wizard, a new
-  event; its row is tied to the event when the event is created). Nothing
-  depends on any other file existing. `<env>` is **`STORAGE_ENV`**: `dev`,
+  event; its row is tied to the event when the event is created), and
+  `<env>/platform/starters/<starterId>/<asset|preview>/<uuid>` for the
+  platform's own (a starter design's: its rows held by the internal
+  e-velope organisation, no event; see "Invitation designs: starter
+  designs"). Nothing depends on any other file existing. `<env>` is **`STORAGE_ENV`**: `dev`,
   `staging` or `prod`, required, checked at startup (`server.ts` refuses
   to start without it) and again whenever anything is signed. Dev and
   staging share one Cloudinary account; prod has its own. Files stored
@@ -574,7 +589,7 @@ has a record, and is deleted only through it** (`src/modules/storage/`).
   3rd failure in a row and every 10th after (ids only, never a public id,
   which can carry a document's file name). Each batch is a lease taken
   with `SKIP LOCKED` in a materialized CTE (`claimDue`; see "Claim queries"
-  under Migrations and the shared database), so servers never take the
+  under Migrations and the databases), so servers never take the
   same file and a batch is never more than its limit. **It is the one
   deletion path** (since Round B, 2026-11): guests' documents (the worker
   marks the `GuestDocument` deleted with its file), an archived event's
@@ -586,8 +601,12 @@ has a record, and is deleted only through it** (`src/modules/storage/`).
   no `StoredFile` (an unmatched legacy item) gets a legacy row first
   (`storedFileService.ensureRecorded` / `requestItemFiles`).
 - **Only the current file is kept.** Replacing or clearing a cover (the
-  event form, the full update), a design (or switching it to a template)
-  or a feedback logo requests the old file's deletion with the save. A
+  event form, the full update), an uploaded design (or switching it to a
+  CANVAS design) or a feedback logo requests the old file's deletion with
+  the save. A
+  CANVAS design's save requests its replaced card and every image of the
+  event's design it no longer uses; switching away from CANVAS, or resetting
+  to default, requests all of them. A
   wizard draft holds the cover its payload names (ATTACHED, `draftId`);
   a cover it stops naming is requested, discarding the draft (or its
   expiry) releases its
@@ -606,14 +625,18 @@ has a record, and is deleted only through it** (`src/modules/storage/`).
   `expiresAt`; the wizard shows it and keeps no copy of the 30 days.
 - **Uploads never saved are swept**: SIGNED or UPLOADED files still
   unattached 24 hours after signing are requested for deletion by the
-  storage sweep. A guest document with its `GuestDocument` row is the
+  storage sweep; **an image uploaded in the design editor (DESIGN_ASSET, and
+  a starter's STARTER_ASSET) after 7 days** (`DESIGN_ASSET_UNSAVED_AFTER_MS`), since a design is often
+  worked on over a weekend before it's saved (one gone is 422
+  `UPLOAD_NOT_FOUND` at save). A guest document with its `GuestDocument` row is the
   documents sweep's; one whose row was never written (its upload failed or
   timed out, or the row's write did) is this one's.
 - **Deleting an event** requests every upload signed for it and never
   saved, in the archive's own transaction. Everything saved waits 30 days
   and goes with the archived-media purge, after its reminder: its cover and
-  uploaded invitation design (the purge then clears the event's cover
-  fields and archives the design), its Memory Hub photos and videos and its
+  uploaded invitation design, or a CANVAS design's images and card (the
+  purge then clears the event's cover fields and archives the design), its
+  Memory Hub photos and videos and its
   guests' documents (see "Archived events: Memory Hub retention"; until
   2026-11 the cover, design and documents were deleted at once). Restoring
   before the purge brings the event back with all of them. A cover or
@@ -625,6 +648,16 @@ has a record, and is deleted only through it** (`src/modules/storage/`).
   (`20261105090000_stored_files`) for every file a record referenced, so
   they are deleted properly from now on. Nothing was deleted by it. Files no
   record references are left alone.
+- **Copying a file** (a duplicated event's cover and uploaded design, and a
+  CANVAS design's card and images, `storedFileService.copyFile`) makes a new, independent file in the new
+  owner's own folder, never a shared one: its row is written (SIGNED)
+  before Cloudinary is asked, Cloudinary copies the source by its delivery
+  URL (`copyAssetFromUrl`, `overwrite: false`), and the row becomes UPLOADED
+  with Cloudinary's size, then ATTACHED inside the write that creates its
+  owner. A source already gone (its row DELETE_REQUESTED or DELETED, or
+  Cloudinary no longer has it) gives no copy and no error. Cloudinary
+  failing is 503 `FILE_COPY_FAILED`, the started copy requested for
+  deletion. Deleting or replacing either file never touches the other.
 - **The weekly reconciliation** (`storage-reconciliation.service.ts`,
   claimed once per ISO week) lists this environment's prefix in Cloudinary
   (Admin API, read-only) against `StoredFile`: orphans (no row, or a row
@@ -729,22 +762,26 @@ guest's success or failure is recorded (delivered, reminder log and
 cooldown, announcement delivery rows). The types hold the line:
 `OutgoingEmail` (every builder, and all `sendEmailBatch` takes) has
 `inlineImages?: never`; only `OutgoingEmailWithImages` (`sendEmail`,
-`sendEmailAttempt`) can carry one. SMS still goes in the request, one at a
-time; registration and auth emails use `sendEmail`, in the request.
+`sendEmailAttempt`) can carry one. Invitation and reminder texts are queued
+beside the emails (see "SMS (SMSPortal)"); registration and auth emails use
+`sendEmail`, in the request.
 
 **Invitations and reminders go out in the background** (the `email-send`
-module). Send, Resend and Remind queue their emails, one `EmailSendItem`
-per email under an `EmailSend` (additive migration
-`20261110090000_email_send_queue`), and answer at once with the send's id;
+module). Send, Resend and Remind queue their emails **and texts**, one
+`EmailSendItem` per message under an `EmailSend` (additive migrations
+`20261110090000_email_send_queue`, and `20261117090000_sms_queue` for
+`channel`, `EMAIL` or `SMS`), and answer at once with the send's id;
 nothing is sent in the request. The queue is the database, so a send
-survives a restart.
+survives a restart. What follows describes emails; a text's sending,
+"never twice" and outcomes are under "SMS (SMSPortal)". The daily email
+limit counts the emails only; texts are counted by the SMS quota or bundle.
 - **The worker** (`email-send.worker.ts`, started by `server.ts` only, so
   tests start no timer) runs straight away at startup (whatever a restart
   left), every 5 seconds, and at once when something is queued; it never
   overlaps itself. It takes due emails 20 at a time in one statement
   (`claimDue`: a materialized CTE with `FOR UPDATE SKIP LOCKED`, a 5-minute
   lease, each take an attempt; see "Claim queries" under Migrations and the
-  shared database), so any number of workers on any number of servers
+  databases), so any number of workers on any number of servers
   never take the same email. An email
   whose lease ran out (a worker died mid-send) is taken again.
 - **Each email is built when its turn comes**, from the invite as it is
@@ -782,22 +819,35 @@ survives a restart.
 - **Progress**: `GET /api/events/:eventId/invites/sends/:sendId`
   (organisers of the event, tenant-scoped like every invite route; 404
   otherwise) answers `{ id, kind: 'INVITATION' | 'REMINDER', createdAt,
-  total, queued, sent, failed, skipped, done, finishedAt, failures,
-  skippedGuests }`. `queued` counts waiting and in flight; `done` is
-  `queued === 0`; `failures` and `skippedGuests` are `{ guestId, name,
-  contact, reason }`, the reason in words.
+  total, queued, sent, failed, skipped, sms: { sent, delivered,
+  undelivered, awaitingReport }, done, finishedAt, failures,
+  skippedGuests, undeliveredTexts }`. The counts cover emails and texts
+  together; `sms` breaks down the texts that went by their delivery
+  reports. `queued` counts waiting and in flight; `done` is `queued ===
+  0`; `failures`, `skippedGuests` and `undeliveredTexts` are `{ guestId,
+  name, contact, channel: 'EMAIL' | 'SMS', reason }` (`contact` the
+  email, or the phone for a text), the reason in words.
+  `undeliveredTexts` are the `sms.undelivered` texts: they went (counted in
+  `sent`, never in `failures`) but their delivery report said they didn't
+  arrive; `channel` is always `'SMS'` and `reason` the report's in words
+  (the item's `deliveryError`, the same words as the guest's
+  `smsStatusReason`). It fills as reports come in, so it can grow after
+  `done`.
 - **What the buttons answer.** `POST /invites/send`: `{ totalSelected,
   sendId, queued, sent, failed, failures, skipped, skippedGuests }`:
-  `sendId` the new send (null if nothing was queued), `queued` its emails,
-  `sent`/`failed`/`failures` the SMS sent in the request, `skippedGuests`
+  `sendId` the new send (null if nothing was queued), `queued` its emails
+  and texts, `sent` always 0 (kept for the shape), `failed`/`failures` the
+  texts refused before queueing (`{ guestId, name, contact, reason, code }`,
+  code `SMS_UNAVAILABLE` or an `SMS_NUMBER_*`), `skippedGuests`
   `{ guestId, name, contact, reason: 'ALREADY_QUEUED' | 'RECENTLY_SENT',
   message, sendId }`, or a guest who can't be sent to (below) with
   `sendId: null`. `POST /invites/remind`: as before plus `sendId` and
   `queued`; `queued + sent + failed + skipped === totalSelected` (each
   guest selected counted once). `POST
   /invites/:id/resend`: `{ guestId, name, contact, deliveryMethod, status:
-  'QUEUED' | 'ALREADY_QUEUED' | 'RECENTLY_SENT' | 'SENT' | 'FAILED',
-  sendId, reason? }` (SENT or FAILED only for an SMS, sent in the request).
+  'QUEUED' | 'ALREADY_QUEUED' | 'RECENTLY_SENT' | 'FAILED', sendId,
+  reason?, code? }` (FAILED only for a text refused before queueing, with
+  its code; until 2026-11 a text was SENT or FAILED in the request).
   The daily limit is claimed for the emails queued only; refused, nothing
   is queued (429 `EVENT_EMAIL_DAILY_LIMIT`, as before).
 - **A selection with guests who can't be sent to** (Send, a re-send of a
@@ -869,7 +919,9 @@ Every email has a hidden preheader. **Every URL is built from
 including the logo and seal under `<base>/brand/`. The only other URLs in an
 email are the ones passed in: a Cloudinary design image and Firebase's reset
 link. Never write a domain into an email. The same goes for every other
-link the server hands out (share links, payment callbacks):
+link the server hands out (payment callbacks; share links go through
+`share-url.util.ts`, which uses the share host when `SHARE_BASE_URL` is set
+and `frontendUrl` otherwise, see "Link previews and share links"):
 `frontendUrl` is the only reader of `process.env.FRONTEND_BASE_URL`, and
 a missing, blank or non-http(s) value stops the app at load
 (`assertFrontendUrlConfigured` in `app.ts`), never an "undefined/…" link.
@@ -880,8 +932,8 @@ back to the event name. Reply-To is the organiser who created the event, so
 replies reach a person; there is none if that user is archived. Subjects:
 "You've received an e-velope from <host>" / "Your e-velope from <host> is
 waiting". **Never "RSVP" in a subject.** Body: the seal, the eyebrow, the
-event name in serif, "From <host>" when there is one, an UPLOAD design's
-image, each invited day (date and UTC time via `guest-date.util.ts`,
+event name in serif, "From <host>" when there is one, the design's image (an
+UPLOAD's image or a CANVAS design's card, below), each invited day (date and UTC time via `guest-date.util.ts`,
 venue, address, or for an online day "Online" and its link; labelled when
 there are several), and one button, "Open
 your e-velope", then the guest's QR code (below). The preheader is the event
@@ -930,11 +982,30 @@ event name, its dates (every live day, labelled when several), the
 organiser's note when there is one, and **no button**. A self-registered
 guest gets the registration footer line on both.
 
-**The design image** is shown only for an `UPLOAD` design, rewritten to an
-explicit JPEG (`f_jpg,w_1200,c_limit`, displayed at 600px) with its alt
-text. **Never `f_auto` in email**: image proxies fetch with their own
-`Accept` header. A URL not in the Cloudinary `image/upload` shape is left
-out, never sent as it is. TEMPLATE designs aren't shown in email.
+**The design image** (`invite-message.util.ts`'s `designBlock`) is in the
+invitation, the reminder and both registration emails, between the host line
+and the days, displayed at 600px with the design's alt text (else
+"Invitation to <event>"), and **links to the guest's own invitation** (the
+button's link). Until 2026-11 the UPLOAD image was a bare image, not a link.
+- **UPLOAD:** its stored URL rewritten to an explicit JPEG
+  (`f_jpg,w_1200,c_limit`: at most 1200 wide, never enlarged). A URL not in
+  the Cloudinary `image/upload` shape is left out, never sent as it is.
+- **CANVAS:** the rendered card (`pngStoredFileId`), built from its public
+  id in this account's cloud: `f_jpg,q_auto,w_1080,c_limit/<publicId>.jpg`,
+  the card at its real width (1080), **never enlarged** (a "limit" resize,
+  as for an UPLOAD; until 2026-11 it was scaled up to 1200), the height
+  from the format (4:5 or 9:16). **Never the SVG.** A card counts only while its
+  StoredFile is ATTACHED (`design-card-image.util.ts`'s `usableCardFile`);
+  with no file, or one requested for deletion or deleted, the email goes
+  without a card, exactly as with no design, and
+  `invite-dispatch.service.ts`'s `toEmailDesign` logs it once per batch by
+  event id only (no guest, no file).
+- **Both are shown 600px wide** (the email's column), whatever their size.
+- A leftover TEMPLATE row (until the clean-up migration) is no design: the
+  email goes without one.
+
+**Never `f_auto` in email**: image proxies fetch with their own `Accept`
+header. The announcement and cancellation emails carry no design.
 
 **The team invitation** reads like an auth email (same From, no seal):
 subject "You've been invited to join <company> on e-velope", one button
@@ -1003,6 +1074,183 @@ response stays the generic one.
 scripts/send-test-emails.ts` sends one of each email to that address and
 nowhere else.
 
+### SMS (SMSPortal)
+
+**One provider interface, SMSPortal behind it** (South African provider;
+REST API, docs.smsportal.com). `shared/messaging/sms-provider.ts` is the
+interface (`SmsProvider.send`: one text to one number) and picks the
+implementation from `SMS_PROVIDER`; `smsportal.provider.ts` is the one
+implementation. The email-send worker is its only caller: nothing else
+reaches a provider. **Twilio is gone** (2026-11): `sms.engine.ts` and the
+`twilio` package were removed, and its `TWILIO_*` variables are unused.
+
+**Environment variables** (names exact):
+
+| Variable | Is |
+|---|---|
+| `SMS_PROVIDER` | `smsportal`. Unset or blank: no provider, every text fails with "Text messages aren't set up on this server" and nothing is sent. Any other value stops the app at load (`assertSmsProviderConfigValid`, `app.ts`). |
+| `SMSPORTAL_CLIENT_ID`, `SMSPORTAL_API_SECRET` | The REST API key's Client ID and API Secret. Sent as Basic auth on every call (SMSPortal accepts it on every REST endpoint, so no token is fetched or cached). Never logged. |
+| `SMSPORTAL_TEST_MODE` | **Test mode unless exactly `false`** (any case): SMSPortal's `testMode`, which answers as if it sent but sends nothing and appears in no report. Real texts only with `SMSPORTAL_TEST_MODE=false`. |
+| `SMSPORTAL_WEBHOOK_SECRET` | The webhook Signature Secret Key from SMSPortal's Control Panel (base64, as shown there). Unset: every delivery report is refused. |
+| `SMS_SENDS_PER_SECOND` | Optional pace, default 5 (SMSPortal documents no request rate limit). |
+
+Tests never reach SMSPortal: `tests/setup.ts` installs a fake provider
+(`tests/helpers/fake-sms.ts`) before every test and forces test mode; the
+provider's own test stubs `fetch`.
+
+**Sending** (`email-send.worker.ts`, the same queue as emails, see
+"Invitations and reminders go out in the background" under Email). `POST
+https://rest.smsportal.com/v3/BulkMessages`, one message per call (each
+text carries its guest's own link): `{ messages: [{ destination:
+'27821234567', content, customerId: <queue item id> }], sendOptions: {
+testMode, allowContentTrimming: false } }`. Paced by `waitForSmsSlot`. Sent:
+SMSPortal's `eventId` (`providerMessageId`) and `parts` are kept on the
+item, an `SmsSendLog` row counts the parts against the pool the text was
+queued under, the invite's `smsStatus` becomes `SENT`, and an invitation
+marks the invite delivered (`deliveredAt`); a reminder writes its
+`InviteReminderLog` row with `deliveryMethod: 'SMS'`.
+
+**Never the same text twice.** SMSPortal has **no idempotency key**, so:
+- the queue's duplicate rules apply to texts as to emails (one QUEUED or
+  SENDING per invite and kind; not again within 10 minutes): a retried
+  request or a double click texts nobody twice;
+- `providerCallAt` is written and committed **before** the call. A text
+  taken again with it set (a worker died mid-call, a restart) is **never
+  called again**: it ends FAILED with "We couldn't confirm this text went…"
+  (`UNCONFIRMED_SMS`);
+- an answer that says it certainly didn't go is retried with the email
+  backoff (30 s, doubling, 5 calls): 429, 503, 403 (out of credits or
+  account off), SMSPortal unreachable before connecting. `providerCallAt`
+  is cleared for the retry;
+- an unclear answer (a timeout, a 500 or gateway error mid-call) may have
+  gone: FAILED as unconfirmed, **never retried**; its delivery report, if
+  one comes, makes it SENT (below);
+- anything else (a 400 such as `DestinationAddress.Invalid`, an opt-out,
+  401) is FAILED at once, the reason in words.
+
+**Refused before queueing** (`smsRefusalFor`, invite-dispatch.service.ts;
+checked again by the worker when the text's turn comes): `sms` off
+(`SMS_UNAVAILABLE`, as before), or a number that can't take a text
+(`smsDestinationFor`, `shared/messaging/sms-number.util.ts`):
+`SMS_NUMBER_INVALID`, `SMS_NUMBER_NOT_MOBILE` (a landline or VoIP number),
+`SMS_NUMBER_NOT_SOUTH_AFRICAN`. **Texts go to South African mobile
+numbers only**: bundles and the monthly allowance count South African
+parts, and an international text costs SMSPortal several credits. A guest
+abroad can be saved with their number (see "Phone numbers" under "Guest
+contact") but is invited by email. Each refusal is a per-guest failure
+with `reason` and `code`; the rest of the send goes.
+
+**The message** (`invite-message.util.ts`). South Africa doesn't allow a
+named sender, so a text arrives from a number the guest doesn't know: it
+**starts by saying who it is from and why**, then gives the guest's own
+**short link**, and nothing else.
+- Invitation: `<host> invites you to <event>: <link>`.
+- Reminder: `Reminder from <host>: reply to <event> by <5 Dec> <link>`,
+  without `by <date>` when there is no reply deadline.
+- When the host name is the event's name, or there is none, the host isn't
+  repeated: `You're invited to <event>: <link>`, `Reminder: reply to
+  <event>…`. Never "RSVP", as in email subjects.
+- **Always one SMS: at most 160 GSM-7 septets** (`SMS_SINGLE_PART_LIMIT`;
+  an extension character such as `€` or `[` counts two). The short link is
+  39 on production, so the names share about 100: they are **cut only when
+  they don't fit**, and then the shorter keeps its full length when it fits
+  in half, the other takes the rest, and a cut name ends in `...`. A
+  32-character host and an 81-character event name, the longest example
+  checked: the host whole, the event cut to 71 (invitation) or 54
+  (reminder with a deadline), `...` included. Until the short link, the 98-character
+  `/rsvp?token=` link left the two names about 25 between them.
+- **Every name goes through `toGsmText`** first (`sms-segments.util.ts`):
+  typographic apostrophes and quotes (`’ ‘ “ ” „ ′ ″ « »`), dashes and
+  hyphens of every width, `…`, bullets and odd spaces become the plain
+  ones; a letter outside GSM loses its accent (ô → o); anything else
+  (emoji, symbols, other scripts) is left out. A single such character
+  would switch the whole text to UCS-2 (70 characters a part) and double
+  its cost.
+
+**Short links** (`invite-short-code.service.ts`; additive migration
+`20261117100000_invite_short_code`). A text carries
+`<SHARE_BASE_URL>/r/<code>` when the share host is set (its link preview
+shows the event, see "Link previews and share links"), else
+`<FRONTEND_BASE_URL>/r/<code>`, `https://www.e-velope.co.za/r/<code>` on
+production (`www` is the canonical host: the apex and `evelope` domains
+redirect to it, and `FRONTEND_BASE_URL` is it), never the `/rsvp?token=`
+link. Built by `share-url.util.ts`'s `shortLinkFor`. Emails keep the full
+link and QR code. A `www…/r/<code>` text already sent keeps working as it
+does: the frontend's `/r/:code` page, without the event's preview. The
+longest example (32-character host, 81-character event) is exactly 160 on
+every host the link may use: `www` (39-character link), `go` (38),
+`dev.go` (42), `staging.go` (46); only the event's name is cut further
+(`tests/config/share-base-url.test.ts`).
+- **The code** (`Invite.shortCode`, unique, `Invite_shortCode_key`): 10
+  characters drawn uniformly from the 62 letters and digits by
+  `crypto.randomInt`, about 59.5 bits. Created by the email-send worker
+  the first time a text for that invite needs one (`ensure`), written only
+  where the invite has none (two workers racing end with the first code),
+  drawn again if another invite has it, and **never changed or cleared**;
+  invites are never hard-deleted, so a code never points at another guest.
+  Nothing is backfilled.
+- **`POST /api/rsvp/short-link`** `{ code }` → `{ token }`, public,
+  `Cache-Control: no-store` (`rsvp.service.ts`'s `resolveShortLink`). It
+  **opens exactly what the token opens**: `findTokenByShortCode` adds
+  `INVITE_TOKEN_USABLE`, so an unknown code, a removed, pending or declined
+  guest's, or an archived invite's is the standard 404 ("This invitation
+  link isn't valid…"), identical in status and words to an unknown token;
+  an archived event 410 (`EVENT_NO_LONGER_AVAILABLE_MESSAGE`). A string
+  that isn't code-shaped is the same 404 (the answer never describes a
+  code); only a missing `code` is 400.
+- **Against guessing** (`rate-limit.middleware.ts`): 30 failed lookups per
+  IP per 15 minutes (`shortLinkIpLimiter`, successes not counted, so a
+  guest opening their own link is never slowed), and 30 lookups per code
+  per 5 minutes (`shortLinkLimiter`, keyed by the code's SHA-256). Under
+  3,000 guesses a day per IP against 62^10 codes. `code` is a sensitive key
+  to the Sentry scrubber, so neither it nor the token answered reaches an
+  error report.
+- **The frontend needs a `/r/:code` route**: Firebase Hosting rewrites
+  every path to the app, so `/r/<code>` reaches Angular. The page posts the
+  code, then replaces the URL with `/rsvp?token=<token>` (so the code
+  doesn't stay in history as the page's address) and opens the invitation
+  as any link; a 404 or 410 shows the invitation page's own answers.
+
+**Costs** (`sms-tier-enforcement.util.ts`, unchanged rules: a passed
+event draws only from its bundle, any other only from the tenant's monthly
+quota, all or nothing, never pooled). Counted in **SMS parts**:
+`SmsSendLog.parts` is the `parts` SMSPortal reported (rows before
+2026-11 are one each), and a text still QUEUED or SENDING is **reserved**
+at one part (every text is built to fit one), so two sends a moment apart
+can't spend the same last credits. The queued item carries the pool
+(`smsSource`) its batch was resolved to, and its log row is written with
+it. `SmsSendLog.emailSendItemId` is unique: a text is counted once.
+
+**Delivery reports** (`sms-delivery` module): `POST
+/api/sms/delivery-reports`, public, set up in SMSPortal's Control Panel
+(Settings > Webhooks, delivery reports, POST, JSON, the default template;
+it can't be set by API) with **signatures on** ("Activate Signatures").
+- **The signature is the authentication**, checked first on the raw
+  bytes: `SmsWebhookEngine-Signature: v1,hmac_sha256=<UPPERCASE HEX>`,
+  HMAC-SHA256 keyed with the base64-decoded `SMSPORTAL_WEBHOOK_SECRET`,
+  over `v1:{SmsWebhookEngine-Timestamp}|{METHOD}|{full URL with
+  query}|{raw body}`; the timestamp within 10 minutes. Anything else: 401,
+  nothing read or written, and nothing about it logged but the refusal.
+  The URL is the one the request reached (`req.protocol`, the Host header,
+  the path; `trust proxy` makes the protocol Render's https), so the
+  webhook must be registered at exactly the public URL.
+- The body is one report or a list. The text is found by `customerId`
+  (our item id), else by `eventId`. Status: `DELIVRD` is DELIVERED;
+  `UNDELIV`, `EXPIRED`, `BLIST`, `CANCELLED`, `NOROUTE` are FAILED with the
+  reason in words; `SUBMITD`, `STAGED` and anything unknown are ignored.
+  DELIVERED is final: a later FAILED never undoes it.
+- Recorded on the item (`deliveryStatus`, `deliveryStatusAt`,
+  `deliveryError`) and, when it is the invite's most recent text, on the
+  invite: **`Invite.smsStatus`** (`SENT` | `DELIVERED` | `FAILED`, null if
+  never texted), `smsStatusAt`, `smsStatusReason`, which `GET
+  /api/events/:eventId/invites` returns per guest. `deliveredAt` is left
+  alone by a FAILED report.
+- A text that ended FAILED as unconfirmed and then gets a report went
+  after all: SENT, its parts counted (once), an invitation marks the invite
+  delivered, a reminder logs a sent row.
+- Answers 200 for every signed report, ours or not (SMSPortal retries
+  anything else); 500 only when recording failed, so it tries again.
+
 ### Soft delete
 
 Nothing is hard-deleted. Records carry `isArchived: Boolean @default(false)`.
@@ -1020,7 +1268,14 @@ Seven documented exceptions:
 - `PaymentLedgerEntry` (Payments Foundation) — an append-only money ledger,
   never soft-deleted OR edited: no `isArchived`, no `updatedAt`, and
   deliberately no update/delete method anywhere in
-  `payment-ledger.repository.ts`.
+  `payment-ledger.repository.ts`. Its payments-release-1 neighbours are
+  records too, never archived: `PaystackWebhookEvent` (the dedupe guard),
+  `PaymentReconciliationRun` (written once a day, finished once) and
+  `PaymentMismatch` (kept; `resolvedAt` is for a later "mark resolved").
+  An `EventPass` is the one payment row that is deleted: when a refund or a
+  lost chargeback takes it back, the event falls back to its tenant's plan
+  and its purchases (with their REFUNDED/REVERSED status) and ledger rows
+  stay (see "Payments").
 - The append-only send logs `SmsSendLog`, `InviteReminderLog`,
   `Announcement`, `AnnouncementDelivery`, `EventEmailClaim`,
   `FeedbackRequestClaim` and `MediaPurgeReminderClaim` — a message was sent, or failed to be, recorded
@@ -1107,7 +1362,7 @@ reason survives only in the server log.
 | Status | Use for |
 |---|---|
 | 400 | Malformed input |
-| 403 | Authenticated but not permitted, including tier limits |
+| 403 | Authenticated but not permitted, including tier limits and plan settings (e.g. `INVITATION_DESIGNS_NOT_ON_PLAN`) |
 | 404 | Not found — **also** the correct response for cross-tenant access |
 | 409 | State conflict (already published, duplicate) |
 | 422 | Valid shape, unsatisfied preconditions |
@@ -1171,20 +1426,30 @@ for any failure: anyone can call it with any email, so every outcome
 (unknown email, suspended account, a reset link that couldn't be built, a
 failed send) returns the same generic 200.
 
-One trio: `CONTACT_PHONE_INVALID`, `CONTACT_PHONE_NOT_INTERNATIONAL` and
+One trio: `CONTACT_PHONE_INVALID`, `CONTACT_PHONE_COUNTRY_INVALID` and
 `CONTACT_LAST_REMOVED` (`POST /api/rsvp/submit`, all 422) tell the RSVP
-form which contact field to mark: a number that isn't a real one ("Use the
-format +27 82 123 4567" when written with a country code), a local number
-missing its country code ("'0825551234' is missing a country code, use
-+27825551234"), and a guest removing their only contact. With `sms` off,
+form which contact field to mark: a number that isn't a real one ("Enter a
+valid phone number" when written with a country code, country-neutral; "Use
+the format +27 82 123 4567" until 2026-11; "'082555' is not
+a valid phone number" without one, "… for GB" with another country
+selected), a `phoneCountry` that isn't a country code we know ("Choose a
+country for this phone number from the list."), and a guest removing their
+only contact. `CONTACT_PHONE_NOT_INTERNATIONAL` ("missing a country code")
+is **no longer produced** (2026-11): a number without a country code is read
+in the selected country (see "Guest contact"); the constant stays for
+clients that still check it. With `sms` off,
 a guest removing their email (or swapping it for a phone) is 422
 `GUEST_EMAIL_REQUIRED`. Changing to an email the guest can't have (another
 guest on the event has it) is 422 `CONTACT_EMAIL_UNAVAILABLE`, "That
 email address can't be used for this invitation. Please use another
 one.", one message and code for every cause (see "Guest contact"). A
-phone is never refused for being another guest's. The two phone
-codes are set by `normalizePhoneToE164` (`guest-validation.util.ts`), so
-organiser guest create and import carry them too, still as 400.
+phone is never refused for being another guest's. The phone codes are
+set by `normalizePhoneToE164` and `resolvePhoneCountry`
+(`guest-validation.util.ts`), so organiser guest create and edit carry them
+too, still as 400, and an import lists each refused row with its `code`.
+Texts have their own codes (`SMS_UNAVAILABLE`, `SMS_NUMBER_INVALID`,
+`SMS_NUMBER_NOT_MOBILE`, `SMS_NUMBER_NOT_SOUTH_AFRICAN`), per guest in a
+send's `failures` (see "SMS (SMSPortal)").
 
 Public self-registration (`POST /api/public-events/:shareToken/register`)
 tells the registration page which state to show:
@@ -1215,7 +1480,10 @@ Answers to the event's own questions, at RSVP submit and at registration
 alike (`rsvp-answers.util.ts`, one helper for both): `RSVP_ANSWER_REQUIRED`
 (422, a required question left blank by someone attending: "Please answer
 'Dietary needs'. The organiser needs this to plan for you."),
-`RSVP_ANSWER_INVALID` (422, not its question's type: EMAIL, PHONE, NUMBER,
+`RSVP_ANSWER_INVALID` (422, not its question's type: EMAIL, PHONE ("Enter
+a valid phone number for 'Emergency contact'.", or "Choose a country for
+the phone number in 'Emergency contact' from the list." for an unknown
+`phoneCountry`; see "Phone numbers" under "Guest contact"), NUMBER,
 a DROPDOWN answer that isn't one of its options, "Choose one of the
 options for 'T-shirt size'.", or a CHECKBOX answer other than exactly
 "true" or "false", "Tick the box for 'Need parking', or leave it
@@ -1378,10 +1646,18 @@ Memory Hub download (`POST /api/events/:eventId/memory-hub/download`): 422
 `MEMORY_HUB_DOWNLOAD_RATE_LIMIT`.
 
 The plan's active-event limit: 403 `EVENT_LIMIT_REACHED`, on creating an
-event (`POST /api/events`, the wizard's materialize) and on restoring an
-archived one (`POST /api/events/:id/reactivate`, "Archive another of its
-events, then restore this one."), told apart from the other tier 403s. It
-was uncoded until 2026-10. Archived-event media (see "Archived events:
+event (`POST /api/events`, the wizard's materialize, duplicating an event)
+and on restoring an archived one (`POST /api/events/:id/reactivate`,
+"Archive another of its events, then restore this one."), told apart from
+the other tier 403s. It was uncoded until 2026-10. Every create path counts
+it a second time inside its write, after taking the tenant's
+**event-creation lock** (`eventRepository.lockEventCreation`, a
+transaction-scoped advisory lock per tenant, not the Tenant row), so two
+creations at once can't both pass a limit only one fits
+(`assertWithinEventLimit` with the transaction). Until 2026-11 nothing
+locked it. Duplicating an event (see "Duplicating an event"): 422
+`DUPLICATE_EVENT_DATE_INVALID`, 422 `DUPLICATE_EVENT_GUESTS_PUBLIC_EVENT`,
+503 `FILE_COPY_FAILED` (Cloudinary couldn't copy a file; nothing created). Archived-event media (see "Archived events:
 Memory Hub retention"), `POST /api/admin/events/:eventId/media-purge`: 409
 `EVENT_NOT_ARCHIVED` (a live event's media is never purged) and 409
 `MEDIA_PURGE_ALREADY_STARTED` (this archiving's purge has begun or
@@ -1518,7 +1794,7 @@ too. Never sent: request bodies, cookies, query
 strings, any header outside a short allowlist (`Authorization` and
 `X-Session-Token` included), device and session tokens, invite, share and
 team-invite tokens (in a URL path too: `/rsvp/validate/:token` is masked),
-oobCodes, OTP codes, passwords, and **any email address or phone number
+oobCodes, OTP codes, passwords, check-in QR payloads, and **any email address or phone number
 anywhere** (message, URL, exception text, breadcrumb, extra, tags), all
 masked. **A file's name** (a guest's document, which can carry their name)
 is a contact detail too: a `fileName`/`originalname`/public id key goes
@@ -1571,7 +1847,8 @@ apply after it, whatever a `SUPER_ADMIN` sets, `null` included.
 **No feature is tied to a tier by name in code.** Every paid-only feature
 is a `SubscriptionTierConfig` setting a `SUPER_ADMIN` can switch on for any
 tier, the free one included: `memoryHubEnabled`, `guestExportEnabled`,
-`vendorMarketplace`, `smsEnabled` (already settings), and
+`vendorMarketplace`, `smsEnabled` (already settings), `invitationDesignsEnabled`
+(the design editor, Elevate only at launch; see "Invitation designs"), and
 `publicEventsEnabled`, `paidTicketingEnabled`, `customRsvpFieldsEnabled` and
 `vendorPriorityPlacement` (`tier-capabilities.util.ts`; they were Spark-
 and Elevate-by-name until the free pilot). Their migration set every tier
@@ -1589,16 +1866,34 @@ the 20 MB ceiling; the two document settings only while `documentFields`
 is on) and the on/off settings
 (`smsEnabled`, `memoryHubEnabled`, `guestExportEnabled`,
 `vendorMarketplace`, `publicEventsEnabled`, `paidTicketingEnabled`,
-`customRsvpFieldsEnabled`, `vendorPriorityPlacement`) of the tenant's
-effective plan. One function resolves them, `resolvePlanSettings`
-(`plan-settings.util.ts`), with exactly the server's fallback when the
-tier has no config row; change an enforcement point's fallback and it
-changes too. A setting of a switched-off feature is left out, not sent as
-false. Whether to show, lock or badge a feature comes from these;
-`subscriptionTier` is for display (the plan's name on a billing screen)
-and is never compared in code. They are the tenant's plan: an event's own
-numbers, which an Event Pass can raise, come with the event (its
-`guestLimit`).
+`customRsvpFieldsEnabled`, `vendorPriorityPlacement`, `qrCheckInEnabled`,
+`invitationDesignsEnabled`) of the tenant's
+effective plan, a standard tier or a custom tier (see "Custom tiers"). They
+come from the one resolution every check uses (`resolveTenantPlan`,
+`effective-plan.util.ts`), with exactly the server's fallback when a
+standard tier has no config row, turned into these by
+`planSettingsFromValues` (`plan-settings.util.ts`); change an enforcement
+point's fallback and it changes too. A setting of a switched-off feature is
+left out, not sent as false. Whether to show, lock or badge a feature comes
+from these; `subscriptionTier` and `customTier` (the custom tier's name and
+end date, else null) are for display (the plan's name on a billing screen)
+and are never compared in code. They are the tenant's plan: an event's own
+settings, which an Event Pass or a grant can raise, come with the event
+(`GET /api/events/:id`'s `plan`, see "Custom tiers", and its
+`guestLimit`, with `planName`). Whether to show, lock or badge an
+event-scoped feature on an event comes from its `plan.settings`, never
+from `/me`'s.
+
+**Every tier check goes through the effective plan**
+(`subscription-tier-config/effective-plan.util.ts`): `resolveTenantPlan` for
+a tenant-scoped check, `resolveEventPlan` for an event-scoped one, and the
+check reads the plan's settings (`plan.values`), never a tier's name; a
+refusal names `plan.name` and passes the plan to `tierRefusalMessage`.
+`resolveEffectiveTier` is the billing derivation only (grace,
+cancel-at-period-end): called by the plan resolution, billing code and the
+`/me` presenter, never by an enforcement point. Never call
+`subscriptionTierConfigRepository.findByTier` from a check either: a custom
+tier has no row there.
 
 **A new tier column needs a per-tier `UPDATE` in its migration.** `null` on a
 numeric limit means unlimited, so a migration that only does `ADD COLUMN`
@@ -1668,6 +1963,16 @@ Whether a feature is locked at all is read from `/me`'s `planSettings`
 Exception: registration-time tier selection is not an upsell surface —
 nobody is upgrading before they have an account.
 
+**A custom tier asks for no payment.** A tenant on one is never asked to
+pay for the custom tier, and its refusals use the contact wording with its
+plan named ("... isn't available on your Free trial plan. Contact us at
+admin@e-velope.co.za if you need it.", `tierRefusalMessage` with the plan),
+payments on or off. Its Pricing, Subscriptions and upgrade surfaces show the
+custom tier's name, limits and end date (`customTier` on `/me` and
+`/api/subscriptions`). It pays only if it chooses to subscribe to a standard
+plan (`canSubscribe` is true on a custom tier unless another reason applies):
+a trial converting, which takes it off the custom tier. See "Custom tiers".
+
 ### Feature flags
 
 Production can run a reduced feature set while dev keeps everything. One
@@ -1679,7 +1984,7 @@ codebase: a feature is switched off by configuration, **never deleted**.
   `settingsPage`, `invitationDesigns`, `teamMembers`, `publicEvents`,
   `announcements`, `payments`, `memoryHubVideo`, `memoryHubDownload`,
   `feedback`, `archiveMediaPurge`, `documentFields`, `storageDeletion`,
-  `storageRetention`, `scheduledReminders`.
+  `storageRetention`, `scheduledReminders`, `customTiers`, `qrCheckIn`.
 - **Configured by `FEATURES_DISABLED`**, a comma-separated list of names
   (e.g. `vendors,ticketing,sms,wallet,settingsPage,invitationDesigns`).
   Unset means everything is on. An unknown name stops the app at load
@@ -1703,7 +2008,15 @@ codebase: a feature is switched off by configuration, **never deleted**.
   - `ticketing` off: `/rsvp/validate` offers no tickets, an RSVP carrying
     a `ticketId` is refused, and no path makes an event paid: create,
     update FREE → PAID, the wizard's materialize, and publishing a draft
-    saved as paid.
+    saved as paid. The ticket types, the paid switch
+    (`/api/events/:eventId/ticket-sales`) and the payout account
+    (`/api/payments/subaccount`, its cancel link included) are 404; the
+    payout worker switches nothing (changes wait); a paid event is treated as
+    free by the public page, registration and check-in passes; the wizard
+    ignores ticket types. `/api/ticket-orders` (checkout, status, retry) is
+    404 and the ticket order worker does nothing; webhooks for ticket orders
+    still land (the webhook belongs to nothing). (With it on, an event is still only made paid by
+    the switch: see "Ticket sales".)
   - `publicEvents` off: no path makes an event `PUBLIC`, the same way.
     The public view, registration, share links and
     `/api/events/:eventId/registration-settings` are 404.
@@ -1728,7 +2041,11 @@ codebase: a feature is switched off by configuration, **never deleted**.
     (adding a phone beside it is fine; a guest who never had an email can
     still reply).
   - `invitationDesigns` off: `/rsvp/validate`'s `design` is `null` and
-    emails carry no design image.
+    emails carry no design image; `/api/events/:eventId/invitation-design`
+    (the editor's routes included) and the organisers' starter list
+    (`/api/invitation-starters`) are 404, and `planSettings` has no
+    `invitationDesignsEnabled`. The super admin's starter routes stay (a
+    flag never hides from a super admin).
   - `teamMembers` off: `/api/users` (team management, assignments,
     invitations) and `/api/team-invites` are 404. Members already added,
     their assignments and the assignment lock carry on unchanged.
@@ -1804,6 +2121,19 @@ codebase: a feature is switched off by configuration, **never deleted**.
     is taken at once and judged against the event as it is then (skipped
     if replies have closed or the event has started). The manual Remind
     button is untouched.
+  - `customTiers` off (see "Custom tiers"): requests for a custom tier
+    (`/api/custom-tier-requests`, `/api/admin/custom-tier-requests`), event
+    templates and grants (`/api/admin/event-templates`,
+    `/api/admin/event-grants`) are 404 (a super admin still reaches them,
+    as with every flag), and the grant sweep delivers nothing; a grant to
+    all catches up once it is back on. Granted events already made keep
+    their feature set. Custom tiers themselves (the super admin's tiers,
+    assigning them, their limits, the "ends in 7 days" email) and the audit
+    log are not behind it.
+  - `qrCheckIn` off (see "Check-in"): the scan route and the guest's
+    `/api/rsvp/passes` are 404 and no pass is issued; passes already issued
+    are kept, and a decline still revokes them. The guest-list check-in is
+    untouched.
   Tier messages and limits never name a switched-off feature to a tenant.
 - **The frontend reads `GET /api/config/features`** (public, no auth,
   `{ status: 'ok', data: { vendors: true, … } }`) and keeps no copy of the
@@ -1812,12 +2142,12 @@ codebase: a feature is switched off by configuration, **never deleted**.
   vendor spaces and the rest stay exactly as they were; they are only not
   served. Switching it back on brings them back unchanged.
 
-### Migrations and the shared database
+### Migrations and the databases
 
-Dev and prod share one database until the Frankfurt migration. Agents
-never apply migrations to it. The human does that at deploy. Agents
-apply migrations only to the test database, and only through the
-harness behind the refusal guard.
+Dev, staging and prod each have their own database. Agents never apply
+migrations to any of them: the human does that at deploy. Agents apply
+migrations only to the test database, and only through the harness
+behind the refusal guard.
 
 **Claim queries: a materialized CTE, never `IN (... LIMIT ...)`.** A query
 that claims up to n rows for a worker (`stored-file.repository.ts`'s,
@@ -2047,9 +2377,17 @@ application works.
 
 **Every account must have accepted the current Terms of Service before
 using e-velope.** The current version is `TERMS_VERSION`
-(`src/modules/terms/terms.service.ts`, a date string: `"2026-11-01"` at
-launch, `"2026-10-30"` after legal review, now `"2026-11-09"`, the
-Privacy Policy's update for publication). Until a user has accepted that exact version, **every
+(`src/modules/terms/terms.service.ts`, a date string). Its history:
+
+| Version | What changed |
+|---|---|
+| `"2026-11-01"` | launch |
+| `"2026-10-30"` | after legal review |
+| `"2026-11-09"` | the Privacy Policy's update for publication |
+| `"2026-12-01"` (current) | plans and billing, Event Passes, SMS, custom plans, invitation designs and content; vendor and ticketing sections removed until those features launch |
+
+The frontend's Terms page shows the same date as its "Last updated"
+(`terms-of-service.html`); change both together. Until a user has accepted that exact version, **every
 authenticated route answers 403 `TERMS_NOT_ACCEPTED`**, super admins
 included. The check lives in `authenticate` itself
 (`auth.middleware.ts`, read in the same query as the user), so a new
@@ -2229,6 +2567,7 @@ their own invitation.
   | `CLOSING_DATE_PASSED` | CLOSED | the organiser's closing date passed | "Registration for this event closed on 24 October 2026." |
   | `RSVP_DEADLINE_PASSED` | CLOSED | no earlier closing date; the RSVP deadline passed | "Replies for this event closed on 24 October 2026, so registration is closed." |
   | `NO_DAYS_OPEN` | CLOSED | every day is closed to registration | "Registration isn't open for any day of this event." |
+  | `TICKETS_ONLY` | CLOSED | the event sells tickets (after `NOT_PUBLISHED`, before the dates) | "This event sells tickets, so there is no free registration. Get a ticket instead." |
   | `FULL` | FULL | the cap, the plan's guest limit or the hard ceiling | the full message |
 
   `null` while open. "Not open yet" is only ever a draft's. Registering
@@ -2320,7 +2659,8 @@ their own invitation.
     same 404 and words, on every guest route: the invitation and its online
     link, submit, the program, guest-view and the photo album's uploads,
     ticket quote and payment, storage guest-release, the invitation's QR
-    code (`findTokenForQr`). (A removed guest's
+    code (`findTokenForQr`), and a text's short link
+    (`findTokenByShortCode`, POST `/api/rsvp/short-link`). (A removed guest's
     token is shut the same way, see "Soft delete".) Announcements leave them
     out (`findAudienceGuests`), as do invitation sends, reminders and
     check-in (the door list, by guest and by QR). **The cancellation email
@@ -2361,7 +2701,9 @@ their own invitation.
     guest; restore them first), `REGISTRATION_DECISION_EVENT_CANCELLED` (409,
     approve and decline), `REGISTRATION_DECISION_EVENT_FINISHED` (409,
     approve only). An `autoApprove` that isn't a boolean: 422
-    `REGISTRATION_SETTINGS_AUTO_APPROVE_INVALID`.
+    `REGISTRATION_SETTINGS_AUTO_APPROVE_INVALID`. Off on an event selling
+    tickets: 422 `REGISTRATION_SETTINGS_APPROVAL_PAID_EVENT` (buying is the
+    approval; "Ticket sales").
   - **Undecided stays undecided.** Switching `autoApprove` on approves
     nobody: those pending stay pending until decided, and registering again
     still sends them nothing (they get the answer a new registration gets).
@@ -2590,8 +2932,50 @@ normalised: crediting the wrong tenant is worse than an unclaimed webhook.
 A Postgres regex in a `$queryRaw` template literal needs its backslashes
 doubled (`'^\\s+|\\s+$'`); a single `\s` reaches Postgres as a plain `s`.
 
-Phone numbers are E.164 (`+27...`). Reject with a specific message
-naming the fix, not a generic "invalid".
+**Phone numbers** are stored in international form, E.164 (`+27...`),
+every path through `normalizePhoneToE164` (`guest-validation.util.ts`):
+organiser create and edit, RSVP, self-registration and spreadsheet import.
+- Written **with a country code** (`+44 7911 123456`, or `0044…`): that
+  country, whatever is selected.
+- Written **without one**: read in the **selected country**, the client's
+  optional `phoneCountry` (ISO 3166 two-letter code, any case, e.g. `GB`;
+  the frontend's country selector beside each phone field), **South Africa
+  when none is sent**: `0821234567` becomes `+27821234567`. Every usual
+  South African form is understood (`082 123 4567`, `27821234567`,
+  `0027…`, `+27 (0)82…`). The field is `phoneCountry` in the body of `POST
+  /api/events/:eventId/guests`, `PUT /api/guests/:id` (read only with
+  `phoneNumber`), `POST /api/rsvp/submit` and `POST
+  /api/public-events/:shareToken/register`, and a `phoneCountry` form field
+  beside the file on `POST /api/events/:eventId/guests/import`, applying
+  to every row without a country code.
+- **Refused with a code**, never a generic "invalid": `CONTACT_PHONE_INVALID`
+  (400 on organiser paths, 422 at RSVP and registration, and per row on
+  import with the row's `code`), `CONTACT_PHONE_COUNTRY_INVALID` for an
+  unknown `phoneCountry`. The full metadata (`libphonenumber-js/max`) is
+  used, and a South African number must have 9 digits after `+27`: the
+  library's ZA data also calls `+2782555` "valid". A number written with a
+  country code that isn't real says "Enter a valid phone number"
+  (`PHONE_FORMAT_MESSAGE`, country-neutral; "Use the format +27 82 123
+  4567" until 2026-11).
+- Until 2026-11 a number without a country code was refused
+  ("missing a country code", `CONTACT_PHONE_NOT_INTERNATIONAL`).
+- **Answers to PHONE questions follow the same rule** (the event's own
+  questions, RSVP submit and self-registration; `rsvp-answers.util.ts`'s
+  `phoneAnswer`): with a country code, that country; without one, the
+  answer's own optional `phoneCountry` (`rsvpResponses: [{ rsvpFieldId,
+  value: '07911 123456', phoneCountry: 'GB' }]`), South Africa when none
+  is sent. **Stored in international form** (`+447911123456`), and answered
+  back so (the submit response, `/rsvp/validate`, the organiser's guest
+  details, the export read the stored value). `phoneCountry` is read on a
+  PHONE answer only, and is never stored. Refused as `RSVP_ANSWER_INVALID`
+  (422, see "Machine-readable codes"), never a `CONTACT_*` code: the form
+  marks the question, not the contact field. A `phoneCountry` that isn't
+  text is a malformed answer (400). Until 2026-11 a PHONE answer had to be
+  written with a country code and was stored as typed; answers stored then
+  are left as they are.
+
+Whether a saved number can be **texted** is a separate, narrower check
+(South African mobiles only; see "SMS (SMSPortal)").
 
 **A guest may update their own contact at RSVP** (`POST /api/rsvp/submit`,
 `email`/`phoneNumber`): a value sets it (normalised by the same functions
@@ -2622,6 +3006,18 @@ the request's own when it sends `hostName`, else the stored one
 is fine on an event that has one, and refused on one that hasn't, even a
 full update touching only a day. The column stays nullable for those older
 rows.
+
+**Templates need none** (the internal organisation's events, see "Custom
+tiers"): `POST /api/admin/event-templates` takes a template without one
+(`eventService.create`'s `template` option), and its edits (`PUT
+/api/events/:id`, the full update) don't ask for one (the event's tenant
+`isInternal`). A sent host name is kept as usual. **A granted copy takes the
+receiving organisation's name** as its host name (trimmed), never the
+template's, and the organisation may change it like any event's. A name that
+can't be a host name (blank, or longer than 200 characters) leaves the copy
+without one: it is still made and DELIVERED, with the reason on the
+recipient (`notice`, `hostNameFromOrganisation`), and its next edit asks for
+a host name as an older event's does.
 
 ### Venue
 
@@ -2687,9 +3083,11 @@ the wizard's materialize):
 **Venue capacity belongs to the day too** (`EventDay.capacity`, null = none;
 `event-day/day-capacity.util.ts`, hotfix 2026-11). An event's days can be at
 different venues, so one event-level number can't be right for each of
-them. **It is informational: it warns organisers and never blocks a
-guest.** Nothing a guest does (RSVP, registration) and nothing an
+them. **For guests it is informational: it warns organisers and never
+blocks a guest.** Nothing a guest does (RSVP, registration) and nothing an
 organiser approves is refused because of it, and no guest ever sees it.
+**Ticket sales are the one exception: they stop when a day is full**
+(below, and "Ticket sales"), because a buyer pays for a place.
 
 - **Set where days are saved:** day create and update, the full update,
   the wizard's materialize (`capacity` on each day, 1 to 100,000, else 422
@@ -2698,24 +3096,54 @@ organiser approves is refused because of it, and no guest ever sees it.
   day has none:** a capacity sent for one is 422
   `EVENT_DAY_CAPACITY_ONLINE`, and a day switched to online loses its
   number. A database CHECK (`EventDay_capacity_check`) holds both rules.
-- **Who counts on a day** (`countAttendingForDays`, the one count): an
-  `Attendance` row for that day whose invite is live and `ACCEPTED` and whose
-  guest isn't awaiting approval. Plus-ones have their own invite and rows,
-  so a guest and each plus-one count one each. It is `acceptedGuestCount`'s
-  rule, applied per day. So a registration awaiting approval counts once it
-  is approved. **A single-day invitation counts without a choice:** a
-  "yes" to an invitation with one live day attends that day even when the
-  answer names no day (RSVP submit); registration without `dayIds` already
-  attends every open day. With several days, a "yes" that names none
-  attends none. Whether tickets admitting a day count here is the
-  ticket-sales follow-up's decision (Known gaps).
-- **No capacity lock and no refusal.** RSVP submit, registration and
-  approval take only the locks they took before the hotfix (registration's
-  event lock; RSVP's for the registration cap and the guest ceiling).
+- **Who counts on a day** (`day-capacity.util.ts`'s `countDayBreakdown`,
+  the one count, in two modes):
+  - **Guests:** an `Attendance` row for that day whose invite is live and
+    `ACCEPTED` and whose guest isn't awaiting approval. Plus-ones have their
+    own invite and rows, so a guest and each plus-one count one each. It is
+    `acceptedGuestCount`'s rule, applied per day. So a registration awaiting
+    approval counts once it is approved. **A single-day invitation counts
+    without a choice:** a "yes" to an invitation with one live day attends
+    that day even when the answer names no day (RSVP submit); registration
+    without `dayIds` already attends every open day. With several days, a
+    "yes" that names none attends none.
+  - **Sold tickets:** each `VALID` ticket of a confirmed order (PAID, or a
+    chargeback still open) whose order item admits the day (every day of
+    the event, or its chosen ones: the checkout snapshot, as at the door).
+    Cancelled, refunded and reversed tickets never count.
+  - **Held tickets:** the tickets of checkouts whose hold still stands (not
+    given back, not expired). An expired hold never counts, even before the
+    worker gives it back.
+
+  **ATTENDING** (`countAttendingForDays`) is guests + sold tickets: every
+  `attendingCount` and every capacity warning. **CHECKOUT**
+  (`countTakenForCheckout`) is guests + sold + held: what ticket sales stop
+  at (checkout, retry, the public availability, the sales summary). Holds
+  never reach organisers' counts or warnings. **Tickets never count towards
+  the plan's guest limit**, nor `acceptedGuestCount`.
+- **No capacity lock and no refusal for guests.** RSVP submit,
+  registration and approval take only the locks they took before the hotfix
+  (registration's event lock; RSVP's for the registration cap and the guest
+  ceiling). A guest on a day full of tickets is accepted and only warns.
+- **Ticket sales stop when a day is full** (`ticket/ticket-day-capacity.util.ts`).
+  For every day with a capacity that each type in an order admits: sold +
+  held + attending guests + this order's tickets admitting the day must not
+  exceed the capacity, else 409 `TICKET_ORDER_DAY_FULL` (wording in "Ticket
+  sales"). Atomic: the checkout (and a retry) locks the order's days
+  (`EventDay` rows, `FOR UPDATE`, in id order) before any type hold, holds
+  each type (its own quantity first, `TICKET_ORDER_NOT_ENOUGH_LEFT`), then
+  counts the days under that lock, all in one transaction; two buyers racing
+  for a day's last place, even on different types, get one hold. Freeing a
+  place (cancelling, a refund or lost chargeback, a hold failing or
+  expiring) needs no lock and frees it at once. **A day with no capacity, and
+  every online day, has no limit.** The only way tickets pass a day's
+  capacity is a payment arriving after its hold lapsed: it is honoured and
+  the order flagged `oversold` ("Ticket sales", Confirmation).
 - **Warnings, organisers only:** `capacityWarnings: [{ eventDayId, label,
   capacity, attending, message }]`, one per day with more people attending
-  than its capacity (at or under it, none), message "Saturday has 120
-  people attending, over its venue capacity of 100." On:
+  (ATTENDING: guests and sold tickets) than its capacity (at or under it,
+  none), message "Saturday has 520 people attending, over its venue
+  capacity of 500." On:
   - the event detail (`GET /api/events/:id`, and the full update's
     response, which is the detail): every live day over capacity;
   - `PUT .../days/:id` and `PUT /api/events/:id` (legacy capacity): the
@@ -2723,12 +3151,16 @@ organiser approves is refused because of it, and no guest ever sees it.
   - approving a registration (`POST .../registrations/:guestId/approve`):
     the registrant's days now over, so the organiser sees it as they approve.
 
-  Organisers also get `attendingCount` on each `eventDays` entry of the
-  event detail. Guests' responses never carry capacity, a count or a
+  Organisers also get `attendingCount` (ATTENDING: guests and sold
+  tickets) on each `eventDays` entry of the event detail. The ticket types
+  list warns separately when the types' quantities for a day exceed it
+  ("Ticket sales"). Guests' responses never carry capacity, a count or a
   warning: not `/rsvp/validate`, RSVP submit, the public page or
-  registration, nor any email.
-- **Lowering below attendance is allowed:** nobody is removed, guests can
-  still accept, and the save's response carries the warning.
+  registration, nor any email. The public page shows each ticket type's
+  availability only, never a day's capacity.
+- **Lowering below attendance is allowed** (below what's sold too): nobody
+  is removed, guests can still accept, no ticket is cancelled, and the
+  save's response carries the warning. Further ticket sales for that day stop.
 - **`Event.capacity` is deprecated**, kept and never read. The migration
   (`20261125090000_event_day_capacity`) copied it to every venue day of its
   event. **Compatibility until the frontend sends day capacities:** a
@@ -2746,8 +3178,10 @@ organiser approves is refused because of it, and no guest ever sees it.
   capacity (organisers will see a warning), events whose old capacity was
   outside 1 to 100,000 (not copied), and accepted single-day invitations
   from before the hotfix that record no day (missing from that day's count).
-- **Plan guest limits are separate** and unchanged. So is the registration
-  cap (`Event.registrationCap`). Never conflate the three.
+- **Plan guest limits are separate** and unchanged; tickets never count
+  towards them, and a day's capacity is the only cap on tickets beyond each
+  type's own quantity. So is the registration cap (`Event.registrationCap`).
+  Never conflate the three.
 
 ### Event program
 
@@ -2839,7 +3273,8 @@ The body, every key optional (a key left out leaves that part alone):
                  ticketsRefundable? },                      // PUT /api/events/:id's body; capacity deprecated (see "Venue")
   days?:       [{ id?, label?, date?, startTime?, endTime?, locationType?, location?, address?,
                   latitude?, longitude?, onlineUrl?, capacity? }],  // PUT .../days/:id's body
-  tickets?:    [{ id?, name?, description?, price?, currency?, totalQuantity?, isAvailable? }],
+  tickets?:    [{ id?, name?, description?, priceCents?, quantity?, salesStart?, salesEnd?,
+                  admittedDayIds?, maxPerOrder?, sortOrder?, status? }],   // POST/PUT .../tickets's body
   rsvpFields?: [{ id?, label?, description?, fieldType?, isRequired?, options? }],  // options: a JSON-encoded list of strings (DROPDOWN and MULTI_SELECT)
   program?:    { title?, isPublished?,
                  items?: [{ id?, title?, description?, startTime?, durationMins?, dayIndex? }] },
@@ -2872,6 +3307,11 @@ The body, every key optional (a key left out leaves that part alone):
   new question is the custom-questions tier gate, as on its POST. With
   `ticketing` off, a change to tickets is 422 with paid ticketing's own
   message (their routes are 404); re-sending them unchanged is fine.
+  Ticket rows are in cents since ticket sales Round A (`price`,
+  `totalQuantity`, `isAvailable` are 400 `TICKET_FIELD_RENAMED`); a row
+  names its admitted days by saved day ids only (a day this save creates
+  has none yet); a removed row with sales is 409 `TICKET_TYPE_HAS_SALES`;
+  `event.ticketing` can't become PAID here (`TICKET_SALES_USE_SWITCH`).
 - **Removing a day** follows DELETE `.../days/:id`: it is archived, with no
   refusal of its own. An archived day keeps its label, and the unique
   `(eventId, label)` index counts archived days, so a new day can't take a
@@ -2890,6 +3330,1464 @@ The body, every key optional (a key left out leaves that part alone):
   and items, Memory Hub and Event Pass, effective status, plus
   `acceptedGuestCount` and `guestLimit`), so the wizard can re-baseline
   from it.
+
+### Duplicating an event
+
+`POST /api/events/:id/duplicate`, organiser only (`requireEventAdmin`),
+the source scoped like every event lookup (`eventService.getById`, tenant
+and assignment lock; another tenant's or an unassigned event is 404).
+Live, finished, cancelled and archived events can all be duplicated; the
+source is only read. The engine is `eventDuplicateService.copyEvent`
+(`src/modules/event-duplicate/`), callable without a request for a caller
+that has already decided the source may be copied (later: plans granting
+events); the route's `duplicate` scopes the source and calls it.
+
+```
+{ name: string, firstDate: 'YYYY-MM-DD', copyGuests?: boolean }   // copyGuests off by default
+→ 201 { status: 'ok', data: <GET /api/events/:id's data for the copy> & {
+        duplication: { sourceEventId, shiftDays, coverCopied, designCopied,
+                       coverMissing, designMissing, designNotOnPlan, guestsCopied,
+                       clearedDates: ('rsvpDeadline' | 'registrationClosesAt')[] } } }
+```
+
+- **The copy** is a new DRAFT (unpublished, never archived or cancelled) in
+  the source's organisation, created by the caller. Nothing is sent.
+- **Dates**: the first live day moves to `firstDate`, and every other date
+  moves by the same whole number of days (`shiftDays`): later days (keeping
+  their spacing), day start and end times, program items, the RSVP
+  deadline, the registration closing date and the Memory Hub's opening.
+  `firstDate` follows the day rule (422 `EVENT_DAY_DATE_IN_PAST`); missing
+  or not a date, 422 `DUPLICATE_EVENT_DATE_INVALID`. A deadline or closing
+  date the shift leaves in the past is left empty instead (listed in
+  `clearedDates`). An event with no days keeps its dates as they were.
+- **Copied**: name (the new one), description, host name, capacity,
+  visibility, ticketing, tickets-refundable, the live days (label, venue and
+  coordinates, VENUE/ONLINE and online link, open for registration), the
+  live program (title, shown to guests or not, items with their days;
+  an item on a removed day isn't copied), the live questions with every
+  setting (type, required, options, description, order; document
+  questions included), registration settings (email domains, cap, closing
+  date, plus-ones, auto-approve), Memory Hub settings (title, description,
+  opening; a public hub gets its own new share link), the invitation
+  design (an upload as a copied file; a CANVAS design
+  with its card and every image as copied files, its document and SVG
+  naming the copies, and only onto a plan with `invitationDesignsEnabled`:
+  otherwise the copy has the default design and `designNotOnPlan` is true;
+  a leftover TEMPLATE row is no design, so it isn't copied),
+  the cover (an upload as a copied file, an external link as it is).
+- **Files** are new files in the copy's own folder with their own
+  StoredFile rows (see "Storage"), copied before the transaction. One
+  already gone (purged after archiving, say) means the copy has none (for a
+  CANVAS design, any one of its files gone means no design, the copies
+  already made released):
+  `coverMissing`/`designMissing`, no error.
+- **Guests, only with `copyGuests: true`**: live guests who aren't
+  plus-ones and aren't awaiting approval (removed and declined ones are
+  archived, so never copied), with names, email, phone and plus-ones
+  allowed, and their days mapped to the copy's (a guest whose every day was
+  removed from the source gets every day of the copy). Each gets a fresh,
+  unsent PENDING invitation, because that is where a guest's days are
+  recorded (as for any guest an organiser adds). Never their replies,
+  statuses, documents, check-ins, short codes, tokens or self-registration
+  marker. A public event's guests registered themselves: `copyGuests` on a
+  public event is 422 `DUPLICATE_EVENT_GUESTS_PUBLIC_EVENT`. The plan's
+  guest limit applies (the existing 403), before anything is copied.
+- **Never copied**: invitations as sent, RSVP answers and per-day replies,
+  check-ins, Memory Hub photos and videos, guests' documents, tickets and
+  sales, Event Passes and SMS bundles, reminder schedules and reminder
+  logs, announcements, email sends, short links, the event's share token
+  (the copy makes its own when asked), organiser feedback and consent
+  records, retention and purge claims, and the source's team assignments.
+- **Assignment**: the copy follows the create rule: a locked member who
+  duplicates is assigned to the copy, in the same transaction; anyone else
+  isn't, and the source's other assignments are not carried over.
+- **The plan**: the same rules as creating an event: the active-event limit
+  (403 `EVENT_LIMIT_REACHED`, re-counted under the creation lock, see
+  "Errors"), and the creation gates for what the copy carries (public,
+  additional fields, document questions while `documentFields` is off).
+  **The copy is always FREE** (since ticket sales Round A): its ticket types
+  aren't copied, and only the paid switch makes an event paid. A source
+  that was public or had additional fields thanks to an Event Pass is
+  refused on a plan without them; the pass isn't copied.
+- **All or nothing**: files are copied first, then everything else in one
+  transaction. Any failure after a file was copied requests every copied
+  file for deletion and deletes it at once where possible (the unsaved
+  sweep is the backstop).
+- **For a grant** (`copyEvent` with `grant`, see "Custom tiers"): the copy
+  goes to the recipient tenant, carries the grant's feature set
+  (`eventGrantId`, `grantedTier` / `grantedCustomTierId`), is made by its
+  first active tenant admin, is never assigned, never has guests, is never
+  paid (422 `GRANTED_EVENT_TEMPLATE_NOT_COPYABLE`), and isn't held to the
+  event limit or the creation lock; its creation gates are checked against
+  the tenant's plan raised by that feature set. Duplicating a granted event
+  through the route makes an ordinary event: the grant isn't copied, like a
+  pass.
+
+### Custom tiers
+
+Beside Spark, Celebrate and Elevate (a fixed list: the `SubscriptionTier`
+enum and `SubscriptionTierConfig`), a super admin's own tiers
+(`CustomTier`): a free trial, a group deal, an individual arrangement.
+**Invoiced outside the app: never sold, never charged through Paystack.**
+Module `src/modules/custom-tier/`.
+
+**A custom tier has the standard tiers' settings** (the same limits, `null`
+= unlimited, and switches, validated the same way,
+`tier-limit-validation.util.ts`), a unique name (case-insensitively), a
+description, and `isActive`. Retired (`isActive: false`) it can't be
+assigned, to a tenant or a grant (422 `CUSTOM_TIER_RETIRED`); tenants
+already on it keep it until moved. Never deleted. The migration made the
+first, "Free trial" (`custom_free_trial`), with Celebrate's settings as
+they were (the seed's Celebrate values on a database with no Celebrate row).
+
+**One resolution** (`subscription-tier-config/effective-plan.util.ts`, see
+"Tier enforcement"). `resolvePlanIdentity` (pure): a tenant with
+`customTierId` and no `customTierEndsAt`, or before it, is on its custom
+tier, whatever its billing fields say; otherwise on the standard tier its
+billing gives (`resolveEffectiveTier`). Worked out when read, never swept,
+like the grace period: **after the end date the tenant is back on Spark**
+(its billing has no active subscription, since one blocks the assignment).
+`resolveTenantPlan` gives the plan's settings, `resolveEventPlan` one
+event's:
+
+- **A standard tier with an Event Pass: the pass rule unchanged** — the
+  pass's tier when it ranks above the tenant's, its settings whole
+  (`resolveEventEntitlement`). A tenant on a standard tier is unaffected by
+  custom tiers.
+- **A custom tier with an Event Pass, and any granted event: per setting,
+  the more generous wins** (`mostGenerousPlanValues`): a switch is on if
+  either has it, a limit is the larger, unlimited beats any number. A
+  "Free trial" with 400 guests keeps 400 under a Small pass (50); with a
+  Large pass its Memory Hub is Elevate's unlimited; a pass adds SMS to a
+  trial without it. The pass's own guest number (`EVENT_PASS_GUEST_CAP`)
+  and SMS bundle work as before (`resolveGuestLimit`, `assertSmsSendable`).
+
+Places that list, rank or switch on tiers, and what each does with a custom
+tier: every enforcement point (event creation gates and limit, restore,
+update gates, guests, export, SMS, Memory Hub access and quota, documents,
+paid ticketing and payout readiness, vendor marketplace, vendor spaces)
+reads the effective plan; vendor discovery's priority placement takes the
+standard and custom tiers with `vendorPriorityPlacement`
+(`plansWithCapability`, `isPriorityPlan`); `/me`'s `planSettings` and
+`customTier`; `/api/subscriptions`' `customTier`; the event detail's
+`guestLimit.planName` (`tenantTier` null on a custom tier) and `plan`
+(below); the super admin tenant list's `customTier`. Not touched, on purpose: the standard tier
+admin (`/api/subscription-tiers`, standard tiers only), subscription
+pricing and `TIER_RANK` in billing (paid standard tiers only), Event Pass
+ranks (`EVENT_PASS_TIER_RANK`, passes only), the pass's tier mapping, and
+sign-up (new tenants are on Spark, never a custom tier).
+
+**Assigning** (super admin, audit-logged):
+
+```
+PUT    /api/admin/tenants/:tenantId/custom-tier
+       { customTierId, endsAt?: 'YYYY-MM-DD' (through that UTC day) | ISO date-time | null,
+         confirmSubscriptionCancelled?: boolean }
+       → 200 { tenantId, customTier: { id, name, description, endsAt }, assignedAt }
+DELETE /api/admin/tenants/:tenantId/custom-tier → 200 { tenantId, customTier: null }
+```
+
+Many tenants share one tier. The end date is optional and must be in the
+future (422 `CUSTOM_TIER_END_DATE_INVALID`). **A tenant with an active
+Paystack subscription** (a subscription code, not cancelled at period end:
+subscribe's own test) is refused, 409 `CUSTOM_TIER_ACTIVE_SUBSCRIPTION`,
+until the super admin cancels it in Paystack and sends
+`confirmSubscriptionCancelled: true`; the tenant's billing state is then
+cleared to Spark in the same write (subscription code and token, tier,
+period, dates), recorded in the audit entry. The internal organisation
+can't be assigned (422 `CUSTOM_TIER_INTERNAL_TENANT`). Taking a tenant off
+puts it on what its billing gives (Spark, normally). **A paid subscription
+landing** (Paystack's `subscription.create`) takes the tenant off its custom
+tier: what it now pays for is its plan. **A trial converts by subscribing**:
+a tenant on a custom tier may subscribe in the app like any other
+(`canSubscribe` is true unless another reason applies, "A subscription's
+state"), and the subscription's `subscription.create` takes it off the
+custom tier.
+
+**Seven days before the end date** the organisation's address
+(`Tenant.email`) is emailed once ("Your <tier> plan ends on <date>"),
+claimed once per assignment and end date (`customTierEndingNoticeSentAt`,
+cleared when either changes), by the hourly sweep
+(`custom-tier-ending.service.ts`, `startCustomTierSweeps`). The end itself
+needs no sweep.
+
+**Not for sale.** Custom tiers are never in `/api/subscriptions/plans` (the
+standard prices only), and subscribe and change-tier take only Celebrate
+or Elevate, monthly or annual (422 `SUBSCRIPTION_PLAN_UNKNOWN` before
+anything is saved or Paystack is called; an unknown tier used to be a 500).
+A tenant on one sees its name, limits and end date (`customTier`,
+`planSettings`), and its refusals carry the contact wording ("Tier
+enforcement"). It is asked for no payment unless it chooses to subscribe
+to a standard plan, which it may (a trial converting; see "A paid
+subscription landing" above).
+
+The super admin's routes (global 404 for anyone else):
+
+```
+GET  /api/admin/custom-tiers          → [CustomTier & { tenantCount }]   (active first; tenantCount = on it now)
+POST /api/admin/custom-tiers          { name, description?, <limits>, <switches> } → 201 CustomTier
+GET  /api/admin/custom-tiers/:id      → CustomTier
+PUT  /api/admin/custom-tiers/:id      { any of those, isActive? } → CustomTier   (409 CUSTOM_TIER_NAME_TAKEN)
+```
+
+**Requests** (behind `customTiers`). A tenant admin asks for a custom tier:
+
+```
+POST  /api/custom-tier-requests  { needs, expectedEvents?, expectedGuests?, contactName, contactEmail, contactPhone?, contactPhoneCountry? }
+      → 201 CustomTierRequest & { adminNotified: boolean }
+GET   /api/custom-tier-requests  → their own, newest first
+GET   /api/admin/custom-tier-requests[?status=NEW|IN_DISCUSSION|ACCEPTED|DECLINED]
+      → [CustomTierRequest & { tenant: { id, name, email } }]
+PATCH /api/admin/custom-tier-requests/:id  { status?, note? }
+      → CustomTierRequest & { tenant, noteEmailed: boolean | null }
+```
+
+Saved, then emailed to admin@e-velope.co.za (`LAUNCH_CONTACT_EMAIL`,
+Reply-To the contact); a failed email never loses it. The super admin moves
+its status (any order) and may reply with a note (at most 1,000
+characters), emailed to the contact (Reply-To the admin address) and kept
+as `adminNote`. Each change is audit-logged against the tenant.
+
+**The contact phone follows every other number's rules**
+(`normalizePhoneToE164`, `resolvePhoneCountry`; see "Guest contact"):
+optional; a number without a country code is read in `contactPhoneCountry`
+(an ISO two-letter code, any case), South Africa when none is sent; one
+written with a country code keeps it; saved in international form
+(`+27821234567`). A number that isn't valid is 422 `CONTACT_PHONE_INVALID`,
+an unknown country 422 `CONTACT_PHONE_COUNTRY_INVALID` (the shared 400s
+re-raised as 422, as at registration); nothing is saved or emailed.
+
+**Granted events** (behind `customTiers`, module `src/modules/event-grant/`).
+The super admin builds a template in **the internal e-velope organisation**
+(`Tenant.isInternal`, `evelope_internal`, made by the migration, stored on
+Elevate, never billed): created with `POST /api/admin/event-templates`
+(`POST /api/events`' body, **no host name needed**: see "Host name"), then edited through the ordinary event routes
+(a super admin may edit any event): days, program, questions, its cover and
+its invitation design, uploads included, **with the same `StoredFile`
+records and paths as any event** (`<env>/t/evelope_internal/e/<eventId>/…`).
+A super admin's cover signature with no `eventId` (a new template's cover,
+`POST /api/uploads/signature { purpose: 'EVENT_COVER' }`) is signed into
+the internal organisation's cover folder (`<env>/t/evelope_internal/cover`),
+so only a template can take it; with `customTiers` off it is still 400
+(`eventId` required). No tenant can see a template: tenant scoping, since no
+tenant's user is in that organisation, so it stays empty of anything a
+tenant could reach:
+
+- **Never in the super admin's tenant list** (`GET /api/tenants`, so not a
+  grant or assignment choice either); reached through
+  `/api/admin/event-templates/organisation`. `GET /api/tenants/:id` still
+  opens it, with `isInternal: true`.
+- **No users and no vendor spaces**: `POST /api/users` or
+  `POST /api/vendors` naming it is 422 `TENANT_INTERNAL`
+  (`tenant/internal-tenant.util.ts`), since a user there would see every
+  template and vendor discovery is cross-tenant. Not assignable a custom
+  tier (`CUSTOM_TIER_INTERNAL_TENANT`), never a grant's recipient.
+
+Then grants it:
+
+```
+GET  /api/admin/event-templates/organisation → { id, name }
+GET  /api/admin/event-templates              → its events
+POST /api/admin/event-templates              → 201 the event
+POST /api/admin/event-grants  { sourceEventId, name?, firstDate?: 'YYYY-MM-DD',
+       grantedTier?: 'SPARK'|'CELEBRATE'|'ELEVATE' | grantedCustomTierId?: string,   (exactly one)
+       tenantIds?: string[], toAllTenants?: boolean, allTenantsUntil?: ISO date-time }
+     → 201 EventGrantView
+GET  /api/admin/event-grants, /:id            → EventGrantView(s)
+POST /api/admin/event-grants/:id/recipients { tenantIds } → EventGrantView
+EventGrantView = { id, sourceEventId, sourceEventName, name, firstDate, grantedTier,
+  grantedCustomTier: { id, name } | null, toAllTenants, allTenantsUntil, createdByUserId,
+  createdAt, recipients: [{ tenantId, tenantName, status: 'PENDING'|'DELIVERED'|'FAILED',
+  eventId, failureReason, notice, deliveredAt }] }
+     notice: a DELIVERED copy's caveat (its host name couldn't be the organisation's
+     name, so it has none yet), else null
+```
+
+Each recipient gets its own copy through the duplicate service (see
+"Duplicating an event", for a grant): a DRAFT with the grant's feature set,
+the organisation's name as its host name (see "Host name"),
+**not counted against the event limit** (`countActive` leaves out
+`eventGrantId`, and restoring one is never refused for the limit), and an
+email to the organisation's address that it's ready. **Once per tenant**:
+one `EventGrantRecipient` per grant and tenant (unique), claimed before the
+copy and marked DELIVERED in the copy's own transaction; a failed copy is
+FAILED with its reason, retried only when the super admin chooses the
+tenant again; a crash's PENDING is taken again after 15 minutes. Chosen
+tenants are delivered in the request, one at a time (at most 200 a
+request). **A grant to all** reaches every tenant created before
+`allTenantsUntil` (existing ones and sign-ups until then, never the
+internal organisation or an archived one), delivered by the 5-minute sweep
+(`eventGrantService.sweep`, `startEventGrantSweeps`), so a sign-up has it
+within minutes. Refused: a template not in the internal organisation (404
+`EVENT_GRANT_TEMPLATE_NOT_FOUND`), a paid one (422
+`EVENT_GRANT_TEMPLATE_PAID`), no or two feature sets (422
+`EVENT_GRANT_PLAN_REQUIRED`), no recipients or no future date for a grant to
+all (422 `EVENT_GRANT_RECIPIENTS_REQUIRED`), an unknown tenant (422
+`EVENT_GRANT_TENANT_UNKNOWN`), a first date that has passed (422
+`EVENT_GRANT_DATE_INVALID`). A granted event shows `eventGrantId`,
+`grantedTier` and `grantedCustomTierId` on the event's own responses.
+
+**The event's resolved plan.** `GET /api/events/:id` carries `plan`: what
+applies to that event once the custom tier, Event Pass and grant rules have
+run (`resolveEventPlan`, the resolution every event-scoped check enforces;
+`subscription-tier-config/event-plan-view.util.ts`), so the frontend never
+works out what a granted event includes:
+
+```
+plan: {
+  name,               // the plan the settings come from, display only: the tenant's
+                      // plan, or a standard tier's Event Pass tier ('ELEVATE')
+  tenantTier,         // the tenant's standard tier; null on a custom tier
+  customTier: { id, name, description, endsAt } | null,   // the tenant's, while current
+  grantedTier: 'SPARK'|'CELEBRATE'|'ELEVATE' | null,
+  grantedCustomTier: { id, name } | null,
+  passTier, passActive,
+  smsFrom?: 'MONTHLY_ALLOWANCE' | 'EVENT_PASS_BUNDLE',     // while sms is on
+  settings,           // /me's planSettings for this event, without maxEvents
+}
+```
+
+`settings` is `planSettingsFromValues`'s shape (a switched-off feature's
+settings left out) with two numbers set to what is enforced:
+`maxGuestsPerEvent` is the event's guest limit (= `guestLimit.limit`: a
+pass's own guest number stands beside the plan's), and `maxSmsPerMonth` is
+left out while a pass is active (its SMS come from the event's bundle).
+`maxEvents` is the tenant's, on `/me` only.
+
+### Payments
+
+Paystack, for subscriptions, Event Passes, SMS bundles and (later)
+tickets. Release 1 (2026-11, `feature/payments-release-1`) made
+subscriptions, passes and bundles ready for live money; tickets keep their
+own rules until their release (see "Known gaps"). The audit it closes is
+`documentation-generator/docs/paystack-production-readiness.md`.
+
+**Nothing is granted on a redirect.** A purchase is confirmed only by a
+signed webhook or by asking Paystack directly (verify), never by the
+browser coming back. Every confirmation goes through one function per
+product, inside one transaction, whichever source arrives first; the row is
+locked, so two sources confirm it once.
+
+**Every confirmation checks the money.** Paystack's `amount` and
+`currency` must equal what the purchase asked for (`checkAmount`,
+`shared/payments/paystack-payload.util.ts`); a missing amount fails. A
+mismatch grants nothing: the purchase goes `UNDER_REVIEW` (passes, bundles),
+a `PAYMENT_AMOUNT_MISMATCH` ledger row and a `PaymentMismatch` row are
+written, and the super admin is alerted. A subscription's first charge is
+checked against the pending plan's price, a renewal against the plan it
+names (else the tenant's current or pending plan), `subscription.create`
+against our price for its plan. The ledger's success row carries Paystack's
+transaction id (`paystackTransactionId`) and `occurredAt` from `paid_at`.
+
+**Statuses.** `PaymentAttemptStatus` (passes, bundles): `PENDING`, `PAID`,
+`FAILED`, `REFUNDED` (a processed refund), `REVERSED` (a lost chargeback),
+`UNDER_REVIEW` (wrong amount, or paid twice: see "A double payment").
+`PENDING` or `FAILED` may become `PAID` (a
+success after a failed attempt on the same checkout, or after the stale
+sweep); nothing leaves `REFUNDED`, `REVERSED` or `UNDER_REVIEW` on its own,
+and a charge.failed never touches a `PAID` row.
+
+**One pending checkout at a time** (`shared/payments/pending-checkout.util.ts`).
+Buying the same thing again within 30 minutes (same pass tier, same SMS
+count, same plan) hands back the same checkout link (`reused: true`);
+something different is 409 `PAYMENT_ALREADY_PENDING`, whose body carries
+the pending purchase as `details.pending` (`alreadyPendingError`,
+`shared/payments/payment-errors.util.ts`): `product` (`EVENT_PASS`,
+`SMS_BUNDLE`, `SUBSCRIPTION`), `purchaseId` (null for a subscription),
+`passTier`, `smsCount`, `plan` (`{ tier, period }`), `isPlanChange`,
+`amountCents`, `startedAt`, `canStartAnotherAt` (`startedAt` + 30 minutes)
+and `authorizationUrl` (null while still being set up, and for a plan
+change, which is charged to the saved card). `HttpError` takes an optional
+`details` object for this; the error handler sends it as the body's
+`details`, never a provider's text. A second request while
+the first is still being set up is 409 `PAYMENT_IN_PROGRESS`. Per event (a
+pass, a bundle) the check and the insert run under one advisory lock;
+a subscribe attempt is claimed with one conditional update
+(`claimPendingAttempt`). **An Event Pass only rises**: a cheaper purchase
+paid after a dearer one is recorded as paid, keeps the event on the dearer
+pass (`tierKept`), and alerts (the tenant paid for nothing).
+
+**Subscription webhooks act only on the tenant's current subscription.**
+`subscription.disable`, `subscription.not_renew` and the invoice events are
+matched by `subscription_code` against `Tenant.paystackSubscriptionCode`;
+any other (the old subscription after an upgrade or a resubscribe, arriving
+late) is recorded as `WEBHOOK_EVENT_IGNORED` and changes nothing.
+`subscription.create` still finds its tenant by billing email; for a tenant
+that already holds a different live subscription it didn't ask to replace
+(no pending attempt for that plan), it is a duplicate:
+`SUBSCRIPTION_DUPLICATE_DETECTED`, the extra subscription disabled at
+Paystack after commit, an alert (its first charge needs a refund). A plan
+change records the plan it expects first (a pending attempt with an `upg_`
+marker), so its own `subscription.create` is recognised.
+
+**Renewals and grace.** A renewal failure (`invoice.payment_failed`, or
+`invoice.update` with status `failed`, or `charge.failed` for a known
+customer) starts the 5-day grace once; `invoice.update` paid, or the
+renewal's `charge.success`, clears it and moves the period end.
+**The hard stop** (`resolveEffectiveTier`): a paid period that ended more
+than 5 days ago with no renewal recorded is Spark, whatever we did or didn't
+hear, unless the tenant is waiting for the sync (`subscriptionNeedsSync`, set
+only after a successful charge).
+
+**Uncertain outcomes are never failures.** A Paystack write with no clear
+answer (timeout, network, 5xx: `isUncertainPaystackFailure`) may have
+happened. A checkout that fails to start is still marked failed (without
+its link nobody can pay it, and a later success is still granted). A plan
+change whose new subscription got no clear answer is
+`SUBSCRIPTION_CHARGE_UNCERTAIN`, the answer is `{ outcome:
+'pending_confirmation' }`, and the sync adopts the subscription if Paystack
+made it.
+
+**Refunds, reversals and chargebacks** (`payment-adjustment` module). The
+super admin refunds from Paystack's dashboard; the app reacts to
+`refund.processed` (takes back), `refund.pending`/`refund.processing`
+(`REFUND_PENDING`, noted), `refund.failed` (`REFUND_FAILED`, alerted),
+`charge.dispute.create` (`DISPUTE_OPENED`, alerted, access stays),
+`charge.dispute.remind` (`DISPUTE_REMINDER`) and `charge.dispute.resolve`
+(lost: taken back like a refund, status `REVERSED`, `DISPUTE_LOST`; won:
+`DISPUTE_WON`, nothing changes; an outcome we don't know: nothing changes,
+alerted). Each is matched to the original payment by our reference or
+Paystack's transaction id. Taking back, per product:
+- **Subscription** (the tenant's latest subscription charge only): Spark at
+  once, every event and guest kept, the Paystack subscription disabled after
+  commit (or by the sync, if that fails). A refund of an older charge is
+  recorded and alerted.
+- **Event Pass**: the purchase `REFUNDED`; the pass recomputed from what is
+  still `PAID`: no paid fresh purchase left, the `EventPass` row is removed
+  and the event falls back to its tenant's plan; otherwise the highest paid
+  tier.
+- **SMS bundle**: `REFUNDED`, so its credits stop counting: what was left of
+  them is gone, what was sent stays sent.
+- **Ticket order** (ticket sales Round B): every valid ticket voided (QR
+  stops, place freed), the order REFUNDED (REVERSED for a lost chargeback),
+  the organisation's admins told. A chargeback opened puts it UNDER_REVIEW
+  with the tickets still valid; won, back to PAID. See "Ticket sales".
+- **Ticket on the retired invitation path**: recorded only, alerted.
+- **A partial refund** (less than was paid): recorded and alerted, nothing
+  taken back.
+
+[Paystack's own pages refused automated reads; the event names are
+confirmed by several sources, the payload fields are read defensively
+(`originalPaymentOf`: `transaction_reference`, `transaction.reference`,
+`transaction.id`, a bare `transaction`; a dispute's `resolution`:
+`merchant-accepted` lost, `declined` won). **Check the real payloads in
+test mode on dev before going live**: refund a test-mode payment from
+Paystack's dashboard (Transactions → the payment → Refund) and read the
+`refund.*` rows' `payload` in the ledger; for disputes, if test mode can't
+raise one, check the first live one by hand.]
+
+**The webhook** (`payment-webhook` module). The dedupe key is
+`${event}:${data.id ?? data.reference ?? 'none'}:${sha256(raw body)}`: a
+retry is a duplicate, two different deliveries about one object (or with no
+id at all) never collide, and every handler is idempotent anyway. Handlers
+get a context (`WebhookContext`) whose `after` queues work for after commit
+(a Paystack call, an alert email); that work never fails the webhook. A
+database failure is a 500 with the delivery not marked seen, so Paystack's
+retry is processed. Anything nothing claims is `WEBHOOK_EVENT_UNHANDLED`
+and alerted; `invoice.create` and `subscription.expiring_cards` are
+recorded quietly (`WEBHOOK_EVENT_IGNORED`).
+
+**The Paystack client** (`shared/payments/paystack.client.ts`): every call
+times out after `PAYSTACK_TIMEOUT_MS` (20 s); a read (GET) is retried twice
+on a timeout, network error, 429 or 5xx (`PAYSTACK_RETRY_DELAY_MS`, 500 ms
+then three times that; a 429's Retry-After up to 5 s); a write is never
+retried. Failures carry a `kind`: `rejected`, `rate_limited`, `server`,
+`timeout`, `network`. **Users never see Paystack's text**
+(`toPaymentHttpError`): 503 `PAYMENT_PROVIDER_UNAVAILABLE` (try again
+shortly), 422 `PAYMENT_REJECTED`, or a 500 when Paystack was never reached
+(our configuration). The raw text stays in the log and the ledger payload.
+Ticketing's guest wording doesn't use this yet. **Every payments message a
+customer can see is in their words**: "you", "your organisation", "a plan",
+never "tenant", an endpoint or route name, or a tier's code (`STANDARD`: its
+label, "Standard"). Every tier refusal passes through `tierRefusalMessage`,
+which puts any tier or pass code in its message into its display name
+(`planDisplayName`: "The Spark plan … Upgrade to Celebrate or Elevate",
+"This event's Small pass"); a custom tier's name is its own.
+`ResolvedPlan.name` itself stays the code for a standard tier (code compares
+it). A refused subscribe: "You're already subscribed. Choose a plan below to
+switch to it."; a missing organisation and an account with
+none share `ORGANISATION_NOT_FOUND_MESSAGE` and `NO_ORGANISATION_MESSAGE`
+(`payment-errors.util.ts`). The super admin's own payments routes keep
+their terms.
+
+**Keys.** `assertPaystackKeyMode` (server.ts, at startup):
+`STORAGE_ENV=prod` needs `sk_live_`/`pk_live_`; dev and staging need
+`sk_test_`/`pk_test_`. A wrong key stops the deploy.
+
+**The sync and the sweep** (`payment-maintenance.service.ts`, started by
+server.ts, hourly, first run 5 minutes after start). Hourly: pending
+purchases and subscribe attempts older than a day are checked with Paystack
+(paid: confirmed through the webhook's own path; failed, abandoned or
+unknown: `FAILED` / cleared; no answer: next hour), and every flagged tenant
+is synced (`subscription-sync.service.ts`: adopts a subscription we never
+heard of if it is the plan asked for, disables a refunded one still live,
+"active" sets the period end and clears grace, "attention" starts grace,
+"non-renewing"/"cancelled"/"completed" ends it at the period end; each
+correction is a `SUBSCRIPTION_SYNC_CORRECTED` row with before and after).
+The first run of each UTC day also reconciles the day before and syncs
+every tenant with a subscription. Tests call `runHourly`, `runDaily`,
+`sweepStalePending({ tenantIds })`, `syncMany({ tenantIds })` and
+`reconcileDay(date, { tenantIds })` scoped to their own tenants.
+
+**Reconciliation** (`payment-reconciliation.service.ts`), one run per UTC
+day, claimed once across instances (`PaymentReconciliationRun.runDate` is
+unique): every successful Paystack transaction must have a ledger success
+for the same amount and currency (`PAYSTACK_ONLY`, `AMOUNT_DIFFERS`,
+`CURRENCY_DIFFERS`); every ledger success of the day must verify as a
+success at Paystack (`LEDGER_ONLY`); every processed refund must have a
+`REFUND_ISSUED` (`REFUND_NOT_RECORDED`). Settlements are counted and
+totalled in the run's summary (no fees in the ledger to match them
+against). Mismatches are `PaymentMismatch` rows and one alert per run.
+Nothing is corrected automatically. The run's `summary` (`GET
+/api/admin/payments/reconciliation-runs`) also carries
+`ticketFeeDifferenceTotalCents` and `ticketFeeDifferenceCount` (the day's
+ticket fee differences, actual less calculated, as each
+`TICKET_PAYMENT_SUCCEEDED` recorded them: see "Ticket sales") and
+`cardVerificationChargeCount` / `cardVerificationRefundCount` (card-update
+verification charges and refunds seen, never `PAYSTACK_ONLY` or
+`REFUND_NOT_RECORDED`: below).
+
+**The card on the subscription** (fix/payments-go-live). "Update card"
+(`GET /api/subscriptions/update-card-link`) is Paystack's own manage page for
+the current subscription (`/subscription/:code/manage/link`); the card is
+captured and swapped there, and Paystack sends **no subscription webhook**
+for it. The stored card (`paystackAuthorizationCode`, and what `card` on `GET
+/api/subscriptions` shows: brand, last 4, expiry; `updateCardFromPaystack`)
+is read back from the subscription (`getSubscription`'s authorisation):
+after commit when the card-update verification charge or its refund arrives,
+on `POST /api/subscriptions/verify` (the frontend calls it when the
+organiser comes back from the update page; best effort, never failing
+verify), in the sync (daily for every tenant with a subscription;
+`CARD_UPDATED` in the `SUBSCRIPTION_SYNC_CORRECTED` row, whose before/after
+show the card's last 4 and expiry, never the authorisation code), and on a
+plan change (below). Before, only `subscription.create` wrote them, so a
+replaced card never showed.
+
+**A charge to the saved card uses the card Paystack holds now, never the
+stored code.** The only such charge is a plan change's upgrade (`changeTier`
+→ `createSubscription`); passes, SMS bundles, first subscribes and ticket
+orders each open a new checkout and never read the stored code, and a
+downgrade only disables. Before anything is claimed, disabled or recorded,
+`currentChargeableAuthorization` reads the subscription from Paystack (a
+GET: the client's timeout and two retries) and charges its authorisation
+only if Paystack marks it `reusable: true`. Unreachable or unclear (after the
+retries): **503 `PAYMENT_CARD_NOT_CONFIRMED`**; Paystack refusing the read,
+or no reusable authorisation: **422 `PAYMENT_CARD_NOT_CONFIRMED`**; both
+"We couldn't confirm your card just now. Nothing was charged. Please try
+again in a few minutes." (`CARD_NOT_CONFIRMED_MESSAGE`,
+`payment-errors.util.ts`). Nothing is charged, the old subscription stays
+live, no pending attempt and no ledger row. The card read is stored on the
+way. With no card update, a plan change charges the same card as before.
+
+**A card's brand** is shown and stored trimmed, each word capitalised
+(`displayCardBrand`, `shared/payments/card-brand.util.ts`): Paystack's
+`card_type` arrives as `"visa "`; `card.brand` reads `"Visa"`. Every write
+normalises it, and `GET /api/subscriptions` normalises on read too, so rows
+stored before the fix read correctly with no data migration; the sync
+compares brands as displayed, so it doesn't rewrite a row for that alone.
+
+**The card-update verification charge** (`shared/payments/card-verification.util.ts`).
+Paystack charges the new card R1 and refunds it at once. Neither is ours:
+not a purchase, renewal, subscription refund, duplicate or ticket order. On
+dev (22 Nov 2026) only the refund webhooks came (`refund.pending`, then
+`refund.processed`); the charge never came as a `charge.success`. Fields,
+read from dev's stored payloads and Paystack's test-mode records (the docs
+name none): the charge is `amount` 100, `currency` ZAR, `channel` card,
+`metadata.transaction_type` `update_card`, the code in
+`metadata.custom_fields[subscription_code]`, `plan {}`, Paystack's `T…`
+reference; the refund is 100 ZAR, `customer {}`, `transaction_reference` the
+charge's, `merchant_note` (and `customer_note`) "Refund for update card charge
+[Subscription: SUB_…]". **Recognised strictly**: the charge on all of the
+amount, currency, channel, marker and a subscription code, only after no
+ticket order, pass or bundle claims its reference and when it isn't one of
+our subscribe checkouts; the refund on the amount, currency and the note
+(both notes agreeing), only when `findOriginal` matches **no** payment of
+ours (a refund of our own payment is that payment's, whatever its note). In
+both cases the named subscription must be a tenant's current one; otherwise
+handled as before (unhandled, alerted). Recorded as `WEBHOOK_EVENT_IGNORED`
+(`payload.reason` `CARD_VERIFICATION`, `step` `CHARGE`|`REFUND`, once per
+event and Paystack id), not in billing history or `latestPayment`, no
+alert; the card refreshed after commit. A genuine subscription refund still
+ends access at once. `scripts/sql/card-update-events-check.sql` (read-only)
+lists a tenant's 22 Nov rows and their payload fields.
+
+**Alerts** (`payment-alert` module) go by email to `PAYMENTS_ALERT_EMAIL`
+(default `admin@e-velope.co.za`), after commit, never failing what they
+describe: chargebacks (opened, lost, won, unknown), wrong amounts,
+unhandled webhooks, reconciliation mismatches, a duplicate subscription, a
+refund that failed, matched nothing, was partial or needs a decision, a paid
+pass that changed nothing, a cancelled subscription still active at
+Paystack. Ids, references and amounts only, never contact details.
+
+**Super admin routes**, `SUPER_ADMIN` only (everyone else the global 404),
+read-only, no flag: `GET /api/admin/payments/ledger?tenantId=&eventId=&type=A,B&reference=&from=&to=&cursor=&limit=`,
+`GET /api/admin/payments/mismatches?status=open|resolved|all&cursor=&limit=`,
+`GET /api/admin/payments/reconciliation-runs?limit=`. Pages are
+`{ items, nextCursor }`, newest first, `limit` 1–200 (default 50).
+
+**Verify routes are rate limited** (`paymentVerifyLimiter`, 30 per user per
+5 minutes, 429 `PAYMENT_VERIFY_RATE_LIMITED`): the two pass/bundle
+reconciles and `POST /api/subscriptions/verify`, the billing callback's
+fallback (applies what Paystack confirms, answers with the status).
+**A pass or bundle reconcile records what Paystack says**: `success` goes
+through the confirmation; `failed` or `abandoned` through the same handler
+as the webhook's `charge.failed` (a `PENDING` purchase becomes `FAILED`,
+with a `*_PURCHASE_FAILED` row, once; a later success on the same checkout
+is still granted, FAILED → PAID); anything else (`ongoing`, `pending`,
+`processing`, `queued`: an EFT clearing) leaves it `PENDING`. Paystack
+calls an initialised checkout nobody has paid `abandoned`, so the callback
+page should reconcile only after the payer has come back from Paystack.
+**`POST /api/subscriptions/verify` does the same for a subscribe
+checkout**: `failed`, `abandoned` or `reversed` (or a reference Paystack
+doesn't know) ends the pending attempt (cleared, no row of its own:
+`latestPayment` then reads `FAILED`); anything else leaves it pending.
+
+**A cancelled checkout** (`shared/payments/checkout-cancel.util.ts`). Every
+subscription, Event Pass and SMS bundle checkout is started with Paystack's
+cancel action, `metadata.cancel_action`: the URL Paystack sends the payer to
+when they press Cancel on its page. It is the product's own callback page
+(`/billing/callback`, `/billing/event-pass/callback`,
+`/billing/event-pass/sms-bundle/callback`) with `cancelled=true` and our
+`reference` (the parameter Paystack adds on a normal return), so the page
+knows the payer is back and that they cancelled. The redirect ends nothing
+by itself: the page calls verify (a subscription) or the reconcile (a pass,
+a bundle), which asks Paystack and ends a cancelled or declined attempt, so
+the next click starts a new checkout at once (or, within the 30 minutes, the
+same plan still reuses a pending one). A checkout ended this way and paid
+after all (another tab) is still recorded: the charge handler finds the
+tenant by the checkout's own `SUBSCRIPTION_CHARGE_INITIATED` row when no
+attempt is pending and the customer code isn't known yet (it used to be
+`WEBHOOK_EVENT_UNHANDLED`), and its `subscription.create` activates it.
+
+**A subscription's state** (`subscription/subscription-state.util.ts`).
+**On Spark with no live subscription, nothing describes one.** A tenant
+whose effective tier is Spark, with no subscription Paystack may still
+charge, has every leftover field cleared (`settleOnSpark`): tier `SPARK`,
+no period, no period end, not cancelling, no pending downgrade, no grace,
+no subscription code or token; the customer code, saved card and any
+pending checkout stay. Each settle is one `SUBSCRIPTION_SYNC_CORRECTED`
+row (`changes: ['SETTLED_ON_SPARK']`, `reason`, `before`; not in billing
+history). It happens when a cancelled plan's period is over (the hourly
+run, `subscriptionService.settleEnded`: nothing else says so), on a
+`subscription.disable` for the current subscription once its period has
+passed (`SUBSCRIPTION_DISABLED`), in the sync (`SYNC`), and when a custom
+tier is taken off (`CUSTOM_TIER_REMOVED`). A refund or lost chargeback
+already clears the markers at once (`endSubscriptionNow`) and the code once
+Paystack has disabled it. **Left alone**: a live subscription (a code, not
+cancelled, a paid tier) past its grace or hard stop (Paystack may still
+renew it; the sync decides), a cancelled plan still inside its period, and
+a refund waiting to be disabled at Paystack (Spark, a code, not
+cancelling). The migration `20261121100000_settle_ended_subscriptions`
+repaired the rows already in that state with the same rule
+(`scripts/sql/subscription-state-check.sql` counts them, read-only).
+
+**The status never says a plan "ends" without a paid tier and a date.** On
+`GET /api/subscriptions` (and verify): `period` and `currentPeriodEnd` are
+null on Spark; `cancelAtPeriodEnd` is true only on a paid tier whose
+`currentPeriodEnd` is still ahead; `pendingTierAfterPeriodEnd` only then;
+`inGrace`/`graceDeadline` only on a paid tier. `storedTier` is still the raw
+column.
+
+**Whether the tenant can subscribe** is stated, never inferred:
+`canSubscribe` and `cannotSubscribeReason` (`subscribeAvailability`), the
+same rule subscribe enforces. Not now: `SUBSCRIPTION_ACTIVE` (a code, not
+cancelled, a paid tier: change plan with change-tier, fix a card with the
+update-card link; subscribe is 409 `SUBSCRIPTION_NOT_AVAILABLE`, `details:
+{ reason }`), `CHECKOUT_PENDING` (a checkout started within 30 minutes:
+`pendingChange.authorizationUrl` continues it, and subscribe to the same
+plan hands it back), `PLAN_CHANGE_PENDING` (a plan change being confirmed).
+A tenant on Spark with only ended or cancelled subscriptions can always
+subscribe; so can one whose cancelled plan is still in its period (it
+replaces it), and one on a custom tier (a trial converting: the paid
+plan's `subscription.create` takes it off the custom tier). The frontend
+offers plans exactly when `canSubscribe`.
+
+```
+GET /api/subscriptions → { customTier, tier, storedTier, period, currentPeriodEnd,
+  cancelAtPeriodEnd, pendingTierAfterPeriodEnd, inGrace, graceDeadline,
+  canSubscribe: boolean,
+  cannotSubscribeReason: 'SUBSCRIPTION_ACTIVE'|'CHECKOUT_PENDING'|'PLAN_CHANGE_PENDING' | null,
+  pendingChange: { tier, period, startedAt, isPlanChange, authorizationUrl } | null,
+  latestPayment, card }
+```
+
+**The latest subscription payment** (`latestPayment` on `GET
+/api/subscriptions` and `POST /api/subscriptions/verify`,
+`subscription/latest-subscription-payment.util.ts`): `{ status,
+amountCents, currency, occurredAt, takenBackAt }` or null, read from the
+ledger (a subscription has no purchase row), newest recorded attempt
+first. `PENDING` (started, or a plan change not yet confirmed), `PAID`,
+`FAILED` (refused, a renewal failure, or left unpaid and cleared),
+`REFUNDED` (refunded in full), `REVERSED` (a chargeback lost),
+`UNDER_REVIEW` (the wrong amount). A partial refund leaves it `PAID`. The
+billing callback says what happened from this, not from the tier. **A
+charge nothing claimed** (`WEBHOOK_EVENT_UNHANDLED` `charge.success`, from
+before the charge handler's fallback above) counts, as `PAID`, when it is
+certainly the tenant's: its reference is one of the tenant's own subscribe
+checkouts, or it names the tenant's customer code and is a plan charge; and
+only when newer than the latest recorded row (`pickLatestSubscriptionPaymentRow`;
+the ledger is never changed). One tied to a tenant by email alone is not
+certain and is left to the reconciliation. A payment Paystack holds that
+never reached this environment at all (no webhook, no ledger row) can't
+appear: the daily reconciliation lists it as `PAYSTACK_ONLY` only for the
+day it reconciles.
+
+**Billing history** (`GET /api/billing-history`) rows are `{ id, kind,
+product, description, outcome, amountCents, currency, occurredAt, event }`,
+newest first (`occurredAt`, then when recorded). The frontend branches on
+`kind` (`CHARGE`, `REFUND`, `REVERSAL`, `PLAN_CHANGE`, `CANCELLATION`,
+`OTHER`), `product` (`SUBSCRIPTION`, `EVENT_PASS`, `SMS_BUNDLE`, or null)
+and `outcome` (`SUCCESS`, `FAILED`, `INFO`, `UNDER_REVIEW`), never on
+`description`, which is for people ("Refund: Event Pass", "Payment
+reversed: Subscription", "Paid twice: Event Pass (to be refunded)").
+`event` is `{ id, name }` for a pass or bundle row, null for the
+subscription. It lists the subscription's charges, changes and
+cancellation; every Event Pass and SMS bundle payment, paid or failed; and
+the refunds, lost chargebacks, double payments and wrong amounts of
+anything the tenant paid for (`UNDER_REVIEW` for the last two).
+
+**A double payment grants nothing extra.** When a confirmation (webhook,
+reconcile or the sweep) finds the tenant already paid for the same thing,
+the later payment is recorded, not granted: a `PAYMENT_DUPLICATE` ledger
+row (its payload names the payment it duplicates), a `DUPLICATE_PAYMENT`
+`PaymentMismatch` row, and one alert ("Duplicate payment: … was paid for
+twice") asking the super admin to refund it (`recordDuplicatePayment`,
+`payment-reconciliation/payment-mismatch.util.ts`). The same thing is:
+- **Event Pass**: another `PAID` purchase of the same tier for the same
+  event while its pass is active (the purchase goes `UNDER_REVIEW`; a pass
+  bought again after the last one expired is a new purchase);
+- **SMS bundle**: only when the purchase being confirmed was already
+  `FAILED` (abandoned) and a newer bundle of the same size for the same
+  event, started after it, is already `PAID` (the purchase goes
+  `UNDER_REVIEW`, no credits). A deliberate second purchase of the same
+  size is always granted, whenever it happens, and so is an older checkout
+  still `PENDING` (an EFT clearing) paid after a newer one;
+- **Subscription**: a charge for one of our own subscribe checkouts that
+  is no longer pending, paid after a newer subscription payment was
+  recorded, while the tenant is on a paid plan (an abandoned checkout paid
+  late). Grace and the period end are left alone; `latestPayment` is
+  `UNDER_REVIEW`. A checkout whose `subscription.create` came before its
+  charge has no payment after it, so it is not one.
+
+The typical cause is a checkout the reconcile marked `FAILED` (abandoned),
+another started and paid, then the first paid after all. Each is recorded
+and alerted once (the `UNDER_REVIEW` status, or `existsFor` for a
+subscription, makes a redelivery a no-op). Refunding it takes nothing back
+(`NOTHING_WAS_GRANTED`; a subscription's duplicate and wrong-amount
+payments are matched by their own ledger rows), and `latestPayment` then
+reads `REFUNDED`. Reconciliation still lists such a payment as
+`PAYSTACK_ONLY` (no success row) until it is refunded.
+
+**The event's purchases** (`GET /api/events/:eventId/pass/purchases`, any
+`EVENT_ADMIN`+ of the tenant): `{ passPurchases, smsBundlePurchases }`,
+every status, newest first, whether or not a pass is active (a refunded or
+reversed pass's purchases included: they stay when its `EventPass` row is
+removed) and whatever the `sms` flag says.
+
+**Plans.** The four Paystack plans are named `e-velope Celebrate (Monthly)`,
+`e-velope Celebrate (Annual)`, `e-velope Elevate (Monthly)`, `e-velope
+Elevate (Annual)` (`prisma/create-subscription-plans.ts`, run once per
+Paystack mode). Ticket commission is `PLATFORM_COMMISSION_PERCENT` (2).
+Elevate's seeded SMS limit is 1,000 a month (production's row is set on
+the super admin's tier screen; the seed never overwrites). The live cutover's
+SQL (a read-only check, then a reset a person runs) is in `scripts/sql/`.
+
+### Ticket sales
+
+Round A (2026-11, `feature/ticket-sales-a`): the payout account, ticket
+types, the paid switch, the fee calculator and the public price display.
+Round B (`feature/ticket-sales-b`): checkout, confirmation, issued tickets
+(a `TICKET` check-in pass kind), scanning, cancelling, refund and chargeback
+webhooks and reconciliation; the invitation purchase path retired.
+Everything here is behind `ticketing`.
+
+**Only public events sell tickets.** On a paid public event, buying a
+ticket replaces free registration. Private invited events stay free. The
+older invitation purchase path is retired (Round B, below);
+`scripts/sql/paid-private-events-check.sql` lists paid private events
+(read-only).
+
+**The payout account** (one per organisation, `src/modules/payment-account/`,
+Tenant Admins only, always their own organisation from the session; an
+Event Admin is 403, a super admin, who has none, 400). The Paystack
+subaccount the organisation's ticket sales are split into.
+
+```
+GET  /api/payments/subaccount/banks  → [{ name, code }]   Paystack's South African banks, cached a day
+GET  /api/payments/subaccount        → SubaccountStatusDto
+POST /api/payments/subaccount        { settlementBank, accountNumber, accountHolderName, businessName? }
+     → 201 (202 while Paystack's answer is unclear) SubaccountStatusDto & { submitted }   the first setup
+PUT  /api/payments/subaccount        (the same body) → 200 (202 unclear) … & { submitted }   a change
+POST /api/payments/subaccount/change/cancel            → SubaccountStatusDto   (a Tenant Admin, in the app)
+POST /api/payments/subaccount/change/cancel-by-link    { token } → { cancelled: true, bankName, accountNumberLast4 }
+     no sign-in; 20 failed / 15 minutes per IP (payoutCancelLinkLimiter)
+SubaccountStatusDto = { state: 'NONE'|'SETUP_PENDING'|'ACTIVE'|'CHANGE_PENDING',
+  status: 'NOT_STARTED'|'PENDING'|'ACTIVE'|'FAILED', readyToSell, subaccountCode, businessName,
+  bankName, accountNumberLast4, accountHolderName, activeSince, failureReason,
+  pendingChange: { id, kind: 'SETUP'|'CHANGE', status: 'CREATING'|'PENDING', bankName,
+    accountNumberLast4, accountHolderName, requestedAt, effectiveAt, creationConfirmed } | null }
+submitted = { changeId, kind, bankName, accountNumberLast4, accountHolderName, effectiveAt, creationConfirmed }
+```
+
+- **The current account is the tenant's `paystackSubaccount*` columns**;
+  sales are always paid there. Setting up or changing it is a
+  `PayoutAccountChange`, and every change creates a NEW subaccount at
+  Paystack: the one in use is never edited, and a failed change never marks
+  it `FAILED` (until 2026-11 an edit went to the live subaccount and a
+  refusal stopped every sale).
+- **The first setup takes effect at once** (no sales yet), emailed and
+  audited. **A change takes effect 24 hours later** (`PAYOUT_CHANGE_DELAY_MS`,
+  `effectiveAt`): emailed at once to the organisation's Tenant Admins, with a
+  cancel link, and to the payments address (`PAYMENTS_ALERT_EMAIL`, without
+  it). The link carries a single-use token (64 hex, stored as its SHA-256)
+  in its **fragment** (`/payout-account/cancel-change#token=…`), never a path
+  or query string, so it reaches no server log; the page posts it in the
+  body. It works once and expires at `effectiveAt`: used, 410
+  `PAYOUT_CANCEL_LINK_USED`; expired, 410 `PAYOUT_CANCEL_LINK_EXPIRED`;
+  unknown, 404 `PAYOUT_CANCEL_LINK_INVALID`; already cancelled in the app or
+  applied, 409 `PAYOUT_CHANGE_NOT_PENDING`. One open change at a time (409
+  `PAYOUT_CHANGE_PENDING`, a partial unique index); cancel it to make
+  another.
+- **The worker** (`payment-account.worker.ts`, every 5 minutes, started by
+  `server.ts`; tests call `payoutAccountWorker.runOnce({ now, tenantIds })`)
+  switches a change at `effectiveAt` only once Paystack confirms the new
+  subaccount is active (a GET, retried): Paystack unreachable, or the
+  subaccount not active, leaves the current account in use and tries again
+  next run. The switch is claimed by the change's own `PENDING → APPLIED`
+  write. Emailed again. Nothing runs while `ticketing` is off.
+- **Unused subaccounts are deactivated at Paystack** (`PUT /subaccount/:code`,
+  `active: false`, best effort): a cancelled or failed change's own
+  subaccount, at once; the subaccount a change replaced, only after the
+  switch has committed (`replacedSubaccountCode`). A failure is retried by
+  the worker (5 minutes, doubling, at most 6 hours apart; never given up;
+  deactivating twice is harmless, so an unclear answer is just tried again).
+  The organisation's live subaccount is read fresh before every call and is
+  never deactivated. Each one is audited (`PAYOUT_ACCOUNT_SUBACCOUNT_DEACTIVATED`,
+  `details.reason`: `CANCELLED`, `FAILED` or `REPLACED`). A change
+  cancelled while its creation was still unclear may leave a subaccount
+  nobody found: it isn't deactivated.
+- **Creation is safe to retry.** Paystack takes no idempotency key on `POST
+  /subaccount`, so each change has a `creationKey`, written into the
+  subaccount's description (`e-velope payout <key>`). After an unclear answer
+  (`isUncertainPaystackFailure`) every later attempt first lists the
+  subaccounts and adopts the one with that key; only if there is none does
+  it create one. Two attempts in the request; then the change waits
+  `CREATING` (`creationConfirmed: false`, 202), the worker keeps looking for
+  an hour (`PAYOUT_CONFIRMATION_WINDOW_MS`; it can't create one itself, never
+  having the account number), and after that the change is `FAILED` and the
+  admins are emailed to enter the details again. Re-sending the details
+  while it waits reuses the same change and key.
+- **Refusals in our words**: Paystack refusing the details is 422
+  `PAYOUT_ACCOUNT_REJECTED` ("These bank details weren't accepted…"), never
+  Paystack's text; Paystack unavailable (a 429, nothing created) is 503
+  `PAYMENT_PROVIDER_UNAVAILABLE`. The form's own: `PAYOUT_BANK_REQUIRED`,
+  `PAYOUT_BANK_UNKNOWN`, `PAYOUT_ACCOUNT_NUMBER_INVALID` (digits, 6 to 16;
+  spaces and hyphens ignored), `PAYOUT_HOLDER_NAME_REQUIRED`,
+  `PAYOUT_NAME_TOO_LONG` (100), all 422; `PAYOUT_ACCOUNT_EXISTS` (409, a
+  second setup), `PAYOUT_ACCOUNT_NOT_SET_UP` (422, a change with none),
+  `PAYOUT_NO_CHANGE_PENDING` (404, cancelling nothing).
+- **The account number is never stored, logged or returned.** It goes to
+  Paystack and is dropped: only the bank, its last 4 digits (a CHECK
+  constraint on the change table), the holder's name, the subaccount code,
+  the status and the dates are kept. Paystack failures are logged by kind
+  and status only, never with Paystack's body (which can quote it); Sentry
+  masks it by key (`account_number`, `accountNumber`) and in text
+  (`sentry-scrub.ts`). The responses carry the bank, last 4 digits and
+  holder's name so the page can show them back for the organiser to check:
+  that is the confirmation step. **Paystack's South African account
+  validation is not used** (`POST /bank/validate` needs the holder's ID or
+  company registration number, which we don't collect; it costs R3 a call).
+- **Audited** (`AdminAuditEntry`, against the tenant): `PAYOUT_ACCOUNT_SETUP_REQUESTED`,
+  `PAYOUT_ACCOUNT_CHANGE_REQUESTED`, `PAYOUT_ACCOUNT_SUBACCOUNT_CREATED`,
+  `PAYOUT_ACCOUNT_APPLIED`, `PAYOUT_ACCOUNT_CHANGE_CANCELLED` (`details.via`:
+  `APP` or `EMAIL_LINK`), `PAYOUT_ACCOUNT_CHANGE_FAILED` (`details.reason`),
+  `PAYOUT_ACCOUNT_SUBACCOUNT_DEACTIVATED` (`details.reason`, and
+  `skipped: 'LIVE_ACCOUNT'` if it had become the live one again).
+  The actor is the Tenant Admin, `system` for the worker's steps, or
+  `email-link`. Details: the change's id, kind, bank, last 4 digits, holder,
+  dates.
+
+**Ticket types** (`/api/events/:eventId/tickets`, event admins of the event
+through `eventService.getScoped`: tenant scoping and the assignment lock).
+Every path that writes one goes through `resolveTicketType`
+(`ticket/ticket-validation.util.ts`): the endpoints, the full update's rows
+and the wizard's.
+
+```
+POST /api/events/:eventId/tickets      TicketTypeInput → 201 TicketTypeView
+PUT  /api/events/:eventId/tickets/:id  TicketTypeInput (any of it) → TicketTypeView
+GET  /api/events/:eventId/tickets     → { status, data: TicketTypeView[] (by sortOrder),
+                                          capacityWarnings: TicketQuantityWarning[] }
+GET  /api/events/:eventId/tickets/:id → TicketTypeView
+DELETE /api/events/:eventId/tickets/:id → archived (409 TICKET_TYPE_HAS_SALES after a sale)
+TicketTypeInput = { name, description?: string | null, priceCents, quantity,
+  salesStart?: 'YYYY-MM-DDTHH:mm' | null, salesEnd?: (the same) | null,   South African time
+  admittedDayIds?: string[] | null,
+  maxPerOrder?: 1-20, sortOrder?, status?: 'ACTIVE'|'HIDDEN', currency?: 'ZAR' }
+TicketTypeView = { id, eventId, name, description, priceCents, currency, quantity, soldCount,
+  remaining, hasSales, salesStart, salesEnd (instants, ISO), salesStartLocal, salesEndLocal
+  ('YYYY-MM-DDTHH:mm', South African time), admittedDayIds (null = every day), maxPerOrder,
+  sortOrder, status, createdAt, updatedAt }
+TicketQuantityWarning = { eventDayId, label, capacity, ticketQuantity, message }
+```
+
+- **Ticket types adding up to more than a day holds** (the list's
+  `capacityWarnings`, beside `data` so `data` stays the list; days by
+  date): a day with a capacity whose ACTIVE types admitting it (every day,
+  or chosen ones) have quantities adding up to more than it: "Your ticket
+  types for Saturday add up to 700, but the venue holds 500. Ticket sales
+  stop at 500." Only a warning: saving a type is never refused for it, and
+  sales stop at the day's capacity anyway (see "Venue"). Hidden and deleted
+  types don't count, nor a legacy type with no quantity.
+
+- **Money is whole cents.** `Ticket.priceCents` is the source of truth;
+  **`Ticket.price` (the decimal) is deprecated**: still written in step
+  (`priceCents / 100`) for what reads it (the invitation purchase path), and
+  to be dropped in a later cleanup. Sending `price`, `totalQuantity` or
+  `isAvailable` is 400 `TICKET_FIELD_RENAMED` naming the new field.
+  `isAvailable` follows `status`.
+- **The rules**, each 422 with its code: a name (`TICKET_NAME_REQUIRED`, at
+  most 100); a price of at least R10 (`MIN_TICKET_PRICE_CENTS`; R0 and
+  anything under, `TICKET_PRICE_TOO_LOW`: a free event takes free
+  registration instead), at most R100,000 (`TICKET_PRICE_TOO_HIGH`), whole
+  (`TICKET_PRICE_INVALID`); a quantity, required, 1 to 100,000
+  (`TICKET_QUANTITY_REQUIRED`/`_INVALID`); sales starting before they end
+  (`TICKET_SALES_WINDOW_INVALID`) and ending no later than the event's last
+  day ends (`TICKET_SALES_END_AFTER_EVENT`), both in South African time (see
+  below); every day (`admittedDayIds:
+  null`, including days added later) or chosen days, at least one
+  (`TICKET_ADMITTED_DAYS_REQUIRED`), the event's own live ones
+  (`TICKET_ADMITTED_DAY_UNKNOWN`); `maxPerOrder` 1 to 20, default 10
+  (`TICKET_MAX_PER_ORDER_INVALID`); `status` ACTIVE or HIDDEN.
+- **Sales windows are South African time** (until events have a time zone).
+  `salesStart`/`salesEnd` are sent as the organiser's wall clock,
+  `YYYY-MM-DDTHH:mm` (seconds allowed), read as Africa/Johannesburg and
+  stored as the instant, through the scheduled reminders' own helper
+  (`reminder-schedule-time.util.ts`'s `parseSaLocal`); an offset or `Z` is
+  422 `TICKET_SALES_DATE_INVALID`. Returned twice, like a reminder's
+  `sendAt`/`sendAtLocal`: the instant, and `salesStartLocal`/`salesEndLocal`,
+  exactly as entered. The event's last day (stored as a literal UTC clock,
+  "Dates") is read as South African time too (`lastDayEndsAt`), for "sales
+  can't end after the event" and for "sales ended" on the public page, so a
+  window ending 23:59 on the last day is on sale at 23:58 and ended at 00:00,
+  South African time, whatever the server's zone. (Before 2026-11 they were
+  compared as UTC and opened and closed two hours late.)
+- **A type saved before these rules keeps saving unchanged.** A type whose
+  resolved values equal what is stored isn't checked; once anything changes,
+  the whole resulting type meets every rule (an R0 type with no quantity
+  must get a price and a quantity on its first edit).
+- **After a sale** (`ticket/ticket-sales-count.util.ts`'s `ticketSalesCounts`:
+  Round A reads the type's own `soldCount`/`heldCount`, which only the
+  invitation purchase path moves; Round B fills it from its orders, no
+  caller changes): a type can't be deleted, only hidden (409
+  `TICKET_TYPE_HAS_SALES`, the full update too); its quantity can't go below
+  what is sold (422 `TICKET_QUANTITY_BELOW_SOLD`); its days can't change (409
+  `TICKET_ADMITTED_DAYS_LOCKED`); a price change applies to sales from then on.
+- **Removing a day** (DELETE `.../days/:id`, or a day left out of the full
+  update) is refused while a type with sales admits it (409
+  `EVENT_DAY_HAS_TICKET_SALES`, naming the day and the type; a type admitting
+  every day admits it too), and when it is the only day a type admits (409
+  `EVENT_DAY_ONLY_TICKET_DAY`: change the type first; the full update judges
+  that on the types as the same save leaves them)
+  (`ticket/ticket-day-guard.util.ts`). Otherwise its chosen-day rows go with it.
+
+**The paid switch** (`/api/events/:eventId/ticket-sales`, event admins of
+the event, `src/modules/ticket-sales/`). **The only way an event becomes
+paid** (`Event.ticketing` `PAID`).
+
+```
+GET /api/events/:eventId/ticket-sales → TicketSalesView
+PUT /api/events/:eventId/ticket-sales { enabled?: boolean, paused?: boolean } → TicketSalesView
+TicketSalesView = { enabled, paused, ticketsSold, canEnable, canDisable,
+  requirements: { publicEvent, planAllowsTicketSales, payoutAccountActive,
+                  activeTicketType, registrationApprovalOff },
+  planMessage: string | null }
+```
+
+`planMessage` is the plan's refusal, word for word what a refused Start
+answers (`paidTicketingRefusal`, display names: "The Spark plan does not
+support paid ticketing. …"), whenever `requirements.planAllowsTicketSales` is
+false, so the organiser sees it up front; null otherwise.
+
+- **On needs**, in this order: the event not cancelled (409
+  `TICKET_SALES_EVENT_CANCELLED`) or finished (409 `TICKET_SALES_EVENT_FINISHED`);
+  public (422 `TICKET_SALES_PUBLIC_ONLY`); **`paidTicketingEnabled`** on the
+  event's effective plan (403 `TICKET_SALES_NOT_ON_PLAN`, the plan's wording,
+  `paidTicketingRefusal`); an active payout account (422
+  `TICKET_SALES_PAYOUT_ACCOUNT_REQUIRED`); an ACTIVE ticket type (422
+  `TICKET_SALES_ACTIVE_TYPE_REQUIRED`); registration approval off (422
+  `TICKET_SALES_REGISTRATION_APPROVAL_ON`: buying is the approval). The
+  `ticketing` flag is the route's (off: the global 404).
+- **The plan setting is the existing `paidTicketingEnabled`** (no new one):
+  off on Spark, on for Celebrate and Elevate, so on for every Event Pass
+  (passes map to Celebrate or Elevate), and settable on custom tiers. A
+  custom tier with an Event Pass, or a granted event, gets the more generous.
+- **Off** is allowed freely before any sale and refused after (409
+  `TICKET_SALES_HAVE_SALES`, through an event save too); **pause instead**
+  (`paused: true`, `Event.salesPaused`; pausing a free event is 422
+  `TICKET_SALES_NOT_ENABLED`). **Resuming** (`paused: false`) needs an active
+  payout account and an active ticket type (the same 422s), never the plan.
+- **A downgrade never breaks a paid event.** Limits are checked when
+  something is created or switched on, never when it is used: the plan is
+  checked only when ticket sales are switched on. After that the event keeps
+  selling whatever happens to its organisation's plan (a downgrade, a lapse
+  to Spark): an event save re-sending `ticketing: 'PAID'` (or the stored
+  `visibility: 'PUBLIC'`) passes with no plan or payout check (only a
+  CHANGE to public is held to the plan; `assertEventUpdateAllowed`),
+  publishing a paid draft doesn't re-check them, the public page keeps
+  showing its tickets, and resuming after a pause doesn't re-check the plan.
+  **Round B's checkout must not re-check the plan either** (only that sales
+  are on and not paused, the type on sale, and a live payout account to
+  split into). Until 2026-11 an organisation whose plan lapsed, or whose
+  payout account wasn't active, was refused when it edited its paid event.
+- **No other path makes an event paid**: create, `PUT /api/events/:id`, the
+  wizard's final save and the full update refuse a change to PAID (422
+  `TICKET_SALES_USE_SWITCH`), after the `ticketing` flag's own 422 and before
+  any plan check; re-sending the stored value saves. A paid event can't be
+  made private, and a paid private draft (made before 2026-11) isn't
+  published (422 `TICKET_SALES_PUBLIC_ONLY`). PAID → FREE through an event
+  save follows the switch's rule (refused after a sale). A duplicated event
+  is always FREE (its ticket types aren't copied).
+- **While paid**: free registration is closed (registering is 409
+  `REGISTRATION_TICKETS_ONLY`, before anything is read or sent; the view's
+  `registration.code` is `TICKETS_ONLY`); the public page shows the ticket
+  types; **no RSVP check-in passes** are issued (the ticket will be the pass,
+  Round B), and those issued before sales were switched on are revoked on the
+  next reconcile (a paid PRIVATE legacy event keeps its RSVP passes: it has
+  no ticket pass); registration approval can't be switched on (422
+  `REGISTRATION_SETTINGS_APPROVAL_PAID_EVENT`).
+
+**The fee calculator** (`ticket-sales/ticket-fee-calculator.ts`,
+`calculateTicketOrderFees({ unitPriceCents, quantity }, config?)`): one pure
+function for every ticket price anyone sees or pays (the public page now,
+the checkout in Round B; the invitation path's `computeTicketChargeCents`
+delegates to it). **Split at source**: the organiser receives exactly the
+subtotal; e-velope keeps `PLATFORM_COMMISSION_PERCENT` (2%) of it plus
+`PLATFORM_TICKET_FIXED_FEE_CENTS` per order; the guest pays those and
+Paystack's fee on top. **The order is grossed up as a whole**, so Paystack's
+flat fee is charged once per payment: the total T is the smallest whole
+number of cents with T − fee(T) ≥ subtotal + commission + fixed fee.
+**Paystack's fee rounds each part up to the cent** (`paystackFeeCents`):
+⌈T × rate⌉ + flat, then VAT ⌈(that) × VAT rate⌉ on top. Confirmed by a real
+test payment: R999.00 by local card was charged R34.48 (⌈R28.971⌉ = R28.98,
++ R1 = R29.98, + ⌈R4.497⌉ = R4.50), where one rounding of the whole gives
+R34.47. With that rounding there is no closed form: the gross-up starts at
+the exact real-valued solution (a lower bound: rounding only adds) and
+searches upward for the first T that covers the target. The result leaves
+e-velope its target exactly or at most a cent over, never short; the
+organiser's share is always the subtotal exactly. Commission rounds half up.
+Output, all whole cents: `subtotalCents`, `commissionCents`,
+`platformFixedFeeCents`, `processingFeeCents` (total − the rest),
+`totalCents`, `organiserShareCents` (= subtotal), `transactionChargeCents`
+(total − subtotal). **A single R200 ticket: R212.24** (commission R4.00,
+processing R8.24, Paystack's fee on R212.24 exactly R8.24). Round B sends
+`transaction_charge` = `transactionChargeCents` with `bearer: "account"`
+(Paystack's fee from e-velope's side), so the subaccount gets exactly the
+subtotal; Paystack's split docs say `transaction_charge` overrides the
+subaccount's percentage for that payment and the main account pays the fee
+by default.
+
+Configuration (`payments.config.ts`'s `getTicketFeeConfig`, read on every
+calculation; a malformed value throws rather than guessing):
+
+| Variable | Default | Means |
+|---|---|---|
+| `PLATFORM_COMMISSION_PERCENT` | (required) `2` | e-velope's commission on the subtotal |
+| `PLATFORM_TICKET_FIXED_FEE_CENTS` | `0` | e-velope's fixed fee per order |
+| `PAYSTACK_LOCAL_CARD_FEE_PERCENT` | `2.9` | Paystack's local card rate, before VAT |
+| `PAYSTACK_LOCAL_CARD_FLAT_FEE_CENTS` | `100` | Paystack's flat fee per payment, before VAT |
+| `PAYSTACK_FEE_VAT_PERCENT` | `15` | VAT on Paystack's fee |
+
+Priced at the local card rate: Paystack fixes the amount before the guest
+picks a channel, and its other South African channels (EFT, Capitec Pay: 2%,
+no flat fee) cost less. Paystack waives the R1 under R10, which a ticket never
+is. [Paystack's pricing page refused automated reads (2026-11); the values
+are from search results quoting it: 2.9% + R1 excluding VAT. Check
+paystack.com/za/pricing by hand before go-live.]
+
+**On the public page** (`GET /api/public-events/:shareToken`'s
+`ticketSales`, `ticket-sales/ticket-public-view.ts`; null for a free event, a
+cancelled one, and while `ticketing` is off):
+
+```
+ticketSales: { paused, ticketTypes: [{ id, name, description,
+  days: [{ id, label, date }], priceCents, allInPriceCents,
+  fees: { commissionCents, platformFixedFeeCents, processingFeeCents, totalCents },
+  availability: 'ON_SALE'|'NOT_YET_ON_SALE'|'SALES_ENDED'|'SOLD_OUT',
+  salesStart, salesEnd, salesStartLocal, salesEndLocal, remaining, maxPerOrder }] }
+```
+
+ACTIVE types only, by `sortOrder`. Both the all-in price of one ticket and
+the split are returned (the page's wording waits for legal advice); a bigger
+order costs a little less than n × the all-in price (one flat fee). Never a
+hidden type, the payout account, or how many are sold or exist; `remaining`
+("only N left") only when 1 to 10 are left and on sale (`ONLY_N_LEFT_THRESHOLD`),
+else null. Sold out counts tickets held by checkouts in progress. **What is
+left is the type's effective remaining**: the lowest of its own remaining
+and the places left (the CHECKOUT count, holds included; "Venue") on each
+day it admits that has a capacity. `SOLD_OUT` and "only N left" both use
+it. A day's capacity is never shown, only the type's availability. A type
+id is in it: the checkout sends it back.
+
+**Buying tickets: checkout** (Round B, `src/modules/ticket-order/`; public,
+no sign-in, behind `ticketing`; `Cache-Control: no-store`):
+
+```
+POST /api/ticket-orders/checkout
+  { shareToken, items: [{ ticketTypeId, quantity }],
+    buyer: { name, email, phone?, phoneCountry? }, termsAccepted: true,
+    idempotencyKey: 16-100 of [A-Za-z0-9_-] }
+  → 201 new | 200 the same checkout again: CheckoutResult
+POST /api/ticket-orders/status { token, refresh?: true } → OrderView
+POST /api/ticket-orders/retry  { token } → 201 new attempt | 200 still pending: CheckoutResult
+CheckoutResult = OrderView & { orderToken: string | null, reused: boolean }
+OrderView = { orderId, status: 'PENDING'|'PAID'|'FAILED'|'EXPIRED'|'UNDER_REVIEW'|'REFUNDED'|'REVERSED',
+  event: { name, hostName, shareToken: string | null }, buyer: { name, email, phone },
+  items: [{ ticketTypeId, typeName, quantity, unitPriceCents }],
+  amounts: { subtotalCents, commissionCents, platformFixedFeeCents, processingFeeCents, feesCents, totalCents, currency },
+  authorizationUrl (PENDING while held, else null), holdExpiresAt,
+  tickets: [{ id, number, typeName, label: 'Ticket 2 of 3', status: 'VALID'|'CANCELLED'|'REFUNDED'|'REVERSED',
+    days: [{ id, label, date, startTime, endTime, locationType, location, address, onlineUrl }],
+    payload: 'EVT1.…' | null }] }      (tickets only once confirmed)
+```
+
+`event.shareToken` is the event's public share token (what `GET
+/api/public-events/:shareToken` and the checkout take), so the order page can
+link back to the event (after a failed retry, `TICKET_ORDER_DAY_FULL`): only
+while that link opens, public and not archived (`publicShareTokenOf`, the
+rule `findPublicEvent` applies); null otherwise.
+
+**"Ticket N of M"** is each ticket's stored position in its order
+(`IssuedTicket.indexInOrder`, 1…M in item order, set once at confirmation)
+over the order's ticket count, everywhere: the order view, the email, the PDF,
+the door list and a scan's `detail`.
+
+- **Refused, in the buyer's words, each with its code**:
+  `TICKET_ORDER_EVENT_NOT_FOUND` (404: unknown link, private, archived),
+  `TICKET_ORDER_EVENT_CANCELLED` (410), `TICKET_ORDER_NOT_ON_SALE` (409: not
+  paid, a draft), `TICKET_ORDER_EVENT_ENDED` (410: the last day has ended, in
+  South African time, re-checked here even when days moved after a type was
+  saved), `TICKET_ORDER_SALES_PAUSED` (409), `TICKET_ORDER_TYPE_UNAVAILABLE`
+  (409: not ACTIVE, not this event's), `TICKET_ORDER_TYPE_NOT_YET_ON_SALE`
+  and `TICKET_ORDER_TYPE_SALES_ENDED` (409: the type's window, SA time),
+  `TICKET_ORDER_TOO_MANY_OF_TYPE` (422: over `maxPerOrder`),
+  `TICKET_ORDER_TOO_MANY_TICKETS` (422: over 20 in the order),
+  `TICKET_ORDER_NOT_ENOUGH_LEFT` (409, "Only 2 'Saturday' tickets are left." or
+  "… sold out.", `details: { ticketTypeId, remaining }`: the type's own
+  quantity, checked first), `TICKET_ORDER_DAY_FULL` (409: a day the order's
+  tickets admit has no room for them, its venue capacity; "Saturday is sold
+  out." when none are left, else "Only 3 places are left on Saturday."
+  ("Only 1 place is left on Saturday."); `details: { eventDayId, dayLabel,
+  remaining, days: [{ eventDayId, dayLabel, remaining }] }`: several days
+  short name the first by date, and `days` lists every one; also on a retry),
+  `TICKET_ORDER_BUYER_NAME_REQUIRED`, `TICKET_ORDER_BUYER_EMAIL_INVALID`, the
+  phone's contact codes (422), `TICKET_ORDER_TERMS_REQUIRED` (422),
+  `TICKET_ORDER_PAYMENTS_UNAVAILABLE` (409: no active payout account),
+  `TICKET_ORDER_REQUEST_INVALID` (400), `TICKET_ORDER_IN_PROGRESS` (409).
+  **Never the plan**: a paid event keeps selling after a downgrade.
+- **Stock is held for 30 minutes**, one conditional `UPDATE` per type (sold +
+  held + quantity ≤ quantity): two buyers racing for the last ticket get one
+  hold and one refusal. **Then each day's capacity**, under a lock on the
+  order's days taken before the holds ("Venue": ticket sales stop when a
+  day is full): two buyers racing for a day's last place, even on different
+  types, get one hold. A refusal on any type or day holds nothing.
+- **The same checkout, never a second hold or charge**: the same
+  `idempotencyKey` (unique per event) returns the order with its token; the
+  same buyer (normalised email), event and items while it is still pending
+  and held returns the checkout **without** the token (`orderToken: null`:
+  anyone knowing someone's email and choices must not get their tickets; the
+  tickets are emailed). Both under an advisory lock per event and buyer.
+- **Everything is snapshotted** on the `TicketOrder`: items, unit prices and
+  admitted days, the fee calculator's breakdown for the whole order, the
+  organisation's live payout subaccount and the Terms version accepted.
+- **Paystack**: our reference (`tko_…`), `metadata { orderId, kind:
+  'TICKET_ORDER', cancel_action }`, `subaccount` = the snapshot's,
+  `transaction_charge` = e-velope's charge, `bearer: 'account'`, callback
+  `<frontend>/tickets/checkout/callback`. **Channels** `card`, `eft`,
+  `capitec_pay` (`PAYSTACK_TICKET_CHANNELS` overrides): those whose fee
+  never exceeds the local card fee the price is grossed up for (EFT and
+  Capitec Pay 2%, no flat fee). International cards share the `card`
+  channel at 3.1% + R1 and can't be excluded per payment: the negative-net
+  alert catches them. Scan to Pay and Apple Pay are left out (their fees
+  aren't confirmed at or below a local card's).
+- **The order token** (`<orderId>.<signature>`, HMAC-SHA256 with
+  `CHECKIN_QR_SECRET` of `order|<orderId>`, `buildOrderToken`) opens the
+  order: never stored, never in a URL path or query (the API takes it in the
+  body; the email's link has it in the fragment,
+  `<frontend>/tickets/order#token=…`), never logged; Sentry masks it
+  (`[order-token]`). A starting checkout that Paystack refuses or doesn't
+  answer is FAILED with its hold given back (a later success still counts),
+  and the buyer sees the neutral payment words.
+- **Retry** (`FAILED` or `EXPIRED`): the stock is held again (refused if
+  gone), a new reference is added, and **every earlier reference is kept**
+  (`TicketOrderPayment`), so a late success on any of them is found.
+- **Status** with `refresh: true` (the callback page, once the payer is
+  back) verifies the order's attempts with Paystack: success confirms it,
+  failed or abandoned records the failure (Paystack calls an unpaid checkout
+  abandoned). Nothing is ever "paid" otherwise.
+- **Limits**: checkout 300 / 15 minutes per IP and 10 an hour per buyer email
+  (its SHA-256); status and retry 60 / 5 minutes per order token, behind 100
+  failed / 5 minutes per IP.
+
+**Confirmation** (`ticket-order-confirm.service.ts`): `charge.success` and the
+status verify, in one transaction with the order's row locked, by reference:
+- A reference already handled: nothing. **The order already paid through
+  another reference**: `PAYMENT_DUPLICATE` (and a `DUPLICATE_PAYMENT`
+  mismatch) for the super admin, who refunds from the dashboard; no tickets.
+- **The amount, currency, subaccount or split not the snapshot's** (`fees_split`
+  read defensively: the subaccount's share must be the subtotal, the
+  transaction charge e-velope's): `UNDER_REVIEW` (`reviewReason
+  PAYMENT_MISMATCH`), alerted, no tickets, its stock freed
+  (`PAYMENT_AMOUNT_MISMATCH` row; a `SPLIT_MISMATCH` mismatch for the split).
+- Otherwise **PAID**: the hold becomes sold stock; **paid after the hold
+  lapsed, sold anyway** (never refuse a paid order), and if that oversells a
+  type, or takes a day past its venue capacity (a hold that lapsed: given
+  back, or expired and not yet given back, since an expired hold never
+  counts), the order is `oversold` and the organisation's admins and the
+  super admin are emailed (naming the days over, if any). A payment from a
+  standing hold is never flagged for a day. One `IssuedTicket` per unit, numbered `TK-XXXX-XXXX`
+  (no 0/O/1/I/L). The ledger: `TICKET_PAYMENT_SUCCEEDED` (payload: the
+  breakdown, Paystack's actual fee from `data.fees`, `feeDifferenceCents`
+  from the calculated processing, `netCents` = charge − commission − actual
+  fee) and `COMMISSION_TAKEN`. **A real loss**, Paystack's fee above
+  e-velope's **whole** transaction charge (`isTicketLoss`), is a
+  `NEGATIVE_NET` mismatch (`expectedAmountCents` the charge, `details.lossCents`)
+  and an alert. A fee that only eats into the commission is not: an
+  international card (3.1% + R1) on a R200 ticket costs R8.72 against R8.24
+  calculated, and e-velope keeps R3.52 instead of R4.00. Every difference
+  stays in the ledger (`feeDifferenceCents`), and the day's are totalled in
+  the reconciliation's summary (`ticketFeeDifferenceTotalCents`).
+  `charge.failed` makes that attempt FAILED (and the
+  order, if it was the latest), its hold given back.
+- **Expiry**: the worker (`ticket-order.worker.ts`, every minute, started by
+  `server.ts`; tests call `ticketOrderWorker.runOnce({ now, eventIds })`)
+  gives back the stock of orders unpaid when their hold ran out (PENDING →
+  EXPIRED) and sends confirmation emails that didn't go.
+- **The buyer's email**, once (claimed on the order, then sent with Resend's
+  idempotency key `ticket-order/<id>`): the event, each admitted day's date,
+  time and venue (an online day's meeting link: the buyer is a confirmed
+  guest), each ticket's number and type, a link to the order, and **one PDF**
+  (`ticket-pdf.util.ts`, pdf-lib) with a page per ticket: the event, the
+  type, each admitted day with its venue or "Online", the QR, the number, the
+  buyer's name and "Ticket 2 of 3". Online-only tickets have no QR. Each
+  page ends with the e-velope logo, embedded (never fetched): the email
+  lockup, a byte copy of the frontend's `e-velope-logo-email.png` kept at
+  `assets/brand/e-velope-logo-email.png` in the backend repo, read once per
+  process from the project root (`process.cwd()`, since the built server
+  runs from `dist/` and the file isn't copied there; start the server from
+  the repo root), embedded once per document and drawn 24pt tall in
+  proportion at the bottom left. If it can't be read or embedded, the page
+  says "e-velope" in text instead and the failure is logged once, without
+  the order's details: a ticket is never lost over a logo.
+
+  **A ticket page never overflows.** Every block is measured with the
+  font's own metrics before anything is drawn, and nothing is drawn below
+  the footer's top edge (48pt: the logo at 16 to 40pt, 8pt clear above it).
+  The QR keeps its size (190pt) and place (centred, just below the details);
+  fonts are never shrunk (9pt is the smallest). Long text is cut with "…" at
+  a word's end: the event name at 2 lines, each venue (location and address)
+  at 2, the ticket type, host and buyer at 1. **Days:** up to 3 are listed
+  in full (label, date, time, venue or "Online"). More than 3, or a full
+  list that doesn't fit, is compact:
+  - the venue days' dates: consecutive as "5 days: Mon 1 – Fri 5 Dec" (across
+    months "Mon 29 Dec – Fri 2 Jan"), otherwise a list naming each month
+    once, "Mon 1, Wed 3, Fri 5 Dec"; a list over 3 lines becomes "12 days
+    from Mon 1 Dec – Fri 30 Jan";
+  - the venue once if every venue day shares it, otherwise "Venue details
+    for each day are in your confirmation email and on your order page."
+    (both list every day's venue);
+  - "Plus online sessions: the links are in your email." for online days
+    (an online-only ticket: "Online: the links are in your email.").
+
+  Every block is capped in lines, so the compact layout always fits
+  (`tests/ticket-sales/ticket-pdf-fit.test.ts` reads the drawn positions
+  back from the PDF).
+
+**Tickets at the door** (see "Check-in"): `EVT1.<issuedTicketId>.<signature>`,
+signed like an RSVP pass (`CheckInPassKind TICKET`, `PASS_KIND_RULES.TICKET`).
+The `IssuedTicket` is its own pass: never a `CheckInPass` row. One QR per
+ticket, valid once on each **venue** day its type admitted at checkout
+(`TicketCheckIn`, one per ticket per day). A ticket admits someone while
+`VALID` and its order confirmed (PAID, or a chargeback still open).
+
+**The organiser's sales view and cancelling** (`/api/events/:eventId/ticket-sales/…`,
+the event's admins: `requireEventAdmin`, tenant scoping and the assignment lock):
+
+```
+GET  …/summary → { types: [{ ticketTypeId, name, status, priceCents, quantity, sold, held,
+                   remaining, revenueCents }],
+                   days: [{ eventDayId, label, capacity, sold, held, guests, remaining }],
+                   totals: { sold, revenueCents } }
+GET  …/orders[?status&search&page&pageSize] → { page, pageSize, total, items: [{ id, status,
+       reviewReason, disputeStatus, oversold, buyer: { name, email, phone },
+       items: [{ ticketTypeId, typeName, quantity, unitPriceCents }],
+       amounts: { subtotalCents, feesCents, totalCents, currency }, createdAt, paidAt,
+       tickets: [{ id, number, typeName, label, status, cancelReason, voidedAt,
+                   checkIns: [{ eventDayId, checkedInAt }] }] }] }
+POST …/orders/:orderId/cancel { reason, ticketIds? } → { orderId, emailSent,
+       cancelled: [{ ticketId, number, wasCheckedIn, checkedInDays }] }
+```
+
+`revenueCents` is the organiser's: the ticket price of tickets still valid,
+never the fees. `days`: every live day by date, with the tickets admitting
+it sold and held, the guests attending ("Venue"'s count), and `remaining`,
+the places left for sales (capacity − sold − held − guests, never below 0;
+null when the day has no capacity). Buyers' details are in this view only. **Cancelling** (one
+ticket, some, or the order, a reason required: 422
+`TICKET_CANCEL_REASON_REQUIRED`): the tickets `CANCELLED` (their QR stops at
+once), their places freed, the buyer emailed (which tickets, the reason, and
+that the organiser handles any refund), audited (`TICKETS_CANCELLED`). It
+can't be undone (nothing left: 409 `TICKET_CANCEL_NOTHING_TO_CANCEL`); a
+ticket already checked in can still be cancelled (`wasCheckedIn`). **No money
+moves and Paystack isn't called** (Refunds, version 1).
+
+**Refunds and chargebacks** go through Release 1's handlers
+(`payment-adjustment`, the order matched by any of its references or its
+transaction id): a full `refund.processed` voids every valid ticket
+(`REFUNDED`, places freed, the order `REFUNDED`, `TICKETS_VOIDED`); a partial
+one voids nothing and is alerted for the super admin, who chooses which to
+cancel. A chargeback opened: the order `UNDER_REVIEW` (`DISPUTE`), the
+tickets stay valid; lost: as a full refund (`REVERSED`); won: back to PAID.
+Each tells the organisation's admins (responsible for chargebacks under the
+Terms). e-velope's commission is never returned.
+
+**The invitation purchase path is retired**: `POST /api/rsvp/ticket-quote`,
+an RSVP submit with a `ticketId`, `/api/rsvp/ticket-purchase/retry` and
+`/confirm/:token` answer **410 `TICKET_PURCHASE_RETIRED`**; an invitation
+offers no tickets. `TicketPurchase` rows are kept, readable at
+`/api/ticket-purchases`, and a late success on one is still recorded.
+`scripts/sql/ticket-purchases-check.sql` lists them and every paid private
+event (read-only).
+
+**Reconciliation**: ticket orders' `TICKET_PAYMENT_SUCCEEDED` rows are in the
+daily run like every success; a ticket order whose listed Paystack fee is
+above e-velope's whole transaction charge (a real loss) is a `NEGATIVE_NET`
+mismatch, and the day's fee differences are totalled in the run's summary
+(`ticketFeeDifferenceTotalCents`, `ticketFeeDifferenceCount`). The super
+admin's ledger lists them (`relatedType TicketOrder`).
+
+### Super admin audit log
+
+Every super admin action that changes a tenant's account, or the platform's
+tiers, is recorded (`AdminAuditEntry`, module `src/modules/admin-audit/`):
+who (`actorUserId`, `actorEmail`), which tenant (`tenantId`, null for a
+platform-wide change), what (`action`), when, and the details. Never
+edited or deleted; no foreign keys, so an entry outlives what it names.
+
+- **The service that acts records it** (`adminAuditService.record`), in its
+  own transaction where it has one, with the details only it knows:
+  `TENANT_SUSPENDED`/`TENANT_REACTIVATED`, `CUSTOM_TIER_ASSIGNED`/`REMOVED`
+  (with any subscription confirmed cancelled), `EVENT_RESTORED`,
+  `EVENT_MEDIA_PURGED`, `EVENT_GRANTED` (per tenant) and
+  `EVENT_GRANT_CREATED`, `EVENT_TEMPLATE_CREATED`,
+  `CUSTOM_TIER_REQUEST_UPDATED`, and platform-wide `CUSTOM_TIER_CREATED`/
+  `UPDATED`, `TIER_CONFIG_CREATED`/`UPDATED`, `TIER_AVAILABILITY_CHANGED`,
+  `INVITATION_STARTER_CREATED`/`UPDATED`/`PUBLISHED`/`UNPUBLISHED`/
+  `RETIRED`/`DELETED`/`REORDERED` (the starter's id and name, and what
+  changed; never its document).
+  A new super admin write records its own entry the same way.
+- **Not only super admins**: every step of an organisation's payout account
+  (`PAYOUT_ACCOUNT_*`, see "Ticket sales") is recorded here too, by the
+  Tenant Admin who took it, `system` (the worker) or `email-link` (the
+  cancel link, no sign-in), so the super admin can see who sent an
+  organisation's ticket money where.
+- **Every other super admin write** is recorded by the catch-all
+  (`admin-audit.middleware.ts`, on `/api` before every router): a
+  SUPER_ADMIN's request that isn't a read and succeeds (2xx), unless its
+  service already recorded one, as `API_WRITE` with the method, path,
+  status and the body's field NAMES (never values), against the tenant its
+  path names (an event, a tenant, a user, a guest, a vendor space), else
+  none. Not recorded: `/api/auth`, `/api/terms`, refusals. Written after the
+  response; a failure is reported, never fails the request.
+- **One read is recorded too**, because it shows guests' personal
+  information: opening an event's guest list in the super admin console
+  (`EVENT_GUEST_LIST_VIEWED`, against the event's tenant, details `{ eventId,
+  eventName, page, pageSize, searched }`: whether a search was made, never
+  its words). One entry per view, written before the guests are read, so a
+  view that can't be recorded fails rather than being shown unrecorded. No
+  other read is recorded.
+
+```
+GET /api/admin/tenants/:tenantId/audit-log[?limit=100&before=<createdAt>&beforeId=<id>]
+GET /api/admin/audit-log[?scope=platform&limit&before&beforeId]
+  → [{ id, actorUserId, actorEmail, tenantId, action, details, createdAt }]   newest first; limit at most 500
+```
+
+**Paging is a stable cursor**: newest first by `createdAt`, then `id`, and
+the next page is `before` and `beforeId`, the last entry's `createdAt`
+and `id`: every entry after it in that order, so entries sharing a
+timestamp (a grant to many tenants) are never skipped or repeated.
+`beforeId` without `before`, or empty, is 400. `before` alone still
+works (every entry older than that time) but can skip entries sharing the
+last one's timestamp: the frontend sends both.
+
+### Super admin console
+
+Platform-wide, **read-only** views for the super admin (module
+`src/modules/admin-console/`): the dashboard's numbers, every user, every
+event, and one event's detail and guest list. GETs only; the one thing
+written is the guest list's audit entry ("Super admin audit log"). Anyone
+else gets the global 404 on every route. **The internal e-velope
+organisation is never in them**: not its templates, its users or its
+guests. The per-tenant admin routes (`/api/tenants/:id/…`) are unchanged.
+
+```
+GET /api/admin/stats
+  → { tenants: { total },
+      events: { total, draft, live, finished, cancelled, archived },
+      guests: { total } }
+GET /api/admin/users[?search&tenantId&role&page&pageSize]
+  → Page<{ id, username, email, role, status: 'ACTIVE'|'SUSPENDED'|'ARCHIVED',
+           tenant: { id, name } | null, createdAt, lastSignInAt: ISO | null }>
+GET /api/admin/events[?search&tenantId&status&from&to&page&pageSize]
+  → Page<ConsoleEvent>
+GET /api/admin/events/:eventId
+  → ConsoleEvent without counts, plus { description, hostName, ticketing, coverImageUrl,
+      rsvpDeadline, capacity, updatedAt, eventGrantId,
+      days: [{ id, label, date, startTime, endTime, locationType, location, address, onlineUrl,
+               capacity: number | null, attendingCount }],
+      stats: { invited, accepted, declined, pending, checkedIn, pendingApproval } }
+GET /api/admin/events/:eventId/guests[?search&page&pageSize]      (audit-logged, each view)
+  → Page<{ id, firstName, surname, email, phoneNumber, hostGuestId, pendingApproval,
+           rsvpStatus: 'PENDING'|'ACCEPTED'|'DECLINED' | null, checkedIn,
+           checkIns: [{ eventDayId, checkedInAt }], createdAt }>
+Page<T>      = { items: T[], page, pageSize, total }      page from 1; pageSize 25, at most 100
+ConsoleEvent = { id, name, status: 'DRAFT'|'LIVE'|'FINISHED'|'CANCELLED'|'ARCHIVED',
+  tenant: { id, name }, firstDate, lastDate, visibility, planName, createdAt, archivedAt,
+  counts: { invited, accepted, declined, checkedIn } }
+```
+
+- **Status**: ARCHIVED is any deleted event, whatever it was; the others are
+  live events by their effective status (`resolveEffectiveStatus`): LIVE is
+  published and not yet ended (or without days), FINISHED published with
+  every day ended. The filter is the same rule as a query
+  (`consoleStatusWhere`), judged at the same moment as the response.
+  `status` is any case; an unknown one is 400.
+- **Stats**: tenants are the tenant list's (not internal, not archived);
+  events every tenant's event, archived included (the split adds up to the
+  total); guests every live guest (not archived) of those events, plus-ones
+  and registrations awaiting approval included.
+- **Counts** are in invitations (a plus-one is one): live invitations of live
+  guests, registrations awaiting approval left out; `invited` = accepted +
+  declined + pending; `checkedIn` = checked in on at least one day.
+- **Search** is by words, each matching a field in any case (events: the
+  name; users: name or email; guests: first name, surname, email, phone).
+  `from`/`to` (YYYY-MM-DD) keep events with a live day in that range; `from`
+  after `to` is 400. Newest first (`createdAt`, then `id`).
+- **Last sign-in** is worked out, not stored: the latest of a sign-in code
+  used (verify-otp, `OtpRecord.usedAt`) and a trusted device starting a
+  session (the session exchange, `DeviceToken.lastUsedAt`). A session
+  refresh isn't a sign-in.
+- **A day's capacity and attendingCount** are the organiser's own (see
+  "Venue", `day-capacity.util.ts`): `capacity` null = no limit,
+  always null on an ONLINE day; `attendingCount` is `countAttendingForDays`
+  (the ATTENDING mode: accepted guests plus valid sold tickets, never
+  checkout holds), 0 on a day nobody attends. Numbers only, never who.
+- **planName** is `resolveEventPlan`'s name (`resolveEventPlanName`, the
+  same rules without reading settings, for a page of events at once).
+- **An event's detail and guest list** open an archived event too; a
+  template, or an unknown id, is 404 (and a guest list 404 records nothing).
+  Archived guests are never listed.
 
 ### Reminders
 
@@ -2919,7 +4817,8 @@ not `PUBLISHED`, is `PUBLIC`, or its RSVP deadline has passed.
 The cooldown is claimed atomically when the reminder is queued
 (`Invite.lastRemindedAt`, for the whole batch in one conditional write,
 `claimReminders`) and released for each guest whose reminder failed or was
-skipped (by the email-send worker for an email, in the request for an SMS),
+skipped (by the email-send worker, for an email or a text; a text refused
+before queueing, sms off or a number that can't take one, is never claimed),
 so overlapping requests cannot double-send and a failed send never starts
 it. Every attempt that reached a send, failures included, is written to
 `InviteReminderLog`.
@@ -3281,7 +5180,8 @@ tenant, an event with feedback already given, or with `feedback` off.
 deleted from Cloudinary** (`MEDIA_RETENTION_DAYS`,
 `event/event-media-retention.util.ts`; the sweep is
 `media-retention/media-retention.service.ts`). **Its cover and uploaded
-invitation design go with them** (since 2026-11; before, they were deleted
+invitation design go with them**, and a CANVAS design's images and
+rendered card, which archives that design too (since 2026-11; before, they were deleted
 at once when it was archived): archiving keeps them, so a restore before
 the purge brings the event back as it was; the purge requests the cover's
 and design's StoredFiles made before it began, clears the event's cover
@@ -3420,6 +5320,96 @@ undo are **idempotent**, and refused only on a draft or cancelled event — a
 completed event still accepts corrections. Done by a Tenant Admin or Event
 Admin; there is no door-staff role.
 
+**QR check-in** (behind `qrCheckIn`; `src/modules/check-in-pass/`). Each
+accepted guest and each of their plus-ones gets a **check-in pass** per day
+they said yes to that has a venue (`CheckInPass`; an online day has no
+door, so none). A pass is **only a credential**: whether someone is checked
+in is still the `CheckIn` row above, and a scan writes it through the same
+code as the list (`checkInService.recordArrival`), so the two always agree
+and the list's undo removes either.
+- **The code is a signed string, never a URL**: `EV1.<passId>.<signature>`,
+  HMAC-SHA256 with `CHECKIN_QR_SECRET` of the prefix, kind and pass id,
+  compared in constant time (`check-in-pass-token.util.ts`). The prefix is
+  the version and kind: `EV1` an RSVP pass, `EVT1` a ticket (ticket sales
+  Round B: `EVT1.<issuedTicketId>.<signature>`). The payload is
+  never stored, only rebuilt from the id, so the database alone can't make
+  one. A deployed server refuses to start without the secret
+  (`assertCheckInQrSecretConfigured`, in `server.ts`); each environment has
+  its own. Never log a payload; Sentry masks one (`[checkin-code]`).
+- **Tickets** (ticket sales Round B): a ticket's QR is its `IssuedTicket`,
+  never a `CheckInPass` row, valid once on each venue day its type admits.
+  Its check-in is one `TicketCheckIn` per ticket per day, written by the
+  scan and by the guest list alike (`check-in/ticket-check-in.ts`'s
+  `recordTicketArrival`), and undone by `DELETE
+  /api/events/:eventId/check-in/days/:dayId/tickets/:ticketId`. The day's
+  door list (`GET …/check-in/days/:dayId`) carries `tickets: [{ ticketId,
+  ticketNumber, buyerName, typeName, label, checkedIn, checkedInAt }]`,
+  sorted by buyer name, then order (oldest first), then each ticket's
+  position in its order (`indexInOrder`), so a buyer's tickets read 1, 2, 3
+  (never by the random ticket number), and
+  `ticketCounts: { valid, arrived }` beside the guests; `POST
+  …/check-in/days/:dayId { ticketId }` checks one in (`CheckInResult` then
+  has `ticket`, and `guest` null; 422 `TICKET_CANCELLED` or
+  `TICKET_WRONG_DAY`). A scan's `person` for a ticket: `guestId` null, the
+  buyer's name, `detail` "Ticket 2 of 3 · General", `ticketId`,
+  `ticketNumber` (all three null for a guest). A ticket cancelled, refunded
+  or charged back is RED `TICKET_CANCELLED` ("This ticket has been
+  cancelled."); another day, or an online one, `WRONG_DAY` naming its days.
+  The RSVP reconcile only ever revokes RSVP passes. A paid public event
+  issues no RSVP passes, and an old one found there is revoked at its scan.
+- **One active pass per person per day**, by a partial unique index; a pass
+  is never edited except to REVOKED (`revokedAt`, `revokeReason`) and never
+  deleted. Who a pass admits is decided in one place,
+  `check-in-pass-kinds.ts`, for issuing and scanning alike.
+- **Issuing** reconciles the whole party (the guest and their plus-ones)
+  under a lock on the guest's row: after RSVP submit, registration,
+  approving or declining one, and removing or restoring a guest or an
+  invite; and lazily when the guest's page asks
+  (`POST /api/rsvp/passes { token }`, refused exactly as the invitation is),
+  which is how guests who accepted earlier get theirs. **The page reads
+  before it writes**: it compares the active passes with the RSVP as it is
+  (people, days with a venue, approval and removal, the plan setting) and
+  takes the lock only when something is missing or out of date, re-reading
+  under it; an unchanged load writes nothing. Every other trigger above
+  reconciles at once. Inside the lock the party is read as flat queries,
+  never a nested `select`/`include`: inside an interactive transaction
+  Prisma loads relations in parallel on its one connection, which pg
+  deprecates (see Known gaps). A pass still wanted
+  keeps its code; anything else is revoked (a decline, other days, a
+  replaced plus-one: plus-ones are new rows on each RSVP edit, so their
+  codes change). Removed, archived, pending or declined guests, cancelled
+  and draft events have none. The reconcile never fails the write it
+  follows; **a scan re-checks the pass against the RSVP** anyway, and
+  revokes one found out of date.
+- **Scanning** (`POST /api/events/:eventId/check-in/scan { eventDayId,
+  payload }`, organisers and their assigned members, 900 per 5 minutes per
+  user) always answers 200 with GREEN (checked in), AMBER (already, with
+  the time in South African time and who) or RED with a reason: `INVALID`,
+  `INVITATION_LINK` (the guest showed their invitation's QR, its link:
+  <FRONTEND_BASE_URL>/rsvp?token=… or a text's /r/<code>, on any
+  e-velope.co.za host, with or without a scheme; recognised by shape only,
+  never looked up, so a real, another event's and a made-up token answer
+  identically and nobody is checked in or named; `invitation-link.util.ts`),
+  `REVOKED` ("This code is no longer valid.": nobody holds a pass for that
+  person and day now), `REPLACED` ("This code has been replaced. …": the
+  same person holds a newer one: the guest's own pass for that day, or for
+  a plus-one their own row's, or else the party bringing at least as many
+  plus-ones that day as were replaced together with this one, since a
+  plus-one is a new row on each RSVP edit; neither names anyone),
+  `WRONG_EVENT` (naming nothing about the other event),
+  `WRONG_DAY` (naming the code's day), `EVENT_CANCELLED`, `NOT_ALLOWED`
+  (any event the scanner can't see, the same as one that doesn't exist).
+  Never the guest's email, phone or answers. `table` is null until there
+  is a seating plan.
+- **An event selling tickets** (a paid public event, while `ticketing` is
+  on) issues no RSVP passes: the ticket will be the pass (ticket sales Round
+  B), and passes issued before sales were switched on are revoked on the
+  next reconcile (`NO_LONGER_VALID`). A paid private event from before
+  2026-11 keeps them.
+- **Plan setting `qrCheckInEnabled`**, on for every tier and custom tier.
+  Off for an event's plan: no pass is issued or shown, and a scan is 403
+  `QR_CHECK_IN_UNAVAILABLE`. The guest-list check-in never depends on it.
+
 ### Sign-up: the organisation address
 
 The organisation's address (`Tenant.slug`, unique across every tenant,
@@ -3497,37 +5487,453 @@ accept per token hash and per IP (failures only).
 ### Invitation designs
 
 An event has at most one active `InvitationDesign` (a partial unique
-index in its migration, since Prisma can't express one): a **TEMPLATE**
-(a frontend-defined template, `templateId` + `templateVersion`, plus the
-organiser's `overrides`) or an **UPLOAD** (an image in the event's own
-Cloudinary folder). Switching kind rewrites the same row. Guests get it
-as `design` on `GET /api/rsvp/validate/:token`, through the explicit
-projection in `invitation-design-guest.util.ts`.
+index in its migration, since Prisma can't express one): an **UPLOAD** (an
+image in the event's own Cloudinary folder) or a **CANVAS** design (the
+organiser's own, made in the editor; below). Switching kind rewrites the
+same row; a CHECK constraint keeps each kind's columns and nothing else
+(`20261126090000_canvas_designs`). Guests get it as `design` on
+`GET /api/rsvp/validate` and **nowhere else** (the public event view has
+never sent it), through the explicit projection in
+`invitation-design-guest.util.ts`.
 
-**The font allowlist exists in both repos and must always change
-together.** The backend copy is `INVITATION_FONT_ALLOWLIST`
-(`src/modules/invitation-design/invitation-design-fonts.ts`, canonical);
-the frontend holds an exact copy. Change the backend first, then the
-frontend, in the same piece of work. A font the frontend offers but the
-backend lacks is a 422 on save; one the backend allows but the frontend
-never loads falls back to a system font on a guest's card. Every entry
-must be a Google Fonts family, spelled as Google spells it. A template
-that uses a new font adds it here first. Removing a font breaks re-saving
-every design that already uses it.
+**CANVAS is the design system** (EG-64): the editor, its starter designs and
+its card. It is the only one: the old template engine (kind TEMPLATE,
+frontend-drawn templates with the organiser's overrides) was removed from
+the code in 2026-11. An UPLOAD is the organiser's own finished image, not a
+design system.
 
-**No free-form CSS, ever.** An override is
-`{ elements: { [elementId]: { color?, backgroundColor?, fontFamily?,
-fontSize?, text? } } }` and nothing else: colours `#rrggbb` only, fonts
-from the allowlist, `fontSize` a number within the global range, `text`
-plain and bounded. Every unknown key, at any level, is a 422 and never
-silently dropped. A new styleable property is a new named, validated
-key, never a pass-through string.
+**The retired kind, until the clean-up migration.** The database still has
+the TEMPLATE enum value and its columns (`templateId`, `templateVersion`,
+`overrides`), and `dragDropBuilder` on `SubscriptionTierConfig` and
+`CustomTier`, until the clean-up migration drops them (branch
+`chore/design-cleanup-migration`, deployed after the code, once
+`scripts/sql/design-cleanup-check.sql` has been run on each environment).
+Until then no code reads them, and:
+- **saving kind TEMPLATE is 422 `DESIGN_KIND_RETIRED`**, on every plan;
+- **a stored TEMPLATE row is no design**: every read of an event's design
+  matches `ACTIVE_DESIGN` (`design-kinds.ts`: UPLOAD and CANVAS only), so
+  guests get `design: null`, the organiser's GET shows nothing, duplication
+  doesn't copy it, emails and link previews go without it, and a save
+  archives it and writes a new row.
 
-**Template versions never change once saved.** A saved design pins
-`templateId` + `templateVersion`; the frontend must keep rendering every
-version it has ever shipped exactly as it was, because saved overrides
-name element ids and assume that version's layout. A changed layout is a
-new version number, never an edit to an existing one.
+**The security allowlist is one file**, `design-allowlist.json` (see
+"Invitation designs: the allowlist file"). **Any change to what a design
+may contain (an element, a key, an attribute, a style property, a font, a
+cap, a value's shape) starts there**, backend first, then the frontend's
+copy, in the same piece of work. The frontend's editor
+(`design-editor/engine/design-rules.ts`) and guest page cleaner
+(`shared/design-svg/guest-design-svg.ts`) build their rules from that copy,
+so changing the copy changes both; one copy missed means the editor saves
+what the server refuses, or the guest page strips what the server kept.
+
+**On a CANVAS invitation, the guest portal takes the seal's colour**
+(frontend `features/public/rsvp/guest-theme/guest-theme.ts`). Everything on
+the guest's page that would be the brand blue is drawn in shades of
+`sealColor` instead, worked out to stay readable (WCAG 2.2): **text 4.5:1**,
+**fills and borders 3:1** against what they sit on, with the ink on a fill
+at 4.5:1. A seal colour that can't carry the page (too light, or with no
+colour left once darkened to 4.5:1) falls back to **`envelopeColor`** by the
+same test, then to **the brand blue** (no override at all). An UPLOAD, no
+design, or designs switched off: the brand blue. **e-velope's own brand
+marks keep their colours** (`--eg-brand-*` is never overridden). **The
+public event page stays brand blue**: it never receives the design (see
+above).
+
+### Invitation designs: CANVAS (the editor)
+
+The organiser designs freely in the browser (Fabric.js 7.4, in a 4:5
+1080 × 1350 or 9:16 1080 × 1920 card). A save sends three things: the
+**design document** (Fabric's JSON, the organiser's only), an **SVG** of
+the card (what guests see, cleaned here) and a **rendered card** (PNG or
+WebP, for email and share previews, uploaded first). Module
+`src/modules/invitation-design/` (`canvas-*.ts`).
+
+**The plan setting `invitationDesignsEnabled`** (`SubscriptionTierConfig`
+and `CustomTier`; Elevate on, Spark and Celebrate off, custom tiers off
+unless a super admin switches it on; off on a tier with no row), read
+from the EVENT's plan (`resolveEventPlan`), so a Large Event Pass
+(Elevate's settings) has it and a Small or Standard one (Celebrate's)
+doesn't. Saving a CANVAS design and signing its uploads need it: without
+it, **403 `INVITATION_DESIGNS_NOT_ON_PLAN`** (a plan refusal, like every
+tier refusal; see "Errors"), worded by
+`tierRefusalMessage` ("The Spark plan doesn't include invitation designs.
+Upgrade your plan to design your own invitation."; a custom tier's name
+with the contact wording; the free-trial wording while `payments` is off).
+**Reading and resetting never need it.** After a downgrade the saved
+design stays: guests keep seeing it, the organiser's GET shows it with
+`editable: false` and that message as `notEditableReason`, saving is
+refused and resetting to default works. An UPLOAD isn't gated.
+
+**The document** (`canvas-document-validation.util.ts`) is an allowlist
+over Fabric's own `toObject` output: `{ version, objects, background?,
+backgroundImage? }`, objects of type `Textbox` (text), `Image`, `Rect`,
+`Circle`, `Line`, `Path` (icons and illustrations), and `Group` only with
+`egRole: 'rsvpButton'` (the RSVP button: shapes, an icon among them, and
+one label; at most one). Every key Fabric writes is
+listed with a fixed type and range, the ones the editor doesn't use pinned
+to Fabric's harmless default (`shadow: null`, `filters: []`, empty `styles`,
+`globalCompositeOperation: 'source-over'`, no text `path` or `clipPath`), plus the
+editor's `egId`, `egLabel`, `egSource`. Anything else, an unknown key
+anywhere included, is a 422 naming it, never dropped (the document is
+stored as sent). Colours `#RRGGBB` only (Fabric's untouched default fill
+`rgb(0,0,0)` is accepted on an image, line or group, which never paint
+it); fonts only the ten below; text drawn at least **36 units** (12px on a
+360px card: `fontSize` times its scale and its group's); images only by URL,
+and only this event's own DESIGN_ASSET files in our Cloudinary account
+(`<env>/t/<tenant>/e/<event>/design-asset/<uuid>`, no transformation or
+query). **Limits** (the allowlist file's `caps`): 100 elements (the
+button's parts and a background image count), 10 images, 200 KB
+serialised. The element types, their keys and each key's rule are the
+file's `document` section. Contrast is the editor's job (it
+warns); the server doesn't check it. `hasRsvpButton` is worked out from
+the document, never sent.
+
+**Paths** (`canvas-path.util.ts`, one rule for the document and the SVG).
+A `Path` has the common keys and its drawing, `path`, in Fabric's form:
+`[["M", 20, 0], ["C", 31, 0, 40, 9, 40, 20], ["Z"]]`, one command per
+segment, each only a standard command, either case (M, L, T with 2
+numbers; H, V with 1; C with 6; S, Q with 4; A with 7; Z with none) and
+exactly its finite numbers; nothing else (422 `DESIGN_PATH_INVALID`, also
+for a Path with no `path`). Each path's drawing is at most **20 KB**
+serialised (422 `DESIGN_PATH_TOO_LARGE`), and every path counts towards the
+100 elements. Fill and stroke are hex only, as for every shape. In the
+SVG, a `d` is kept only on a `<path>`, only when it is commands and
+numbers (spaces and commas between them) starting with a command, at most
+20 KB: anything else, `url()`, `javascript:` or any other text included,
+is stripped and logged as `attribute:d`.
+
+**The SVG is untrusted and cleaned before it is stored**
+(`canvas-svg-sanitiser.util.ts`): DOMPurify on jsdom, as an allowlist,
+parsed with the HTML parser (the one the guest page inlines it with; a
+DOCTYPE's entities are never expanded), only the single root `<svg>` kept.
+What it keeps is the allowlist file's `svg` section. Elements: svg, g, defs, clipPath, linearGradient, radialGradient, stop,
+rect, circle, ellipse, line, polyline, polygon, path, text, tspan, image;
+a removed element goes with its content. Never: script, style,
+foreignObject, use, a, iframe, animation elements, filters, patterns,
+masks, any `on*` handler, javascript: or data: URLs, any external
+reference. Every kept attribute value is checked: `url()` only as
+`url(#id)` within the SVG, transforms only as numbers, a path's `d` only
+path commands and numbers (above), `style` only known
+paint and text properties with the same values, `font-family` only one of
+the ten (no `@font-face`, no font URLs), `href`/`xlink:href` only on an
+`<image>` and only one of the document's own image URLs, and
+`data-evelope-action="rsvp"` only on a `<g>` (the RSVP button's, exactly
+once when the document has a button, never otherwise; the guest page turns
+it into the real RSVP link). Stripping is not a refusal: the cleaned SVG is
+stored and the KINDS stripped are logged (`element:script`,
+`attribute:on*`, `style:fill`), never the content. Refused (422): not one
+`<svg>`, a viewBox other than the format's (`0 0 1080 1350` or
+`0 0 1080 1920`), over **300 KB** cleaned (1 MB as sent), or an RSVP
+marker that doesn't match the document.
+
+**The rendered card** (DESIGN_RENDER) is an upload made before the save,
+checked with Cloudinary's own figures (an `explicit` call at save): PNG or
+WebP, exactly 1080 wide and the format's height (422
+`DESIGN_RENDER_INVALID`), at most 5 MB (422 `DESIGN_RENDER_TOO_LARGE`,
+requested for deletion). Sent back unchanged, it isn't measured again.
+**Images** (DESIGN_ASSET) are uploads too, at most 10 MB, WebP, JPG or PNG
+(the browser shrinks them to 1600px WebP first), kept 7 days unsaved
+(see "Storage"; the frontend explains `UPLOAD_NOT_FOUND` when one has
+gone). Both go through
+`acceptUpload` like every upload (422 `UPLOAD_NOT_FOUND` for one that
+isn't this event's), are attached in the save's transaction under the
+event's write lock, and what the design stops using is requested for
+deletion in it (see "Storage").
+
+**Fonts: the self-hosted ten** (all SIL Open Font License), Fraunces,
+Inter, Poppins, Playfair Display, Cormorant Garamond, Montserrat, Lora, DM
+Serif Display, Great Vibes, Dancing Script: the allowlist file's `fonts`
+(read as `CANVAS_FONT_ALLOWLIST`, `canvas-design.constants.ts`). They are
+the only fonts a design may use. Every entry is spelled as Google Fonts
+spells it; removing one breaks re-saving every design that uses it.
+
+The routes (behind `invitationDesigns`, `requireEventAdmin`, tenant-scoped):
+
+```
+GET    /api/events/:eventId/invitation-design
+       → 200 { data: null | <the design row> & { pngUrl, editable, notEditableReason } }
+         (the document included; pngUrl and notEditableReason null when not CANVAS)
+PUT    /api/events/:eventId/invitation-design
+       { kind: 'CANVAS', format: '4:5' | '9:16', document, documentVersion (whole, ≥ 1),
+         svg, pngPublicId, envelopeColor: '#RRGGBB', sealColor: '#RRGGBB', altText (1–300) }
+       or { kind: 'UPLOAD', imageUrl, cloudinaryPublicId, width, height, altText? }
+       → 200 the same shape as GET
+       { kind: 'TEMPLATE', ... } → 422 DESIGN_KIND_RETIRED (any plan); another kind → 422
+DELETE /api/events/:eventId/invitation-design     → 200 { data: null }   (reset to default: archived, any plan)
+POST   /api/events/:eventId/invitation-design/canvas-upload-signature
+       { purpose: 'ASSET' | 'RENDER' } → 200 the usual upload signature (60 / 5 min per user)
+```
+
+Guests get, for a CANVAS design, exactly `{ kind: 'CANVAS', format, svg,
+pngUrl, altText, envelopeColor, sealColor, hasRsvpButton }`: never the
+document (the guest read doesn't even load it). A cancelled event's
+design can't be saved or reset (409), as before.
+
+### Invitation designs: starter designs
+
+Organisers don't face a blank canvas: the super admin makes **starter
+designs** in the same editor and publishes them (module
+`src/modules/invitation-starter/`, `InvitationStarter`,
+`20261127090000_invitation_starters`). An organiser picks one and gets
+**their own copy**, fully editable: nothing is locked, and the starter is
+never referenced by a design, so editing, retiring or deleting a starter
+never touches a design made from it.
+
+**A starter is a CANVAS design without an event**: name (1–60 characters),
+a category (WEDDING, BIRTHDAY, KIDS_PARTY, GRADUATION, BABY_SHOWER,
+CORPORATE, NETWORKING, RELIGIOUS, YEAR_END, OTHER), a format, and the
+design columns a CANVAS design has (document, documentVersion, cleaned
+SVG, `hasRsvpButton`, its preview, envelope and seal colours, alt text),
+`sortOrder`, `publishedAt`, `createdById`/`updatedById`. **Statuses:**
+DRAFT (made by create, unfinished allowed), PUBLISHED (organisers see it),
+RETIRED (out of the pickers, kept). Publish: DRAFT → PUBLISHED, sets
+`publishedAt` (never cleared). Unpublish: PUBLISHED or RETIRED → DRAFT.
+Retire: DRAFT or PUBLISHED → RETIRED. Another move is 409
+`INVITATION_STARTER_STATUS_CONFLICT`.
+
+**Checked by Round 1's own code, unforked**: the document validator
+(`assertValidCanvasDocument`), the SVG cleaner and the rendered-card checks
+(`canvas-render.util.ts`). The only difference is **where its images may
+come from**: the validator takes the owner's asset folder
+(`CanvasImageContext`), a design's event folder (`designImageContext`) or
+the starter's own (`<env>/platform/starters/<starterId>/asset`). So a
+starter can use only its own images (never another starter's or an
+event's), and an event's design can never use a starter's. **Publishing**
+needs the design, the preview, both colours and the alt text (422
+`INVITATION_STARTER_INCOMPLETE` naming what's missing) and checks the
+design again as saved: the document passes, the stored SVG cleans with
+nothing to strip, and every image and the preview are the starter's saved
+files.
+
+**Its files are the platform's**: StoredFile kinds STARTER_ASSET (an image,
+10 MB, WebP, JPG or PNG) and STARTER_RENDER (the preview: PNG or WebP,
+1080 × the format's height, 5 MB), signed through `signUpload` and saved
+through `acceptUpload` like every upload, with `starterId` set, no event,
+and the **internal e-velope organisation** as their tenant (StoredFile needs
+one; `tenantRepository.findInternal()`, the organisation that holds event
+templates). A new kind for the preview, not DESIGN_RENDER: a DESIGN_RENDER is
+an event's (signing, event deletion, the purge and duplication all find it
+by its event). An unsaved STARTER_ASSET gets the design images' 7 days. A
+save releases what the design stops using (as for a design). **Retiring
+keeps every file** (its preview still shows in the super admin's list).
+**Deleting** is only for a starter never published (409
+`INVITATION_STARTER_WAS_PUBLISHED` otherwise: retire it, so the audit trail
+stays); its files go with it.
+
+**Picking a starter** copies each of its images into a **new DESIGN_ASSET
+file of the organiser's event** (`storedFileService.copyFile`, the event
+named on the row at once, uploaded by the organiser, unsaved: the 7-day
+window, then the event's own rules once saved) and returns its document
+with every image URL now the copy's. **Nothing is saved**: the organiser
+edits it and saves through the CANVAS save, which checks the copy like any
+design. A draft, retired or unknown starter is 404
+`INVITATION_STARTER_NOT_FOUND`; one whose image is gone, 409
+`INVITATION_STARTER_UNAVAILABLE` (the copies made so far released).
+
+```
+Super admin (global 404 for anyone else; every change audit-logged, INVITATION_STARTER_*):
+GET    /api/admin/invitation-starters[?status&category&format]   → [StarterSummary]  (by sortOrder; 400 for an unknown filter)
+GET    /api/admin/invitation-starters/:id                        → StarterSummary & { document, documentVersion, svgMarkup, previewPublicId }
+POST   /api/admin/invitation-starters   { name, category, format, envelopeColor?, sealColor?, altText? }  → 201 the same   (a DRAFT, last in order)
+PUT    /api/admin/invitation-starters/:id
+       { name?, category?, envelopeColor?, sealColor?, altText?,
+         document, documentVersion, svg, previewPublicId, format? }   (the design whole or not at all; format only with it)
+POST   /api/admin/invitation-starters/:id/publish | /unpublish | /retire   → the starter
+DELETE /api/admin/invitation-starters/:id                        → { data: null }    (never published only)
+PUT    /api/admin/invitation-starters/order   { starterIds: every starter, once, in order }  → [StarterSummary]
+POST   /api/admin/invitation-starters/:id/upload-signature   { purpose: 'ASSET' | 'PREVIEW' }  → the usual signature (60 / 5 min)
+StarterSummary = { id, name, category, format, status, sortOrder, publishedAt, previewUrl, envelopeColor,
+  sealColor, altText, hasDesign, hasRsvpButton, createdById, updatedById, createdAt, updatedAt }
+
+Organisers (behind invitationDesigns; event admins):
+GET  /api/invitation-starters[?category&format]   → [{ id, name, category, format, previewUrl, envelopeColor, sealColor }]
+     published only, by sortOrder; EVERY plan (the frontend shows them locked without invitationDesignsEnabled)
+POST /api/events/:eventId/invitation-design/from-starter   { starterId }
+     → { starterId, name, format, document, documentVersion, envelopeColor, sealColor, altText }
+     needs the plan setting (403 INVITATION_DESIGNS_NOT_ON_PLAN); 20 / 5 min per user; saves nothing
+```
+
+**Moving starters between environments: the export bundle** (the frontend's
+`features/admin/starters/starter-bundle.ts`). A starter travels as one JSON
+file with everything the design needs and nothing about where it came from:
+
+```
+{ "kind": "e-velope-starter", "bundleVersion": 1,
+  "name", "category", "format", "documentVersion",
+  "document": { Fabric's document, each Image's src "bundle-image:<place>" },
+  "envelopeColor", "sealColor", "altText",
+  "images": { "<place>": "data:image/webp|png|jpeg;base64,..." } }
+```
+
+- **No ids** (the starter's, its people's or its elements') **and no URLs**
+  (storage or environment). Each image travels as its bytes, a data URL keyed
+  by its place in the document (`objects.<n>`, from 0, or `backgroundImage`).
+  Any other key is refused.
+- **Import creates a DRAFT and never publishes.** The super admin checks it
+  in the editor and publishes it through the ordinary publish (and its
+  checks). The images are uploaded as the new starter's own STARTER_ASSET
+  files through the ordinary signed uploads, and the preview is rendered
+  again, so the backend sees an import as any super admin save.
+- **The bundles live in the frontend repo's `design/starters/`** (one
+  `.json` per starter beside its preview `.png`, and a README), and are
+  **imported per environment by the super admin** (dev, staging and
+  production each hold their own starters; nothing copies them between
+  databases).
+- The editor's tests render with `canvas`, so the frontend's `package.json`
+  approves **`canvas@3.2.3`'s install script in `allowScripts`**. A new
+  `canvas` version needs its entry updated, or its install script won't run
+  and the editor's tests fail.
+
+### Link previews and share links
+
+**When an e-velope link is pasted into WhatsApp, iMessage, Google Messages or
+social media, the app fetches the page behind it** and shows its image and
+title. Preview tools read only what the link's own host returns and run no
+script. The frontend is a single-page app on Firebase Hosting (every path
+rewritten to `index.csr.html`, only the marketing pages prerendered, no
+functions), so a link there can only show the site's default preview. So
+**share links are served by this server on a share host**
+(`SHARE_BASE_URL`), which answers each one with the event's preview and
+sends the person on to the frontend (module `src/modules/share-preview/`).
+
+**`SHARE_BASE_URL`** (`shared/utils/share-url.util.ts`, its only reader):
+the share host's origin, e.g. `https://go.e-velope.co.za`. Unset or blank:
+every link is today's frontend link, unchanged. Set to anything but an
+origin (a path, query, credentials, not http(s)) stops the app at load
+(`assertShareUrlConfigValid`, `app.ts`). Each environment has its own:
+
+| Environment | `SHARE_BASE_URL` | Its Render service |
+|---|---|---|
+| Production | `https://go.e-velope.co.za` | the production API |
+| Staging | `https://staging.go.e-velope.co.za` | the staging API |
+| Dev | `https://dev.go.e-velope.co.za` | the dev API |
+
+**Which links use it** (every share link the backend builds):
+
+| Link | With `SHARE_BASE_URL` | Without (today) |
+|---|---|---|
+| A text's short link (invitations, reminders) | `<share>/r/<code>` | `<frontend>/r/<code>` |
+| A public event's link (`GET /api/events/:id/share-link`, `POST …/regenerate`) | `<share>/e/<shareToken>` | `<frontend>/register?token=<shareToken>` |
+
+Emails keep the frontend's `/rsvp?token=` link and its QR code. A
+`www.e-velope.co.za/r/<code>` link already sent keeps working as it does,
+without the event's preview. The Memory Hub's share link is built by the
+frontend (`/memories/<token>`) and isn't a share-host link yet.
+
+**The routes** (at the root, not under `/api`: they are the links people
+paste; public, no session):
+
+```
+GET /r/:code         a text's short link   → sent on to <FRONTEND_BASE_URL>/r/<code>
+GET /e/:shareToken   a public event's link → sent on to <FRONTEND_BASE_URL>/register?token=<shareToken>
+```
+
+Each answers a small HTML page: `og:title`, `og:description`, `og:url`
+(the link as shared), `og:image` with `og:image:secure_url`, `:type`,
+`:width`, `:height` and `:alt`, `twitter:card` `summary_large_image` and the
+twitter title, description and image, then a meta refresh (`0;url=`), a
+script (`location.replace`) and a plain link to the frontend page, so a
+person barely notices. The frontend page then does exactly what it does
+today (the `/r/:code` page swaps the code for the token).
+
+**The image**, first that exists, 1200 × 630, JPEG with automatic quality
+through a Cloudinary transformation (well under the ~300 KB above which
+WhatsApp shows no image):
+1. **the design's rendered card** (CANVAS, its StoredFile ATTACHED, while
+   `invitationDesigns` is on), **padded, never cropped**, onto 1200 × 630 in
+   the design's envelope colour, so the whole portrait card shows:
+   `c_pad,w_1200,h_630,b_rgb:<envelope>,f_jpg,q_auto`;
+2. else **the event's cover image**, only one of ours (its URL exactly its
+   public id's delivery URL in this account), **cropped to fill** with
+   automatic focus: `c_fill,g_auto,w_1200,h_630,f_jpg,q_auto`. An externally
+   hosted cover is left out;
+3. else **the e-velope default**, the frontend's
+   `/brand/e-velope-og-image.png` (1200 × 630 PNG, made by `npm run
+   brand:assets`).
+
+Built from public ids (which hold only tenant and event ids), **never with a
+code or token in an image URL**.
+
+**The words.** The title is the event's name. The description: for a text's
+link, "<host> invites you" ("You're invited" without a host of its own, or
+when the host is the event's name); for a public event, its first live
+day's date and venue ("Online" for an online day). **Never a guest's name,
+contact details or answers**, even on a personal invitation's link: the
+lookups (`share-preview.repository.ts`) select the event's columns only,
+never the guest.
+
+**Links that name no live event** (an unknown or malformed code, a removed,
+pending or declined guest's or an archived invite's code, a cancelled,
+draft or archived event, a public event's link that is no longer public, or
+`publicEvents` off) get **the default preview with a neutral title**
+("e-velope | Make it Memorable"), identical for all, and the same redirect,
+where the frontend answers as it does today.
+
+**Safety.** Every value is escaped (`escapeHtml`), and the redirect reaches
+the script as JSON with `<` escaped; the response's
+`Content-Security-Policy` allows only its own script, by a per-response
+nonce. `Cache-Control: public, max-age=300` (the page holds nothing about a
+guest), `X-Robots-Tag: noindex`, `Referrer-Policy: no-referrer`. Neither the
+code nor the token is logged: a failed lookup is logged and reported as its
+error's name only (a database error's text can quote the query), and the
+Sentry scrubber masks `/r/<…>` and `/e/<…>` as a path or after a host. **Rate
+limits never refuse a person:** over 600 a 5 minutes per IP
+(`sharePreviewLimiter`), or 30 links that named no live event per IP per 15
+minutes (`sharePreviewFailureLimiter`, as the short-link lookup's, so a
+preview is never a faster way to test codes), the answer is a 429 with the
+default preview, looked up from nothing, not cached, still sending the
+person on.
+
+**Setting it up per environment:** a DNS `CNAME` from the share host to the
+Render service (`go` → the production service's `onrender.com` address;
+`staging.go` and `dev.go` likewise), the host added as a Custom Domain on that
+Render service (Render issues its certificate), then `SHARE_BASE_URL` set on
+that service. Set the variable last: until it is set nothing changes, and set
+before the domain resolves, new texts would carry a link that doesn't open.
+
+### Invitation designs: the allowlist file
+
+**What a CANVAS design may contain is one JSON file,
+`src/modules/invitation-design/design-allowlist.json`** (canonical here).
+The frontend keeps a **byte-identical copy**, like this file: change the
+backend copy first, then copy it over unchanged, in the same piece of
+work; never edit only one. Check with `cmp` on the two files, or compare
+their SHA-256 (`shasum -a 256`, `Get-FileHash`): no difference means in
+sync. If you find the two differ, say so before relying on either. (Git
+may check a file out with CRLF line endings on Windows: compare copies
+checked out the same way.)
+
+It holds:
+- `formats`: the width and each format's height (`4:5` 1350, `9:16` 1920).
+  The format names are also pinned in code and by the database's CHECK, so
+  a new format needs a migration first.
+- `fonts`: the ten fonts (see "Invitation designs: CANVAS").
+- `caps`: `elements`, `images`, `documentBytes`, `svgBytes` (cleaned),
+  `svgInputBytes` (as sent), `pathBytes`, `minTextUnits`.
+- `document`: the top-level keys, `commonKeys`, each element type's own
+  keys (`elements`), and the RSVP button (`rsvpButton`: its type, role,
+  most parts and part types, and keys). A key's rule is a named rule,
+  `{ "number": [min, max] }`, `{ "oneOf": [...] }` or
+  `{ "plainText": maxCharacters }`.
+- `svg`: the elements kept, the elements always removed
+  (`forbiddenElements`), every attribute kept with its rule, and every
+  style property kept with its rule.
+- `valueRules`: the rules that need code (the colour, Fabric version, id,
+  dash array, path data and image URL checks for the document; the safe
+  value, namespace, id, transform, paint, clip reference, font, path data,
+  image link and RSVP marker checks for the SVG), **named and described
+  there as documentation**, implemented in
+  `canvas-document-validation.util.ts`, `canvas-svg-sanitiser.util.ts` and
+  `canvas-path.util.ts`.
+
+The document validator (`createCanvasDocumentValidator`) and the SVG cleaner
+(`createCanvasSvgCleaner`) build their configuration from it, through
+`design-allowlist.ts`, which checks the file's shape at load. **A broken
+file stops the app** rather than loosening a check: a missing or
+non-numeric cap, an unknown section, a format the database doesn't allow,
+a rule name the code doesn't implement, or a documented rule the code
+lacks. A new value rule is code first (backend and frontend), then its
+name in the file.
 
 ### Dates
 
@@ -3655,8 +6061,9 @@ Signals and explicit `(input)` handlers, as above; not the Forms API.
 
 - **Rules** (`rules.*`): required, email (the backend's own pattern),
   phone (the backend's own check: same `libphonenumber-js` version, pinned
-  in both repos; a local `082…` number gets the backend's "missing a
-  country code, use +27…" message), whole number / number range,
+  in both repos; since 2026-11 the backend reads a number without a
+  country code in the selected country, ZA by default, and the frontend
+  rule doesn't follow yet: see Known gaps), whole number / number range,
   maximum and minimum length, pattern, matches, date and time order
   (`after`, `notAfter`, `notBefore`), and custom. A form is a list of
   field checks (`field()` for a value it owns, `check()` for one held
@@ -3695,6 +6102,26 @@ Signals and explicit `(input)` handlers, as above; not the Forms API.
   with `inputmode="numeric"`, so a typo reaches the rule instead of the
   browser silently turning it into blank.
 
+### Accessibility: boundaries people must see
+
+**Anything a person needs to see as a boundary has at least 3:1 contrast
+against what is beside it** (WCAG 2.2, 1.4.11 non-text contrast), app-wide:
+dividers, panel and card edges, inputs, buttons. Against both sides: a
+card's edge against the card and against the page behind it. `--eg-border`
+(1.2:1) is a soft hairline for decoration only, never the one thing that
+shows where something starts. The design editor added three tokens for this
+(the frontend's `src/styles.css`, light theme; the dark theme redefines each
+to keep the same ratios):
+
+| Token | Light | Why |
+|---|---|---|
+| `--eg-line-strong` | `#6E7384` | A boundary that must be seen: 4.7:1 on white, 4.0:1 on `--eg-workspace` |
+| `--eg-workspace` | `#E9ECF2` | The grey behind a card being edited, so the card reads as a card |
+| `--eg-card-edge` | `#4A4E5C` | The edited card's edge: 7.0:1 on `--eg-workspace` |
+
+A new boundary uses one of these (or another token measured at 3:1 on both
+sides in both themes), never `--eg-border`.
+
 ### Brand
 
 The public brand is **e-velope** (website: e-velope.co.za; tagline:
@@ -3730,7 +6157,11 @@ receive one, open yours.
   e-velope reference per screen is plenty.
 - **Product wording is neutral about who the event is for:** never
   mention year-end functions, companies or any target audience in the
-  product; targeting belongs in marketing. Custom RSVP questions are
+  product; targeting belongs in marketing. **Year-end functions are never
+  mentioned in product or marketing wording**, so e-velope never feels
+  seasonal. That rule covers wording only: **starter designs may be
+  seasonal**, in their category and their content (a Year-end or Christmas
+  starter is fine). Custom RSVP questions are
   called 'Additional fields' in all user-visible text.
 
 **Logo files** live in the frontend's `public/brand/`. Frontend code
@@ -3743,7 +6174,7 @@ lettering is outlined to paths, so no file depends on a font.
 
 | File | What | Used by |
 |---|---|---|
-| `e-velope-logo.svg` | The icon: envelope and wax seal, square | Wedding template footer mark; source of the app icons and email seal |
+| `e-velope-logo.svg` | The icon: envelope and wax seal, square | Source of the app icons and email seal |
 | `e-velope-logo-white.svg` | The icon in white | Dark backgrounds (nothing uses it yet) |
 | `e-velope-lockup.svg` | Icon beside the word "e-velope" | Site header and footer (light), tenant and admin shells |
 | `e-velope-lockup-white.svg` | The lockup in white | Site header and footer in dark mode, or over a photo |
@@ -3752,7 +6183,7 @@ lettering is outlined to paths, so no file depends on a font.
 | `e-velope-favicon-16.png`, `-32.png` | Favicons | `index.html` |
 | `e-velope-apple-touch-icon.png` | 180px, on white | `index.html` |
 | `e-velope-icon-192.png`, `-512.png` | App icons | Web manifest; the 512 is also `og:image` |
-| `e-velope-logo-email.png` | Lockup, 400px wide (2x for 200px), transparent | Email headers (backend) |
+| `e-velope-logo-email.png` | Lockup, 400px wide (2x for 200px), transparent | Email headers (backend); the ticket PDF, from the backend's own copy in `assets/brand/` (re-copy it whenever this one is regenerated) |
 | `e-velope-seal-email.png` | Icon, 128px (2x for 64px), transparent | The seal in invitation emails (backend) |
 
 Email clients don't show SVG, and dark-mode clients show the same PNG on
@@ -3776,6 +6207,17 @@ exactly these hex values:
 
 Change one and you change all three together: the token, the SVGs (then
 re-run `npm run brand:assets`), and the backend's email colours.
+
+**The site's own fonts are self-hosted** in the frontend's
+`public/fonts/site/` (Fraunces, Inter, Alex Brush, IBM Plex Mono: Latin
+subset WOFF2 from Fontsource, each with its SIL OFL licence beside it; the
+folder's README lists them), declared by `@font-face` in `src/styles.css`.
+**No Google Fonts anywhere**: no page, stylesheet or script loads from
+`fonts.googleapis.com` or `fonts.gstatic.com`. `npm run check:fonts`, run
+after `npm run build`, checks the build: nothing names Google Fonts, and
+every font the CSS asks for is a file the build ships. The invitation
+design fonts are separate (`public/fonts/design/`, see "Invitation designs:
+CANVAS").
 
 **Coloured words in headings use `--eg-emphasis`**, never `--eg-gold`
 (the italic in a call-to-action title, a hero's highlighted word). It is
@@ -3806,6 +6248,13 @@ below the 3:1 a non-text accent needs. No other page uses these colours.
 
 ## 6. Testing
 
+**SMSPortal is never reached by a test.** `tests/setup.ts` installs the
+fake SMS provider (`tests/helpers/fake-sms.ts`, reset before each test,
+`setSmsProviderForTests`): it records every text, accepts each as one part,
+and answers differently when a test calls `fakeSms.next(...)`. Test mode is
+forced on whatever `.env` says. The SMSPortal provider's own test stubs
+`fetch`.
+
 **Cloudinary is never reached by a test.** `tests/setup.ts` puts every
 request to `api.cloudinary.com` through an in-memory fake
 (`tests/helpers/fake-cloudinary.ts`, reset before each test): it holds what
@@ -3815,13 +6264,36 @@ private upload, can be made to fail, and records every call. A test
 signature and StoredFile, then the file in the fake at the size Cloudinary
 would report. `STORAGE_ENV` is `dev` in tests whatever `.env` says.
 
+**Paystack is never reached by a test**, test mode included.
+`tests/setup.ts` puts every request to `api.paystack.co` through an
+in-memory fake (`tests/helpers/fake-paystack.ts`, reset before each test):
+it starts checkouts, and a test completes one with `pay(reference)` (which
+returns the `charge.success` data, and makes the subscription for a plan
+checkout), fails one with `fail`, adds renewals and subscriptions, makes the
+next matching call time out, lose the network or answer a status with
+`failNext`, and reads `calls`. Webhooks are sent signed, through the real
+route (`tests/helpers/paystack-webhook.ts`'s `sendWebhook`). Retries wait
+1 ms (`PAYSTACK_RETRY_DELAY_MS`). A test file that `vi.mock`s
+`paystack.client.js` keeps doing so; the fake sits underneath, at fetch.
+Its ids (transaction ids, `SUB_`, `tok_` and `T` references) start at a
+random point per process, and a customer code is a hash of the whole email:
+the test database outlives a run, and a run stopped before its cleanup
+must not hand the next run a subscription code or transaction id a
+leftover row already holds.
+
+**A test never runs a migration's SQL over whole tables**: other test
+files' rows, and rows left in the test database, are there too. Scope it
+to the test's own rows (`tests/team/email-normalization.test.ts` adds a
+`WHERE` to each statement of the `lowercase_emails` migration and asserts
+each was added once).
+
 **Automated tests (Vitest, `tests/`) run against `DATABASE_URL_TEST`
-only** — a local Postgres database (`localhost:5432`), never the shared
-dev/prod one. The
+only** — a local Postgres database (`localhost:5432`), never dev's,
+staging's or production's. The
 isolation guard (`resolve-database-url.util.ts`) refuses to run
 otherwise. New migrations reach it through the guarded harness
 (`npm run test:db:reset`, or `NODE_ENV=test npx prisma migrate deploy`);
-see "Migrations and the shared database". Fixtures are created and
+see "Migrations and the databases". Fixtures are created and
 hard-deleted by the tests themselves (`tests/helpers/`). **The tier rows
 (`SubscriptionTierConfig`) are shared by every suite:** a test that changes
 one saves every row first and restores it with an upsert of the whole saved
@@ -3844,7 +6316,14 @@ eventId })` for a restart) scoped to its own event, since the test
 database holds every test file's queue. `runOnce({ now })` steps past a
 retry's backoff or a lease. The scheduled-reminder worker is the same
 (`reminderScheduleWorker.runOnce({ eventId, now })`), and queues only: a
-test then runs the email-send worker to send.
+test then runs the email-send worker to send. The custom tiers sweeps are
+too, scoped to the test's own tenants: `customTierEndingService.sweep(now,
+{ tenantIds })` and `eventGrantService.sweep({ now, tenantIds })` (a grant
+to all would otherwise reach every tenant in the test database). Tests that
+make custom tiers, grants, requests or audit entries remove them
+(`tests/custom-tiers/custom-tier-fixtures.ts`); a super admin's write
+leaves an audit entry, which has no foreign key, so a test that deletes its
+super admin deletes that user's entries too.
 
 **Every fixture user has accepted the current Terms of Service** unless the
 test says otherwise: the user helpers (`createTestTenantAndUser`,
@@ -3905,15 +6384,19 @@ Every task ends with a written report covering:
 
 Carried deliberately. Do not treat as bugs to fix opportunistically.
 
-- **Ticket sales and day capacity: decision pending (follow-up on dev).**
-  The day-capacity hotfix (2026-11, branched from main) counts guests only
-  (accepted invitations, registrations once approved), and capacity only
-  warns organisers. Whether valid tickets admitting a day count in
-  `countAttendingForDays` (`day-capacity.util.ts`), and so in
-  `attendingCount` and the warnings, is to be decided for the ticket-sales
-  code, which exists only on dev. Dev's event duplicate and template grants
-  must also copy each day's `capacity`.
-
+- **pg's "client.query() when the client is already executing a query"
+  deprecation in test runs.** Prisma 7's query interpreter loads a nested
+  `include`/`select`'s relations with `Promise.all`; inside an interactive
+  `$transaction` they share one connection, which pg 8.23 (the test-only
+  adapter, `@prisma/adapter-pg`) deprecates. Two sites, both older than QR
+  check-in: RSVP submit's first read (`rsvp.service.ts`, the
+  `tx.invite.findUnique` with its include, kept as one query on purpose: each
+  round trip inside that transaction costs on Neon) and the documents purge
+  claim (`storage-retention.service.ts`'s `findEvent(eventId, tx)`).
+  Production runs `@prisma/adapter-neon`, whose client queues the queries
+  without warning, so the same paths run correctly there. It becomes an
+  error in the tests at pg 9. New code inside an interactive transaction
+  reads flat (check-in passes' `findPartyLocked` does).
 - **Reminders and organiser resends are refused on public events**
   (`assertEventAcceptsInvites`). Registrants are accepted, so a reminder
   would skip them anyway; a registrant who lost their link registers again
@@ -3922,18 +6405,53 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
   together exceed 6 a second; the 429 retry absorbs it. A 300-guest send
   takes about 50 seconds to finish in the background (the request itself
   answers at once).
-- **SMS invitations and reminders are still sent in the request**, and a
-  retried request can text an invitation twice: the duplicate rules are the
-  email queue's. Reminders are covered by their cooldown. SMS is switched
-  off at launch.
+- **SMS is switched off at launch**, and real texts need
+  `SMSPORTAL_TEST_MODE=false` on top. Not yet verified against SMSPortal
+  itself (only its documentation): the destination format (sent as
+  `27821234567`), the delivery report's body (one object or a list, camel
+  or Pascal keys are all accepted), and the signature's URL behind Render's
+  proxy. Check with one real text and one report before switching it on.
+- **A text whose provider call got no clear answer is never re-sent**
+  (SMSPortal has no idempotency key): it is FAILED as unconfirmed until its
+  delivery report, if one comes, says otherwise. The organiser can resend
+  it by hand.
+- **SMS reservation is per event and tenant, checked outside a lock.** Two
+  sends for different events of one tenant at the same moment can both
+  pass the monthly quota check (each sees the other's texts only once
+  queued), as two in-request sends could before.
+- **Scheduled reminders are email only**, whatever `sms` says (a text
+  costs quota nobody was there to approve); an SMS-only guest is counted in
+  `skippedOther`.
 - **Announcements are email only and sent in the request.** A guest
   without an email can't be reached (they are listed to the organiser).
   Every guest send still finishes before the response returns: batched,
   300 guests are three Resend calls rather than 300, but there is no queue
-  behind it, and SMS is still one call per guest. A crash mid-send leaves
-  fewer delivery rows than the announcement's recipient count.
-- **Refunds are not built.** Cancelling a paid event will need a refund
-  pipeline once payments exist.
+  behind it. A crash mid-send leaves fewer delivery rows than the
+  announcement's recipient count.
+- **The RSVP deadline is read as UTC, not South African time.** An
+  organiser-picked deadline ("RSVP by 25 October, 23:59") is a literal UTC
+  clock ("Dates") compared with the real time, so replies close about two
+  hours late. Ticket sales windows were fixed for the same bug (they use the
+  scheduled reminders' Africa/Johannesburg helper); the deadline, and
+  registration's closing date with it, are a separate ticket.
+- **Ticket sales, what is still open** (see "Ticket sales"): Rounds A and B
+  (2026-11) cover the payout account, ticket types, checkout and
+  confirmation with every check, issued tickets and their QR, refunds and
+  chargebacks, and reconciliation; the invitation purchase path is retired
+  (its A2/B1 gaps go with it). Still open: **international cards** share the
+  `card` channel and cost more than the local rate the price assumes (the
+  negative-net alert catches each one; pricing at the international rate is
+  a decision for later); **cancelling a paid event** has no refund pipeline
+  (the organiser refunds, tickets can be cancelled per order); Paystack's
+  `fees_split` and `subaccount` fields on a split charge are read
+  defensively and must be checked on a real test-mode payment before going
+  live (a split payment's `data.subaccount` missing makes confirmation hold
+  the order for review).
+- **Paystack's refund and dispute payloads are unverified** against its
+  own documentation (its pages refused automated reads): the fields are read
+  defensively, and an outcome we don't recognise changes nothing and alerts.
+  Check a real test-mode refund's payload before going live (see
+  "Payments").
 - **The frontend doesn't follow the 2026-10 deadline and registration
   changes yet** (backend `hotfix/rsvp-deadline`). The wizard's own check
   (`event-wizard.form.ts`'s `rsvpDeadlineProblem`) still refuses a deadline
@@ -3990,7 +6508,7 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
   or registered people only.
 - **Automated test coverage is thin.** The backend has a Vitest suite
   (`npm test`, `tests/`) on real Postgres in a separate
-  `DATABASE_URL_TEST` database (never the shared dev/prod one — see
+  `DATABASE_URL_TEST` database (never dev's, staging's or production's — see
   `resolve-database-url.util.ts`'s isolation guard), Firebase Admin
   stubbed at exactly `verifyIdToken`. Tests are HTTP-level (`supertest`
   against the real Express app) or call a service directly, and cover
@@ -4042,11 +6560,40 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
     `MEASURE_SEND_TIMING=1 npx vitest run tests/perf/send-timing.test.ts`.
   - **Emails** (`tests/email/`): every email through the shared layout,
     with a plain-text part, every user value escaped, the sender name
-    sanitised, no "RSVP" in a subject, the design image only for UPLOAD,
-    and every URL built from `FRONTEND_BASE_URL`.
+    sanitised, no "RSVP" in a subject, the design image for UPLOAD and the
+    rendered card for CANVAS in the same four emails (its URL, alt and link
+    to the invitation, at its real width and never enlarged, no card when
+    its file is missing, none for a leftover TEMPLATE row;
+    `design-card-email.test.ts`), and every URL built from
+    `FRONTEND_BASE_URL`.
+  - **Link previews and share links** (`tests/share-preview/`,
+    `tests/config/share-base-url.test.ts`,
+    `tests/monitoring/share-link-scrub.test.ts`): the tags for a card, a
+    cover only and neither; the card padded in its envelope colour and the
+    cover cropped to fill; no guest data anywhere in a personal invitation's
+    page; escaping; the default for cancelled, archived and unknown links;
+    the redirect targets; no code or token in an image URL; the failed-lookup
+    limit; links on `SHARE_BASE_URL` when set and today's when not (the API's
+    share link and a queued text); one SMS on every share host; the Sentry
+    masking.
   - **Invitation designs** (`tests/invitation-design/`): cross-tenant
     404, cancelled-event 409, every 422 validation, create/replace/switch
-    kind, and the guest projection's exact keys.
+    kind, and the guest projection's exact keys. CANVAS designs
+    (`canvas-*.test.ts`, fixtures from Fabric 7.4.0's own output in
+    `canvas-fixtures.ts`): every document refusal, every SVG attack payload
+    removed while a real export passes unchanged, the rendered card's checks,
+    the plan gate per plan and pass, a downgrade, the guest shape, the
+    files through replacement, deletion, the purge and duplication, and a
+    retired TEMPLATE (refused as `DESIGN_KIND_RETIRED`; a leftover row is
+    no design and a save archives it). The allowlist file
+    (`design-allowlist.test.ts`): a font or a cap changed in it changes what
+    the validator and the cleaner accept, and a broken file stops the app.
+  - **Starter designs** (`tests/invitation-starter/`): super admin only with
+    every change audit-logged, Round 1's checks with the starter's own
+    images, publish/delete/retire rules, the organisers' list (published
+    only, no document, filters, order, every plan), and the copy on pick
+    (new event files, the plan gate, 404s, nothing saved, the starter
+    untouched, the 7-day sweep).
   - **Day venues** (`tests/event-day/`): a day without a venue is 422
     on create and update, stale coordinates cleared, cross-tenant day
     update 404, the event no longer taking a venue, `hostName` trimmed and
@@ -4076,8 +6623,9 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
     frontend's form rules on the server (`frontend-rule-parity.test.ts`):
     whole-number durations, ticket quantities and tier limits, day end
     after start, an item's day on a multi-day event, SMS credits 1–5000,
-    host name length, typed custom answers, and the international phone
-    message and code. The host name required on create, edit, the full
+    host name length, typed custom answers, and the phone number's
+    message and code. PHONE answers read like a contact number
+    (`tests/rsvp/phone-answers.test.ts`, RSVP and registration). The host name required on create, edit, the full
     update and materialize (`host-name-required.test.ts`), including an
     older event with none.
   - **Wizard draft conversion** (`tests/event-draft/`): `hostName`
@@ -4090,10 +6638,33 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
   - **The global error handler** (`tests/errors/`): no raw Prisma text
     in a response; a duplicate user email is 409 `USER_EMAIL_TAKEN`, not
     a 500.
-  - **Tenant emails** (`tests/subscription/`): Paystack's subscription
-    lookup finds a tenant whatever case and padding either side has,
-    matches neither of two colliding tenants, and the tenant email
-    migration skips collisions.
+  - **Tenant emails** (`tests/subscription/`): Paystack's
+    `subscription.create` lookup finds a tenant whatever case and padding
+    either side has, matches neither of two colliding tenants, and the
+    tenant email migration skips collisions.
+  - **Payments** (`tests/payments/`, payments release 1, against the fake
+    Paystack with signed webhooks; `payments-followups.test.ts` for billing
+    history's kind, product, event and pass and bundle rows, a reconcile
+    recording a failed or abandoned payment, `latestPayment`, the 409's
+    pending purchase, the event's purchase list and double payments): money conversion, commission and the
+    gross-up; the client's timeouts, retries (reads only), failure kinds,
+    neutral messages and key mode; Event Passes and SMS bundles (granted
+    only by Paystack, wrong amount and currency, FAILED → PAID, duplicate
+    deliveries, a bad signature, one pending checkout and concurrent
+    requests, a pass only rising, a Paystack timeout and rejection, the
+    browser closed after paying with the webhook arriving later, the stale
+    sweep, reconcile scoping and its rate limit, refunds full, of an
+    upgrade, partial, pending and failed, chargebacks opened, lost, won
+    and unknown); subscriptions (both webhook orders, checkout reuse, a
+    stale disable after a resubscribe and both orders of an upgrade's
+    webhooks, a duplicate subscription, invoice failure and payment, the
+    hard stop, renewals for the right and wrong amount, a period end
+    fetched later by the sync, an uncertain plan change adopted by the sync,
+    refunds of the latest and an earlier charge, a disable retried by the
+    sync, a lost chargeback, the verify fallback); the webhook (unhandled
+    and informational events, id-less deliveries, a database failure then
+    a retry, concurrent deliveries); the reconciliation (every mismatch
+    kind, the once-a-day claim and its alert); the super admin routes.
   - **Team members** (`tests/team/`): the assignment lock (an unlocked
     member sees every event; a locked one gets 404 on an unassigned event,
     its guests, invites, check-in, `/api/guests/:id` and RSVP responses,
@@ -4473,8 +7044,6 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
   `inviteToken` in place of a `guestId`, so a scanner is a second input, not a
   second feature — but nothing renders a code yet, and a plus-one's invite
   token is never given to anyone.
-- **Twilio SMS is blocked** pending compliance approval. Everything
-  except real delivery is testable.
 - **Storage, still open after Round B**: covers uploaded before their
   event exists stay in the tenant's cover folder rather than a reserved
   event id (decided); the frontend still posts its own fields rather than
@@ -4491,10 +7060,56 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
   upload refusing a file over `maxDocumentBytes` before sending it and
   showing `DOCUMENT_STORAGE_FULL`; the two plan settings on the super
   admin's tier screen. Remove this entry once built.
+- **Custom tiers need their frontend half** (backend
+  `feature/custom-tiers`): the super admin's custom tier screens (list,
+  create, edit, retire), assigning one on a tenant (with the end date and
+  the subscription confirmation on 409 `CUSTOM_TIER_ACTIVE_SUBSCRIPTION`),
+  the requests list and reply, templates and grants, and the per-tenant
+  audit log; the tenant's request form; `customTier` on `/me` and
+  `/api/subscriptions` shown as the plan (name, limits, end date, no
+  payment) on the Subscriptions page and wherever a plan is named;
+  `guestLimit.planName`; a granted event's badge (`eventGrantId`); an
+  event's features shown and locked from its `plan.settings` (not `/me`'s);
+  the audit log's next page sent with `beforeId`; a new template's cover
+  through the ordinary uploader (no `eventId`). Remove this entry once
+  built.
+- **Grants to chosen tenants are delivered in the request**, one copy at a
+  time (at most 200 tenants a request). Fine at pilot scale; a large list
+  could outlast the hosting's request timeout (the copies already made
+  stay, and choosing the rest again delivers only those).
+- **Existing super admin writes through organiser routes are recorded as
+  `API_WRITE`** (method, path, field names), not as named actions with
+  before and after: a later change can give any of them its own entry.
+- **A template's own share links work like any event's.** A super admin who
+  makes a template public and copies its share link (or its Memory Hub's)
+  can show it to anyone with that link; nothing lists it. Not refused, on
+  purpose: previewing a template is the super admin's choice.
+- **A template's date is fixed.** A grant to all whose first date has
+  passed records FAILED for each later sign-up rather than moving the date;
+  make a new grant with a later date.
 - A deferred technical debt register tracks tenant-isolation and
   restore-path gaps in modules that have no UI yet. **Read the relevant
   section before building any feature that makes them reachable** —
   fixing them inside the feature build is far cheaper than retrofitting.
+- **CANVAS designs (EG-64)** leave for later rounds: an image uploaded in
+  the editor and not
+  saved within 7 days is swept, so a design left longer must re-upload it
+  (the save says `UPLOAD_NOT_FOUND`); and an image's pixel size isn't checked against the 1600px the browser shrinks
+  to.
+- **The design clean-up migration is pending** (branch
+  `chore/design-cleanup-migration`, not merged): it deletes TEMPLATE rows,
+  drops `templateId`, `templateVersion`, `overrides`, the TEMPLATE enum value
+  and `dragDropBuilder`. It waits for `scripts/sql/design-cleanup-check.sql`
+  on each environment. Until it is deployed the code tolerates TEMPLATE rows
+  (see "Invitation designs").
+- **Link previews need the share hosts set up** (DNS, Render custom domains,
+  `SHARE_BASE_URL`; see "Link previews and share links"); until then every
+  link previews as the site's default. The frontend still builds the Memory
+  Hub's share link itself, and the personal `/rsvp?token=` link in emails
+  stays on the frontend, so neither gets the event's preview. One IP's 600
+  previews per 5 minutes is in-memory and per instance, and a preview tool
+  fetching from few addresses at scale could reach it (it then shows the
+  default, never an error).
 
 ---
 
@@ -4503,8 +7118,14 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
 Decided, not yet built. Do not build them early, and do not build
 anything that contradicts them.
 
-- **Cover photo vs invitation design:** after the pilot, the cover photo
-  becomes the event's image OUTSIDE the event (invite emails, and share
-  previews on WhatsApp and social media), and the invitation design is
-  what guests see INSIDE the event, on their page. Each has one job; they
-  never compete.
+- **Drop `Ticket.price`** (the decimal), deprecated by ticket sales Round A:
+  `priceCents` is the source of truth, and the old column is only written in
+  step for the invitation purchase path. Drop it (and `isAvailable`, which
+  follows `status`) once Round B has removed that path.
+
+- **Cover photo vs invitation design:** superseded in EG-64 Round 6
+  (2026-11): outside the event the design's rendered card comes first, in
+  invite emails and link previews, and the cover image is the preview only
+  when there is no card (see "Link previews and share links"). It once
+  said the cover would be the image outside the event and the design the
+  one inside; revisit it here if that is wanted again.

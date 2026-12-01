@@ -20,7 +20,6 @@ export interface CreateSubscriptionTierConfigDto {
   smsEnabled: boolean;
   vendorMarketplace: boolean;
   memoryHubEnabled: boolean;
-  dragDropBuilder: boolean;
   guestExportEnabled: boolean;
   // Free Pilot — tier-capabilities.util.ts. Optional on create: an omitted
   // one gets that tier's old in-code default.
@@ -28,6 +27,8 @@ export interface CreateSubscriptionTierConfigDto {
   paidTicketingEnabled?: boolean;
   customRsvpFieldsEnabled?: boolean;
   vendorPriorityPlacement?: boolean;
+  qrCheckInEnabled?: boolean;
+  invitationDesignsEnabled?: boolean;
 }
 
 export interface UpdateSubscriptionTierConfigDto {
@@ -43,11 +44,12 @@ export interface UpdateSubscriptionTierConfigDto {
   smsEnabled?: boolean;
   vendorMarketplace?: boolean;
   memoryHubEnabled?: boolean;
-  dragDropBuilder?: boolean;
   guestExportEnabled?: boolean;
   publicEventsEnabled?: boolean;
   paidTicketingEnabled?: boolean;
   customRsvpFieldsEnabled?: boolean;
   vendorPriorityPlacement?: boolean;
+  qrCheckInEnabled?: boolean;
+  invitationDesignsEnabled?: boolean;
   isAvailable?: boolean;
 }

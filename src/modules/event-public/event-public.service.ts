@@ -1,11 +1,13 @@
 import { eventRepository } from '../event/event.repository.js';
 import { resolveEffectiveStatus } from '../event/event-status.util.js';
 import { inviteDispatchService } from '../invite/invite-dispatch.service.js';
+import { checkInPassService } from '../check-in-pass/check-in-pass.service.js';
 import { resolveGuestLimit } from '../subscription-tier-config/guest-tier-enforcement.util.js';
 import {
   normalizeEmail,
   isValidEmail,
   normalizePhoneToE164,
+  resolvePhoneCountry,
   CONTACT_ERROR_CODES,
   GUEST_EMAIL_REQUIRED_MESSAGE,
   isGuestEmailUniqueViolation,
@@ -23,6 +25,7 @@ import {
 import { toDayVenueView } from '../event-day/event-day-venue.util.js';
 import { guestDocumentService } from '../guest-document/guest-document.service.js';
 import { resolveDocumentLimits } from '../guest-document/guest-document-allowance.util.js';
+import { buildPublicTicketSales, type PublicTicketSales } from '../ticket-sales/ticket-public-view.js';
 import {
   REGISTRATION_ERROR_CODES,
   resolveRegistrationState,
@@ -70,6 +73,8 @@ const findPublicEvent = async (shareToken: string): Promise<ShareTokenEvent> => 
 
 const rulesFor = (event: ShareTokenEvent): RegistrationRulesEvent => ({
   status: resolveEffectiveStatus(event),
+  // While ticketing is off, an event is never treated as selling tickets.
+  ticketing: isFeatureEnabled('ticketing') ? event.ticketing : 'FREE',
   rsvpDeadline: event.rsvpDeadline,
   registrationClosesAt: event.registrationClosesAt,
   registrationCap: event.registrationCap,
@@ -80,7 +85,12 @@ const rulesFor = (event: ShareTokenEvent): RegistrationRulesEvent => ({
 // shows (PublicEventView). Built as an explicit allowlist, never a spread
 // of the Prisma row, so a column added to Event or EventDay later can't
 // start leaking by itself (STEERING "Guest-facing responses").
-const toPublicView = (event: ShareTokenEvent, state: RegistrationState, maxDocumentBytes: number | null): PublicEventView => ({
+const toPublicView = (
+  event: ShareTokenEvent,
+  state: RegistrationState,
+  maxDocumentBytes: number | null,
+  ticketSales: PublicTicketSales | null
+): PublicEventView => ({
   name: event.name,
   hostName: event.hostName,
   description: event.description,
@@ -122,6 +132,9 @@ const toPublicView = (event: ShareTokenEvent, state: RegistrationState, maxDocum
     allowedEmailDomains: event.registrationEmailDomains,
   },
   maxDocumentBytes,
+  // An event selling tickets: its visible ticket types (ticket-public-view.ts),
+  // in place of free registration. null otherwise.
+  ticketSales,
 });
 
 // ─────────────────────────────────────────
@@ -159,11 +172,11 @@ const assertNameLength = (name: string, what: string, code: string): void => {
 
 // normalizePhoneToE164's 400s carry the contact codes; a registrant typing
 // a wrong number is a value to fix (422), as at RSVP.
-const parsePhone = (value: unknown): string | null => {
+const parsePhone = (value: unknown, country: unknown): string | null => {
   const raw = optionalText(value);
   if (raw === null) return null;
   try {
-    return normalizePhoneToE164(raw);
+    return normalizePhoneToE164(raw, resolvePhoneCountry(country));
   } catch (err) {
     if (err instanceof HttpError && err.statusCode === 400) throw new HttpError(422, err.message, err.code);
     throw err;
@@ -195,7 +208,7 @@ const parseRegistration = (data: RegisterGuestDto): ParsedRegistration => {
     throw new HttpError(422, `'${rawEmail}' is not a valid email address`, REGISTRATION_ERROR_CODES.EMAIL_INVALID);
   }
 
-  const phoneNumber = parsePhone(data.phoneNumber);
+  const phoneNumber = parsePhone(data.phoneNumber, data.phoneCountry);
 
   let dayIds: string[] | null = null;
   if (data.dayIds !== undefined && data.dayIds !== null) {
@@ -299,7 +312,9 @@ export const eventPublicService = {
     const event = await findPublicEvent(shareToken);
     const [seats, { limit }] = await Promise.all([eventPublicRepository.countSeats(event.id), resolveGuestLimit(event)]);
     const maxDocumentBytes = isFeatureEnabled('documentFields') ? (await resolveDocumentLimits(event)).maxBytesPerDocument : null;
-    return toPublicView(event, resolveRegistrationState(rulesFor(event), seats, limit), maxDocumentBytes);
+    const rules = rulesFor(event);
+    const ticketSales = rules.ticketing === 'PAID' && rules.status !== 'CANCELLED' ? await buildPublicTicketSales(event) : null;
+    return toPublicView(event, resolveRegistrationState(rules, seats, limit), maxDocumentBytes, ticketSales);
   },
 
   // Creates the guest and their accepted invite (their days, their
@@ -317,8 +332,11 @@ export const eventPublicService = {
     const rules = rulesFor(event);
 
     // Cancelled, over, or not yet open: nothing to register for, and no
-    // link worth re-sending either.
-    if (rules.status !== 'PUBLISHED') assertRegistrationOpen(resolveRegistrationState(rules, NO_SEATS, null));
+    // link worth re-sending either. Selling tickets: no free registration at
+    // all (409 REGISTRATION_TICKETS_ONLY), before anything is read or sent.
+    if (rules.status !== 'PUBLISHED' || rules.ticketing === 'PAID') {
+      assertRegistrationOpen(resolveRegistrationState(rules, NO_SEATS, null));
+    }
 
     if (!isEmailInAllowedDomains(input.email, event.registrationEmailDomains)) {
       throw emailDomainRefusal(event.registrationEmailDomains);
@@ -347,15 +365,16 @@ export const eventPublicService = {
 
     // The event's questions, refused exactly as at RSVP (same messages and
     // codes; a registrant is attending, so required ones must be answered).
-    assertAnswersValid(event.rsvpFields, input.answers, true);
-    assertAnswersKnown(event.rsvpFields, input.answers, UNKNOWN_QUESTION_MESSAGE);
+    // As stored: a PHONE answer in international form.
+    const answers = assertAnswersValid(event.rsvpFields, input.answers, true);
+    assertAnswersKnown(event.rsvpFields, answers, UNKNOWN_QUESTION_MESSAGE);
     // A DOCUMENT answer names an unclaimed upload made on this page for that
     // question (guest-document.service.ts). Checked before the lock and the
     // same way whether or not the email is already a guest; attached only
     // when a registrant is created (a repeat registration stores no second
     // answers, so its upload is left for the sweep).
     const documents = isFeatureEnabled('documentFields')
-      ? await guestDocumentService.checkReferences(undefined, event.id, event.rsvpFields, input.answers, { inviteId: null })
+      ? await guestDocumentService.checkReferences(undefined, event.id, event.rsvpFields, answers, { inviteId: null })
       : { referenced: [], toAttach: [] };
 
     const { limit } = await resolveGuestLimit(event);
@@ -394,7 +413,7 @@ export const eventPublicService = {
           invitedDayIds: openDayIds,
           attendingDayIds,
           plusOneNames: input.plusOneNames,
-          answers: input.answers,
+          answers,
           // Auto-approve off: saved (holding its seats) but awaiting the
           // organiser, and nothing is emailed (registration-approval.service.ts).
           pendingApproval: !event.registrationAutoApprove,
@@ -431,6 +450,9 @@ export const eventPublicService = {
     // organiser approves (registration-approval.service.ts sends this same
     // email then).
     if (!event.registrationAutoApprove) return registrationAnswer(event, false);
+
+    // Accepted on registering: their door codes (check-in-pass.service.ts).
+    await checkInPassService.syncPartyQuietly(outcome.registrant.guestId);
 
     // After the commit: a failed send leaves a real registration, and
     // registering again with the same email re-sends it.
