@@ -19,6 +19,11 @@ export const ADMIN_AUDIT_ACTIONS = {
   EVENT_GRANTED: 'EVENT_GRANTED',
   // A grant made (platform-wide; each tenant's copy is its own EVENT_GRANTED).
   EVENT_GRANT_CREATED: 'EVENT_GRANT_CREATED',
+  // A grant's apply-design action (platform-wide: the grant now includes
+  // designs, with the counts), and each copy it gave the template's design
+  // to (against that copy's tenant).
+  EVENT_GRANT_DESIGN_APPLIED: 'EVENT_GRANT_DESIGN_APPLIED',
+  EVENT_GRANT_DESIGN_ADDED: 'EVENT_GRANT_DESIGN_ADDED',
   EVENT_TEMPLATE_CREATED: 'EVENT_TEMPLATE_CREATED',
   // Requests for a custom tier
   CUSTOM_TIER_REQUEST_UPDATED: 'CUSTOM_TIER_REQUEST_UPDATED',

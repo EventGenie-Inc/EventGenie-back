@@ -83,6 +83,7 @@ const EVENT_SELECT = {
   tenantId: true,
   grantedTier: true,
   grantedCustomTierId: true,
+  grantedInvitationDesigns: true,
   eventPass: { select: { passTier: true } },
   eventDays: { where: { isArchived: false }, orderBy: { date: 'asc' }, select: { date: true, endTime: true } },
   tenant: {

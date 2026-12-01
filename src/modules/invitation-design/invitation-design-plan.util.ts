@@ -11,7 +11,9 @@ import { CANVAS_ERROR_CODES } from './canvas-design.constants.js';
 //
 //  The plan setting invitationDesignsEnabled, read from the EVENT's plan
 //  (resolveEventPlan: a Large Event Pass resolves to Elevate's settings, a
-//  granted event to its feature set, a custom tier to its own). Saving a
+//  granted event to its feature set, or on when its grant includes designs,
+//  a custom tier to its own, and always on for the internal organisation's
+//  templates). Only the setting is read here, never a tier's name. Saving a
 //  CANVAS design and signing its uploads need it; reading one never does,
 //  and neither does resetting to default. A design saved on a plan that had
 //  it stays on the guests' invitations after a downgrade; the organiser

@@ -120,6 +120,9 @@ export interface GrantedCopy {
   targetTenantId: string;
   grantedTier: SubscriptionTier | null;
   grantedCustomTierId: string | null;
+  // The grant includes invitation designs: the copy keeps the template's
+  // design (and may edit it) whatever the recipient's plan.
+  includesInvitationDesigns: boolean;
   // The copy's host name: the receiving organisation's name, never the
   // template's (hostNameFromOrganisation; null when it can't be one).
   hostName: string | null;
@@ -130,6 +133,134 @@ export interface CopyEventResult {
   eventId: string;
   summary: DuplicationSummary;
 }
+
+// ── A design's files, copied to another event (a duplicate, a grant's copy,
+// and a grant's apply-design action: event-grant.service.ts) ──
+export type SourceDesign = Awaited<ReturnType<typeof eventDuplicateRepository.findSource>>['invitationDesigns'][number];
+
+export type DesignFilesCopy =
+  | { kind: 'UPLOAD'; file: CopiedFile }
+  // A CANVAS design's rendered card, and each image URL's copy.
+  | { kind: 'CANVAS'; png: CopiedFile; urls: Map<string, string> };
+
+// Copies the design's files (an upload's image; a CANVAS design's rendered
+// card and every image it uses) into new, unattached files of the target
+// event, each pushed onto `copiedFileIds` for the caller to attach or
+// release. Null when one is already gone: the design can't be copied, and
+// the copies made here are released at once.
+export const copyDesignFiles = async (
+  design: SourceDesign,
+  target: { tenantId: string; eventId: string; userId: string },
+  copiedFileIds: string[],
+  now: Date
+): Promise<DesignFilesCopy | null> => {
+  const copiedHere: string[] = [];
+  const copy = async (
+    publicId: string,
+    kind: 'INVITATION_DESIGN' | 'DESIGN_ASSET' | 'DESIGN_RENDER',
+    status: StoredFileStatus | null
+  ): Promise<CopiedFile | null> => {
+    const copied = await storedFileService.copyFile({
+      source: { publicId, resourceType: 'IMAGE', status },
+      kind,
+      tenantId: target.tenantId,
+      eventId: target.eventId,
+      uploadedByUserId: target.userId,
+    }, now);
+    if (copied) {
+      copiedFileIds.push(copied.fileId);
+      copiedHere.push(copied.fileId);
+    }
+    return copied;
+  };
+
+  if (design.kind === 'UPLOAD') {
+    if (!design.cloudinaryPublicId) return null;
+    const file = await copy(
+      design.cloudinaryPublicId,
+      'INVITATION_DESIGN',
+      design.storedFile?.status ?? (await eventDuplicateRepository.findFileStatus(design.cloudinaryPublicId))
+    );
+    return file ? { kind: 'UPLOAD', file } : null;
+  }
+  if (design.kind !== 'CANVAS') return null;
+
+  const png = design.pngStoredFile ? await copy(design.pngStoredFile.publicId, 'DESIGN_RENDER', design.pngStoredFile.status) : null;
+  const sources = canvasImageSources(design.document);
+  const rows = new Map(
+    (await eventDuplicateRepository.findFilesByPublicIds(sources.map(cloudinaryImagePublicId).filter((id): id is string => !!id)))
+      .map((row) => [row.publicId, row.status])
+  );
+  const urls = new Map<string, string>();
+  let complete = !!png;
+  for (const url of sources) {
+    if (!complete) break;
+    const publicId = cloudinaryImagePublicId(url);
+    const copied = publicId ? await copy(publicId, 'DESIGN_ASSET', rows.get(publicId) ?? null) : null;
+    if (copied) urls.set(url, copied.secureUrl);
+    else complete = false;
+  }
+  if (complete && png) return { kind: 'CANVAS', png, urls };
+
+  // Copies of a design that won't be made: never attached.
+  for (const id of copiedHere) copiedFileIds.splice(copiedFileIds.indexOf(id), 1);
+  if (copiedHere.length > 0) {
+    await storedFileService.requestDeletion(prisma, { id: { in: copiedHere } }, now);
+    await storageDeletionWorker.deleteNow(copiedHere, now);
+  }
+  return null;
+};
+
+// The copied design's row on the target event (its files are attached by
+// the caller, in the same transaction).
+export const writeDesignCopy = async (
+  tx: Prisma.TransactionClient,
+  design: SourceDesign,
+  copy: DesignFilesCopy,
+  eventId: string,
+  userId: string
+): Promise<void> => {
+  const audit = { createdBy: userId, updatedBy: userId };
+  if (copy.kind === 'UPLOAD') {
+    await eventDuplicateRepository.createDesign(tx, {
+      eventId,
+      kind: 'UPLOAD',
+      imageUrl: copy.file.secureUrl,
+      cloudinaryPublicId: copy.file.publicId,
+      storedFileId: copy.file.fileId,
+      width: design.width,
+      height: design.height,
+      altText: design.altText,
+      isArchived: false,
+      ...audit,
+    });
+    return;
+  }
+  // The document and the cleaned SVG name each image by its URL: each
+  // becomes its copy's. (URLs are whole Cloudinary delivery URLs with a UUID
+  // public id, so one never contains another.)
+  const { png, urls } = copy;
+  const withCopies = (text: string): string => {
+    let out = text;
+    for (const [from, to] of urls) out = out.split(from).join(to);
+    return out;
+  };
+  await eventDuplicateRepository.createDesign(tx, {
+    eventId,
+    kind: 'CANVAS',
+    format: design.format,
+    document: JSON.parse(withCopies(JSON.stringify(design.document))) as Prisma.InputJsonValue,
+    documentVersion: design.documentVersion,
+    svgMarkup: withCopies(design.svgMarkup ?? ''),
+    pngStoredFileId: png.fileId,
+    envelopeColor: design.envelopeColor,
+    sealColor: design.sealColor,
+    altText: design.altText,
+    hasRsvpButton: design.hasRsvpButton,
+    isArchived: false,
+    ...audit,
+  });
+};
 
 export const eventDuplicateService = {
   // POST /api/events/:id/duplicate. The source is any event the caller can
@@ -225,6 +356,7 @@ export const eventDuplicateService = {
       eventDays: source.eventDays.map((d, i) => ({ ...d, id: dayIds[i]!, date: shift(d.date)! })),
       grantedTier: grant?.grantedTier ?? null,
       grantedCustomTierId: grant?.grantedCustomTierId ?? null,
+      grantedInvitationDesigns: grant?.includesInvitationDesigns ?? false,
     };
     if (guestRows.length > 0) await assertGuestsCreatable(entitlementEvent, guestRows.length);
 
@@ -240,8 +372,6 @@ export const eventDuplicateService = {
 
     // ── Files: copied before the transaction, deleted if it fails ──
     const copiedFileIds: string[] = [];
-    // A CANVAS design's copied rendered card, and each image URL's copy.
-    let canvasCopy: { png: CopiedFile; urls: Map<string, string> } | null = null;
     const summary: DuplicationSummary = {
       sourceEventId: source.id,
       shiftDays: Math.round(shiftMs / DAY_MS),
@@ -274,78 +404,20 @@ export const eventDuplicateService = {
       }
 
       const design = source.invitationDesigns[0] ?? null;
-      let designFile: CopiedFile | null = null;
-      if (design?.kind === 'UPLOAD' && design.cloudinaryPublicId) {
-        designFile = await storedFileService.copyFile({
-          source: {
-            publicId: design.cloudinaryPublicId,
-            resourceType: 'IMAGE',
-            status: design.storedFile?.status ?? (await eventDuplicateRepository.findFileStatus(design.cloudinaryPublicId)),
-          },
-          kind: 'INVITATION_DESIGN',
-          tenantId,
-          eventId: newEventId,
-          uploadedByUserId: input.userId,
-        }, now);
-        if (designFile) copiedFileIds.push(designFile.fileId);
-        summary.designCopied = !!designFile;
-        summary.designMissing = !designFile;
-      } else if (design?.kind === 'CANVAS') {
-        // Only onto a plan with invitation designs (the copy's own: the
-        // tenant's plan, raised by a grant's feature set); otherwise the copy
-        // has the default design. Its rendered card and every image it uses
-        // become new files in the copy's folder; one already gone means the
-        // design isn't copied at all (designMissing), its copies released.
+      let designCopy: DesignFilesCopy | null = null;
+      // A CANVAS design only onto a plan with invitation designs (the copy's
+      // own: the tenant's plan, raised by a grant's feature set, or a grant
+      // that includes designs); otherwise the copy has the default design.
+      let designAllowed = design?.kind === 'UPLOAD' && !!design.cloudinaryPublicId;
+      if (design?.kind === 'CANVAS') {
         const tenant = await tenantRepository.findById(tenantId);
-        const plan = tenant ? await resolveEventPlan(tenant, entitlementEvent) : null;
-        if (!canDesignOn(plan)) {
-          summary.designNotOnPlan = true;
-        } else {
-          const copiedHere: string[] = [];
-          const copy = async (publicId: string, kind: 'DESIGN_ASSET' | 'DESIGN_RENDER', status: StoredFileStatus | null) => {
-            const copied = await storedFileService.copyFile({
-              source: { publicId, resourceType: 'IMAGE', status },
-              kind,
-              tenantId,
-              eventId: newEventId,
-              uploadedByUserId: input.userId,
-            }, now);
-            if (copied) {
-              copiedFileIds.push(copied.fileId);
-              copiedHere.push(copied.fileId);
-            }
-            return copied;
-          };
-
-          const png = design.pngStoredFile ? await copy(design.pngStoredFile.publicId, 'DESIGN_RENDER', design.pngStoredFile.status) : null;
-          const sources = canvasImageSources(design.document);
-          const rows = new Map(
-            (await eventDuplicateRepository.findFilesByPublicIds(sources.map(cloudinaryImagePublicId).filter((id): id is string => !!id)))
-              .map((row) => [row.publicId, row.status])
-          );
-          const urls = new Map<string, string>();
-          let complete = !!png;
-          for (const url of sources) {
-            if (!complete) break;
-            const publicId = cloudinaryImagePublicId(url);
-            const copied = publicId ? await copy(publicId, 'DESIGN_ASSET', rows.get(publicId) ?? null) : null;
-            if (copied) urls.set(url, copied.secureUrl);
-            else complete = false;
-          }
-
-          if (complete && png) {
-            canvasCopy = { png, urls };
-            summary.designCopied = true;
-          } else {
-            summary.designMissing = true;
-            // Copies of a design that won't be made: never attached.
-            for (const id of copiedHere) copiedFileIds.splice(copiedFileIds.indexOf(id), 1);
-            if (copiedHere.length > 0) {
-              await storedFileService.requestDeletion(prisma, { id: { in: copiedHere } }, now);
-              await storageDeletionWorker.deleteNow(copiedHere, now);
-            }
-          }
-        }
+        designAllowed = canDesignOn(tenant ? await resolveEventPlan(tenant, entitlementEvent) : null);
+        summary.designNotOnPlan = !designAllowed;
+      }
+      if (design && designAllowed) {
+        designCopy = await copyDesignFiles(design, { tenantId, eventId: newEventId, userId: input.userId }, copiedFileIds, now);
+        summary.designCopied = !!designCopy;
+        summary.designMissing = !designCopy;
       }
 
       const audit = { createdBy: input.userId, updatedBy: input.userId };
@@ -386,6 +458,7 @@ export const eventDuplicateService = {
             eventGrantId: grant.grantId,
             grantedTier: grant.grantedTier,
             grantedCustomTierId: grant.grantedCustomTierId,
+            grantedInvitationDesigns: grant.includesInvitationDesigns,
           }),
           ...audit,
         });
@@ -463,45 +536,7 @@ export const eventDuplicateService = {
           ...audit,
         });
 
-        if (design?.kind === 'UPLOAD' && designFile) {
-          await eventDuplicateRepository.createDesign(tx, {
-            eventId: newEventId,
-            kind: 'UPLOAD',
-            imageUrl: designFile.secureUrl,
-            cloudinaryPublicId: designFile.publicId,
-            storedFileId: designFile.fileId,
-            width: design.width,
-            height: design.height,
-            altText: design.altText,
-            isArchived: false,
-            ...audit,
-          });
-        } else if (design?.kind === 'CANVAS' && canvasCopy) {
-          // The document and the cleaned SVG name each image by its URL:
-          // each becomes its copy's. (URLs are whole Cloudinary delivery
-          // URLs with a UUID public id, so one never contains another.)
-          const { png, urls } = canvasCopy;
-          const withCopies = (text: string): string => {
-            let out = text;
-            for (const [from, to] of urls) out = out.split(from).join(to);
-            return out;
-          };
-          await eventDuplicateRepository.createDesign(tx, {
-            eventId: newEventId,
-            kind: 'CANVAS',
-            format: design.format,
-            document: JSON.parse(withCopies(JSON.stringify(design.document))) as Prisma.InputJsonValue,
-            documentVersion: design.documentVersion,
-            svgMarkup: withCopies(design.svgMarkup ?? ''),
-            pngStoredFileId: png.fileId,
-            envelopeColor: design.envelopeColor,
-            sealColor: design.sealColor,
-            altText: design.altText,
-            hasRsvpButton: design.hasRsvpButton,
-            isArchived: false,
-            ...audit,
-          });
-        }
+        if (design && designCopy) await writeDesignCopy(tx, design, designCopy, newEventId, input.userId);
 
         // The copied files now belong to the copy.
         for (const fileId of copiedFileIds) await storedFileService.attach(tx, fileId, { eventId: newEventId }, now);
