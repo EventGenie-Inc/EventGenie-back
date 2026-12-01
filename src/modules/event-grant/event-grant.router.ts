@@ -13,6 +13,7 @@ import { eventGrantService } from './event-grant.service.js';
 //  /api/admin/event-grants                   GET  every grant; POST grant a template
 //  /api/admin/event-grants/:id               GET  one, with its recipients
 //  /api/admin/event-grants/:id/recipients    POST { tenantIds } more chosen tenants
+//  /api/admin/event-grants/:id/apply-design  POST { dryRun? } the template's design to copies without one
 // ─────────────────────────────────────────
 
 export const eventTemplateRouter = Router();
@@ -63,5 +64,15 @@ eventGrantRouter.post('/:id/recipients', async (req: Request, res: Response, nex
   try {
     const auth = req as AuthenticatedRequest;
     res.status(200).json({ status: 'ok', data: await eventGrantService.addRecipients(req.params['id'] as string, req.body, auth.user.id) });
+  } catch (err) { next(err); }
+});
+
+// POST /api/admin/event-grants/:id/apply-design { dryRun?: boolean }: the grant
+// includes invitation designs from now on, and delivered copies that have
+// never had a design get the template's (eventGrantService.applyDesign).
+eventGrantRouter.post('/:id/apply-design', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    res.status(200).json({ status: 'ok', data: await eventGrantService.applyDesign(req.params['id'] as string, req.body, auth.user.id) });
   } catch (err) { next(err); }
 });

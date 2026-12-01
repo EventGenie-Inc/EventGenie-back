@@ -67,7 +67,9 @@ export const PLAN_SWITCH_KEYS = [
   'customRsvpFieldsEnabled',
   'vendorPriorityPlacement',
   'qrCheckInEnabled',
-  // The invitation design editor (CANVAS designs): Elevate only at launch.
+  // The invitation design editor (CANVAS designs). A setting like the rest:
+  // the super admin switches it per standard or custom tier; a grant may
+  // also include it (resolveGrantedPlanValues).
   'invitationDesignsEnabled',
 ] as const;
 
@@ -81,6 +83,10 @@ export type PlanValues = Record<PlanLimitKey, number | null> & Record<PlanSwitch
 export interface TenantPlanState extends TenantSubscriptionState {
   customTierId: string | null;
   customTierEndsAt: Date | null;
+  // The internal e-velope organisation (templates): its events may always
+  // have invitation designs (resolveEventPlan). Optional so a narrowed
+  // tenant select still fits; left out, the plan alone decides.
+  isInternal?: boolean;
 }
 
 export type PlanIdentity =
@@ -173,9 +179,11 @@ export const resolveTenantPlan = async (tenant: TenantPlanState, now: Date = new
 export interface GrantedPlanFields {
   grantedTier: SubscriptionTier | null;
   grantedCustomTierId: string | null;
+  // The grant includes invitation designs: on whatever the tier says.
+  grantedInvitationDesigns: boolean;
 }
 
-export const resolveGrantedPlanValues = async (event: GrantedPlanFields): Promise<PlanValues | null> => {
+const tierValuesOfGrant = async (event: GrantedPlanFields): Promise<PlanValues | null> => {
   if (event.grantedTier) return (await resolveStandardPlan(event.grantedTier)).values;
   if (event.grantedCustomTierId) {
     const row = await customTierRepository.findById(event.grantedCustomTierId);
@@ -183,6 +191,18 @@ export const resolveGrantedPlanValues = async (event: GrantedPlanFields): Promis
   }
   return null;
 };
+
+export const resolveGrantedPlanValues = async (event: GrantedPlanFields): Promise<PlanValues | null> => {
+  const values = await tierValuesOfGrant(event);
+  return values && event.grantedInvitationDesigns ? { ...values, invitationDesignsEnabled: true } : values;
+};
+
+// The internal organisation's events (templates) may always have invitation
+// designs, whatever its stored plan: the super admin designs them there.
+const withInternalDesigns = (tenant: TenantPlanState, plan: ResolvedPlan): ResolvedPlan =>
+  tenant.isInternal === true && !plan.values.invitationDesignsEnabled
+    ? { ...plan, values: { ...plan.values, invitationDesignsEnabled: true } }
+    : plan;
 
 // Every plan that has a capability, standard and custom, from one read of
 // each table — for a caller that judges many tenants at once (vendor
@@ -203,16 +223,16 @@ export const resolveEventPlan = async (
   const tenantPlan = await resolveTenantPlan(tenant, now);
   const passActive = isEventPassActive(event, now);
   const granted = await resolveGrantedPlanValues(event);
-  if (!passActive && !granted) return tenantPlan;
+  if (!passActive && !granted) return withInternalDesigns(tenant, tenantPlan);
 
   // A standard tier with only an Event Pass: the pass rule as it always was.
-  if (tenantPlan.tier !== null && !granted) return resolveStandardPlan(resolveEventEntitlement(tenant, event, now));
+  if (tenantPlan.tier !== null && !granted) return withInternalDesigns(tenant, await resolveStandardPlan(resolveEventEntitlement(tenant, event, now)));
 
   // A custom tier, or a granted event: per setting, the more generous.
   let values = tenantPlan.values;
   if (passActive) values = mostGenerousPlanValues(values, (await resolveStandardPlan(EVENT_PASS_GRANTED_TIER[event.eventPass!.passTier])).values);
   if (granted) values = mostGenerousPlanValues(values, granted);
-  return { ...tenantPlan, values };
+  return withInternalDesigns(tenant, { ...tenantPlan, values });
 };
 
 // The name resolveEventPlan gives an event, worked out without reading any

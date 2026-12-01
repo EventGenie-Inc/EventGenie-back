@@ -93,6 +93,7 @@ const eventFor = (overrides: Partial<{ eventPass: { passTier: 'SMALL' } | null }
   eventDays: [],
   grantedTier: null,
   grantedCustomTierId: null,
+  grantedInvitationDesigns: false,
   ...overrides,
 });
 

@@ -18,6 +18,9 @@ export interface CreateEventGrantInput {
   // custom tier.
   grantedTier?: unknown;
   grantedCustomTierId?: unknown;
+  // Invitation designs come with the copy, whatever its plan (true or
+  // false; left out: true when the template has a design).
+  includesInvitationDesigns?: unknown;
   // Who gets it: chosen tenants, and/or every tenant created before
   // allTenantsUntil (existing ones and new sign-ups).
   tenantIds?: unknown;
@@ -46,11 +49,32 @@ export interface EventGrantView {
   firstDate: Date | null;
   grantedTier: SubscriptionTier | null;
   grantedCustomTier: { id: string; name: string } | null;
+  includesInvitationDesigns: boolean;
   toAllTenants: boolean;
   allTenantsUntil: Date | null;
   createdByUserId: string;
   createdAt: Date;
   recipients: EventGrantRecipientView[];
+}
+
+// POST /api/admin/event-grants/:id/apply-design's result.
+export interface ApplyGrantDesignResult {
+  grantId: string;
+  dryRun: boolean;
+  // The grant now includes designs (future copies get it); unchanged on a
+  // dry run.
+  includesInvitationDesigns: boolean;
+  // Delivered copies looked at.
+  copies: number;
+  // Given the template's design (on a dry run: would be).
+  updated: number;
+  // Left alone: the copy has, or has had, a design of its own (its
+  // organiser's, or one reset to default).
+  alreadyHadDesign: number;
+  // Left alone: archived or cancelled.
+  skippedInactive: number;
+  // Couldn't be given it (a file gone, say), with the reason.
+  failed: { tenantId: string; eventId: string; reason: string }[];
 }
 
 export const EVENT_GRANT_ERROR_CODES = {
@@ -67,6 +91,10 @@ export const EVENT_GRANT_ERROR_CODES = {
   // A tenantIds entry that is no tenant (or the internal organisation).
   TENANT_UNKNOWN: 'EVENT_GRANT_TENANT_UNKNOWN',
   DATE_INVALID: 'EVENT_GRANT_DATE_INVALID',
+  // includesInvitationDesigns not true or false.
+  DESIGNS_INVALID: 'EVENT_GRANT_DESIGNS_INVALID',
+  // apply-design on a grant whose template has no design.
+  TEMPLATE_NO_DESIGN: 'EVENT_GRANT_TEMPLATE_NO_DESIGN',
 } as const;
 
 export const MAX_TENANTS_PER_REQUEST = 200;

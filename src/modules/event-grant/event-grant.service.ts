@@ -8,7 +8,11 @@ import { eventService } from '../event/event.service.js';
 import { eventRepository } from '../event/event.repository.js';
 import { withEffectiveStatus } from '../event/event-status.util.js';
 import { earliestAllowedDayDate } from '../event-day/event-day-validation.util.js';
-import { eventDuplicateService } from '../event-duplicate/event-duplicate.service.js';
+import { copyDesignFiles, eventDuplicateService, writeDesignCopy } from '../event-duplicate/event-duplicate.service.js';
+import { eventDuplicateRepository } from '../event-duplicate/event-duplicate.repository.js';
+import { storedFileService } from '../storage/stored-file.service.js';
+import { storageDeletionWorker } from '../storage/storage-deletion.worker.js';
+import prisma from '../../shared/prisma/prisma.client.js';
 import { customTierService } from '../custom-tier/custom-tier.service.js';
 import { adminAuditService } from '../admin-audit/admin-audit.service.js';
 import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
@@ -19,6 +23,7 @@ import { buildGrantedEventEmail } from './event-grant-email.util.js';
 import {
   EVENT_GRANT_ERROR_CODES as CODES,
   MAX_TENANTS_PER_REQUEST,
+  type ApplyGrantDesignResult,
   type CreateEventGrantInput,
   type EventGrantView,
 } from './event-grant.types.js';
@@ -39,6 +44,14 @@ import {
 //  tier: per setting, the more generous of it and the tenant's own plan),
 //  not counted against the event limit; never guests, never paid. Then an
 //  email to the organisation's address that it's ready.
+//
+//  INVITATION DESIGNS: a grant may include them (includesInvitationDesigns,
+//  on by default when the template has a design). Each copy then has
+//  invitationDesignsEnabled whatever its plan (Event.grantedInvitationDesigns,
+//  read by resolveEventPlan), so it keeps the template's CANVAS design and
+//  its files and the organiser can edit it. Without it, the grant's tier
+//  decides, as before. applyDesign switches it on for an existing grant and
+//  gives the template's design to copies delivered without one.
 //
 //  ONCE PER TENANT: one EventGrantRecipient per grant and tenant (unique),
 //  claimed before the copy and marked DELIVERED in the copy's own
@@ -91,6 +104,7 @@ const toView = (grant: GrantRow): EventGrantView => ({
   firstDate: grant.firstDate,
   grantedTier: grant.grantedTier,
   grantedCustomTier: grant.grantedCustomTier,
+  includesInvitationDesigns: grant.includesInvitationDesigns,
   toAllTenants: grant.toAllTenants,
   allTenantsUntil: grant.allTenantsUntil,
   createdByUserId: grant.createdByUserId,
@@ -192,6 +206,13 @@ export const eventGrantService = {
       grantedCustomTierId = (await customTierService.getAssignable(b.grantedCustomTierId)).id;
     }
 
+    // Invitation designs: as sent, else on when the template has a design.
+    if (b.includesInvitationDesigns !== undefined && typeof b.includesInvitationDesigns !== 'boolean') {
+      throw new HttpError(422, 'includesInvitationDesigns must be true or false.', CODES.DESIGNS_INVALID);
+    }
+    const includesInvitationDesigns =
+      typeof b.includesInvitationDesigns === 'boolean' ? b.includesInvitationDesigns : await eventGrantRepository.templateHasDesign(template.id);
+
     const tenantIds = await parseTenantIds(b.tenantIds);
     if (b.toAllTenants !== undefined && typeof b.toAllTenants !== 'boolean') throw new HttpError(422, 'toAllTenants must be true or false.');
     const toAllTenants = b.toAllTenants === true;
@@ -212,6 +233,7 @@ export const eventGrantService = {
       firstDate,
       grantedTier,
       grantedCustomTierId,
+      includesInvitationDesigns,
       toAllTenants,
       allTenantsUntil,
       createdByUserId: actorUserId,
@@ -220,7 +242,7 @@ export const eventGrantService = {
       actorUserId,
       tenantId: null,
       action: ADMIN_AUDIT_ACTIONS.EVENT_GRANT_CREATED,
-      details: { grantId: id, sourceEventId: template.id, name, firstDate, grantedTier, grantedCustomTierId, tenantIds, toAllTenants, allTenantsUntil },
+      details: { grantId: id, sourceEventId: template.id, name, firstDate, grantedTier, grantedCustomTierId, includesInvitationDesigns, tenantIds, toAllTenants, allTenantsUntil },
     });
 
     for (const tenantId of tenantIds) await eventGrantService.deliver(id, tenantId, { retryFailed: true, now, actorUserId });
@@ -281,6 +303,7 @@ export const eventGrantService = {
             targetTenantId: tenantId,
             grantedTier: grant.grantedTier,
             grantedCustomTierId: grant.grantedCustomTierId,
+            includesInvitationDesigns: grant.includesInvitationDesigns,
             hostName: host.hostName,
             withinTransaction: async (tx, newEventId) => {
               await eventGrantRepository.markDelivered(tx, recipientId, newEventId, now, host.notice);
@@ -296,6 +319,7 @@ export const eventGrantService = {
                     sourceEventId: grant.sourceEventId,
                     grantedTier: grant.grantedTier,
                     grantedCustomTierId: grant.grantedCustomTierId,
+                    includesInvitationDesigns: grant.includesInvitationDesigns,
                   },
                 },
                 tx
@@ -317,6 +341,133 @@ export const eventGrantService = {
       await eventGrantRepository.markFailed(recipientId, deliveryFailure(err));
       return 'FAILED';
     }
+  },
+
+  // POST /api/admin/event-grants/:id/apply-design { dryRun?: boolean }.
+  // For a grant delivered without its design (made before designs were on
+  // for its tier, or without includesInvitationDesigns). Safe to run again:
+  //  - the grant includes designs from now on (future copies, sign-ups
+  //    included, keep the template's design);
+  //  - every delivered copy gets grantedInvitationDesigns (its organiser can
+  //    design it, whatever their plan);
+  //  - a delivered copy that has never had a design row (archived or of any
+  //    kind) gets the template's current design, as new files of its own,
+  //    under the event's write lock (re-checked there). A copy with one, the
+  //    organiser's own or one they reset to default, is never touched, and
+  //    neither is an archived or cancelled copy.
+  // A dry run writes nothing and reports what would happen.
+  applyDesign: async (
+    grantId: string,
+    body: { dryRun?: unknown } | undefined,
+    actorUserId: string,
+    now: Date = new Date()
+  ): Promise<ApplyGrantDesignResult> => {
+    const dryRun = body?.dryRun;
+    if (dryRun !== undefined && typeof dryRun !== 'boolean') throw new HttpError(422, 'dryRun must be true or false.');
+    const grant = await eventGrantRepository.findGrant(grantId);
+    if (!grant) throw new HttpError(404, 'Grant not found', CODES.NOT_FOUND);
+
+    const design = (await eventDuplicateRepository.findSource(grant.sourceEventId)).invitationDesigns[0] ?? null;
+    if (!design) {
+      throw new HttpError(422, "The grant's template has no invitation design to give. Save one on the template first.", CODES.TEMPLATE_NO_DESIGN);
+    }
+
+    const result: ApplyGrantDesignResult = {
+      grantId,
+      dryRun: dryRun === true,
+      includesInvitationDesigns: dryRun === true ? grant.includesInvitationDesigns : true,
+      copies: 0,
+      updated: 0,
+      alreadyHadDesign: 0,
+      skippedInactive: 0,
+      failed: [],
+    };
+    if (dryRun !== true && !grant.includesInvitationDesigns) await eventGrantRepository.setIncludesInvitationDesigns(grantId);
+
+    const copies = (await eventGrantRepository.findDeliveredCopies(grantId)).filter((c) => c.event && c.event.eventGrantId === grantId);
+    result.copies = copies.length;
+    if (dryRun !== true) await eventGrantRepository.setEventGrantedDesigns(copies.map((c) => c.event!.id));
+
+    for (const { tenantId, event } of copies) {
+      const copy = event!;
+      if (copy.isArchived || copy.status === 'CANCELLED') {
+        result.skippedInactive++;
+        continue;
+      }
+      if ((await eventGrantRepository.countDesignRows(copy.id)) > 0) {
+        result.alreadyHadDesign++;
+        continue;
+      }
+      if (dryRun === true) {
+        result.updated++;
+        continue;
+      }
+
+      const copiedFileIds: string[] = [];
+      try {
+        const files = await copyDesignFiles(design, { tenantId: copy.tenantId, eventId: copy.id, userId: copy.createdByUserId }, copiedFileIds, now);
+        if (!files) {
+          result.failed.push({ tenantId, eventId: copy.id, reason: "One of the template design's files is gone." });
+          continue;
+        }
+        const added = await eventRepository.withEventWriteLock(copy.id, async (tx) => {
+          // Re-checked under the lock: the organiser may have saved one since.
+          if ((await eventGrantRepository.countDesignRows(copy.id, tx)) > 0) return false;
+          await writeDesignCopy(tx, design, files, copy.id, copy.createdByUserId);
+          for (const fileId of copiedFileIds) await storedFileService.attach(tx, fileId, { eventId: copy.id }, now);
+          await adminAuditService.record(
+            {
+              actorUserId,
+              tenantId,
+              action: ADMIN_AUDIT_ACTIONS.EVENT_GRANT_DESIGN_ADDED,
+              details: { grantId, eventId: copy.id, sourceEventId: grant.sourceEventId, designKind: design.kind },
+            },
+            tx
+          );
+          return true;
+        });
+        if (added) {
+          copiedFileIds.length = 0;
+          result.updated++;
+        } else {
+          result.alreadyHadDesign++;
+        }
+      } catch (err) {
+        if (!(err instanceof HttpError)) {
+          console.error(`[event grants] apply-design for grant ${grantId} to event ${copy.id} failed:`, err);
+          reportError(err);
+        }
+        result.failed.push({ tenantId, eventId: copy.id, reason: deliveryFailure(err) });
+      } finally {
+        // Files copied for a design that wasn't written: released.
+        if (copiedFileIds.length > 0) {
+          try {
+            await storedFileService.requestDeletion(prisma, { id: { in: copiedFileIds } }, now);
+            await storageDeletionWorker.deleteNow(copiedFileIds, now);
+          } catch (cleanupErr) {
+            console.error('[event grants] couldn\'t release apply-design copies; the unsaved-uploads sweep will', cleanupErr);
+          }
+        }
+      }
+    }
+
+    if (dryRun !== true) {
+      await adminAuditService.record({
+        actorUserId,
+        tenantId: null,
+        action: ADMIN_AUDIT_ACTIONS.EVENT_GRANT_DESIGN_APPLIED,
+        details: {
+          grantId,
+          sourceEventId: grant.sourceEventId,
+          copies: result.copies,
+          updated: result.updated,
+          alreadyHadDesign: result.alreadyHadDesign,
+          skippedInactive: result.skippedInactive,
+          failed: result.failed.length,
+        },
+      });
+    }
+    return result;
   },
 
   // Grants to all: every tenant created before allTenantsUntil that hasn't

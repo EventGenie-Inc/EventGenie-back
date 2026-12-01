@@ -134,7 +134,7 @@ export const checkInPassRepository = {
   findEventForPlan: (eventId: string) =>
     prisma.event.findUnique({
       where: { id: eventId },
-      select: { tenantId: true, eventPass: true, eventDays: { where: { isArchived: false } }, grantedTier: true, grantedCustomTierId: true },
+      select: { tenantId: true, eventPass: true, eventDays: { where: { isArchived: false } }, grantedTier: true, grantedCustomTierId: true, grantedInvitationDesigns: true },
     }),
 
   findActiveForParty: (guestId: string, db: Db = prisma) =>
