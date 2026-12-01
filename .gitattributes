@@ -1,0 +1,3 @@
+# The design allowlist is hashed byte for byte (the frontend keeps an identical
+# copy): keep LF endings in the working copy too, whatever core.autocrlf says.
+src/modules/invitation-design/design-allowlist.json text eol=lf
