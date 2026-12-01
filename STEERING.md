@@ -1848,7 +1848,8 @@ apply after it, whatever a `SUPER_ADMIN` sets, `null` included.
 is a `SubscriptionTierConfig` setting a `SUPER_ADMIN` can switch on for any
 tier, the free one included: `memoryHubEnabled`, `guestExportEnabled`,
 `vendorMarketplace`, `smsEnabled` (already settings), `invitationDesignsEnabled`
-(the design editor, Elevate only at launch; see "Invitation designs"), and
+(the design editor; Elevate only at launch, switchable per standard and
+custom tier like every setting; see "Invitation designs"), and
 `publicEventsEnabled`, `paidTicketingEnabled`, `customRsvpFieldsEnabled` and
 `vendorPriorityPlacement` (`tier-capabilities.util.ts`; they were Spark-
 and Elevate-by-name until the free pilot). Their migration set every tier
@@ -3419,7 +3420,10 @@ events); the route's `duplicate` scopes the source and calls it.
   first active tenant admin, is never assigned, never has guests, is never
   paid (422 `GRANTED_EVENT_TEMPLATE_NOT_COPYABLE`), and isn't held to the
   event limit or the creation lock; its creation gates are checked against
-  the tenant's plan raised by that feature set. Duplicating a granted event
+  the tenant's plan raised by that feature set. A grant that **includes
+  invitation designs** gives the copy `grantedInvitationDesigns`, so its
+  CANVAS design is copied (with new files) whatever the recipient's plan.
+  Duplicating a granted event
   through the route makes an ordinary event: the grant isn't copied, like a
   pass.
 
@@ -3591,12 +3595,17 @@ GET  /api/admin/event-templates              → its events
 POST /api/admin/event-templates              → 201 the event
 POST /api/admin/event-grants  { sourceEventId, name?, firstDate?: 'YYYY-MM-DD',
        grantedTier?: 'SPARK'|'CELEBRATE'|'ELEVATE' | grantedCustomTierId?: string,   (exactly one)
+       includesInvitationDesigns?: boolean,   (left out: true when the template has a design)
        tenantIds?: string[], toAllTenants?: boolean, allTenantsUntil?: ISO date-time }
      → 201 EventGrantView
 GET  /api/admin/event-grants, /:id            → EventGrantView(s)
 POST /api/admin/event-grants/:id/recipients { tenantIds } → EventGrantView
+POST /api/admin/event-grants/:id/apply-design { dryRun?: boolean }
+     → { grantId, dryRun, includesInvitationDesigns, copies, updated, alreadyHadDesign,
+         skippedInactive, failed: [{ tenantId, eventId, reason }] }
+     422 EVENT_GRANT_TEMPLATE_NO_DESIGN when the template has no design
 EventGrantView = { id, sourceEventId, sourceEventName, name, firstDate, grantedTier,
-  grantedCustomTier: { id, name } | null, toAllTenants, allTenantsUntil, createdByUserId,
+  grantedCustomTier: { id, name } | null, includesInvitationDesigns, toAllTenants, allTenantsUntil, createdByUserId,
   createdAt, recipients: [{ tenantId, tenantName, status: 'PENDING'|'DELIVERED'|'FAILED',
   eventId, failureReason, notice, deliveredAt }] }
      notice: a DELIVERED copy's caveat (its host name couldn't be the organisation's
@@ -3624,7 +3633,26 @@ within minutes. Refused: a template not in the internal organisation (404
 `EVENT_GRANT_PLAN_REQUIRED`), no recipients or no future date for a grant to
 all (422 `EVENT_GRANT_RECIPIENTS_REQUIRED`), an unknown tenant (422
 `EVENT_GRANT_TENANT_UNKNOWN`), a first date that has passed (422
-`EVENT_GRANT_DATE_INVALID`). A granted event shows `eventGrantId`,
+`EVENT_GRANT_DATE_INVALID`), `includesInvitationDesigns` not a boolean (422
+`EVENT_GRANT_DESIGNS_INVALID`).
+
+**Invitation designs with a grant** (hotfix/designs-configurable,
+`20261201120000_grant_invitation_designs`). A grant that includes them
+(`EventGrant.includesInvitationDesigns`) copies its flag onto each copy
+(`Event.grantedInvitationDesigns`), and `resolveEventPlan` then has
+`invitationDesignsEnabled` on for that event whatever the grant's tier and
+the tenant's plan: the copy keeps the template's design and files, and its
+organiser can edit it. The tenant's other events are untouched. Without it,
+the grant's tier decides, as before. **apply-design** is for a grant
+delivered without its design: it switches the flag on (future copies,
+sign-ups included), gives every delivered copy `grantedInvitationDesigns`,
+and copies the template's current design, with new files, onto each copy
+that has **never had a design row** (archived or not: an organiser's own,
+or one they reset, is never touched), under the event's write lock (checked
+again there); archived and cancelled copies are skipped. Running it again
+changes nothing more. `dryRun: true` writes nothing and gives the counts.
+Audit-logged: `EVENT_GRANT_DESIGN_APPLIED` (platform-wide, with the counts)
+and `EVENT_GRANT_DESIGN_ADDED` per copy, against its tenant. A granted event shows `eventGrantId`,
 `grantedTier` and `grantedCustomTierId` on the event's own responses.
 
 **The event's resolved plan.** `GET /api/events/:id` carries `plan`: what
@@ -5553,7 +5581,13 @@ and `CustomTier`; Elevate on, Spark and Celebrate off, custom tiers off
 unless a super admin switches it on; off on a tier with no row), read
 from the EVENT's plan (`resolveEventPlan`), so a Large Event Pass
 (Elevate's settings) has it and a Small or Standard one (Celebrate's)
-doesn't. Saving a CANVAS design and signing its uploads need it: without
+doesn't; a granted event that includes designs has it (see "Custom tiers"),
+and so does every event of **the internal e-velope organisation** (templates),
+whatever that organisation's plan, so the super admin can always design a
+template. The super admin switches it per standard tier
+(`PUT /api/subscription-tiers/:tier`) and per custom tier
+(`PUT /api/admin/custom-tiers/:id`), audit-logged like every setting; the
+gate reads only the setting, never a tier's name. Saving a CANVAS design and signing its uploads need it: without
 it, **403 `INVITATION_DESIGNS_NOT_ON_PLAN`** (a plan refusal, like every
 tier refusal; see "Errors"), worded by
 `tierRefusalMessage` ("The Spark plan doesn't include invitation designs.

@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { type Prisma } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { tenantRepository } from '../tenant/tenant.repository.js';
+import { ACTIVE_DESIGN } from '../invitation-design/design-kinds.js';
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
@@ -102,4 +103,33 @@ export const eventGrantRepository = {
 
   markFailed: (recipientId: string, reason: string, db: Db = prisma) =>
     db.eventGrantRecipient.update({ where: { id: recipientId }, data: { status: 'FAILED', failureReason: reason.slice(0, 500) } }),
+
+  // Whether the template has an active design (UPLOAD or CANVAS): a new
+  // grant includes designs by default when it does.
+  templateHasDesign: async (eventId: string) =>
+    (await prisma.invitationDesign.count({ where: { eventId, ...ACTIVE_DESIGN } })) > 0,
+
+  setIncludesInvitationDesigns: (grantId: string) =>
+    prisma.eventGrant.update({ where: { id: grantId }, data: { includesInvitationDesigns: true }, select: { id: true } }),
+
+  // The grant's delivered copies, with what apply-design needs to judge each.
+  findDeliveredCopies: (grantId: string) =>
+    prisma.eventGrantRecipient.findMany({
+      where: { grantId, status: 'DELIVERED', eventId: { not: null } },
+      orderBy: { createdAt: 'asc' },
+      select: {
+        tenantId: true,
+        event: { select: { id: true, tenantId: true, isArchived: true, status: true, createdByUserId: true, eventGrantId: true } },
+      },
+    }),
+
+  // Every design row the event has ever had, archived and of any kind: an
+  // event with one has had a design (made, or reset by its organiser), so
+  // apply-design never touches it.
+  countDesignRows: (eventId: string, db: Db = prisma) => db.invitationDesign.count({ where: { eventId } }),
+
+  setEventGrantedDesigns: (eventIds: string[], db: Db = prisma) =>
+    eventIds.length === 0
+      ? Promise.resolve({ count: 0 })
+      : db.event.updateMany({ where: { id: { in: eventIds }, grantedInvitationDesigns: false }, data: { grantedInvitationDesigns: true } }),
 };

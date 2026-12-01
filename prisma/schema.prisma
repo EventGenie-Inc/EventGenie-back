@@ -773,6 +773,11 @@ model Event {
   grantedTier              SubscriptionTier?
   grantedCustomTierId      String?
   grantedCustomTier        CustomTier?               @relation("EventGrantedCustomTier", fields: [grantedCustomTierId], references: [id], onDelete: Restrict)
+  // The grant includes invitation designs (EventGrant.includesInvitationDesigns,
+  // copied with the feature set, or set by the grant's apply-design action):
+  // the event has invitationDesignsEnabled whatever the plans say. False on
+  // every other event.
+  grantedInvitationDesigns Boolean                   @default(false)
   grantRecipient           EventGrantRecipient?
   // As a template: the grants made from it.
   grantsAsSource           EventGrant[]              @relation("EventGrantSource")
@@ -2159,6 +2164,9 @@ model EventGrant {
   grantedTier         SubscriptionTier?
   grantedCustomTierId String?
   grantedCustomTier   CustomTier?       @relation(fields: [grantedCustomTierId], references: [id], onDelete: Restrict)
+  // Invitation designs come with the event, whatever the feature set and the
+  // recipient's plan: each copy keeps the template's design and may edit it.
+  includesInvitationDesigns Boolean     @default(false)
   toAllTenants        Boolean           @default(false)
   // With toAllTenants: every tenant created before this (sign-ups included).
   allTenantsUntil     DateTime?

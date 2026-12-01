@@ -53,6 +53,8 @@ export interface EntitlementDerivableEvent {
   // effective-plan.util.ts's resolveEventPlan reads them).
   grantedTier: SubscriptionTier | null;
   grantedCustomTierId: string | null;
+  // The grant includes invitation designs (false on any other event).
+  grantedInvitationDesigns: boolean;
 }
 
 // DERIVED AT READ TIME from the event's own EventDays — no stored

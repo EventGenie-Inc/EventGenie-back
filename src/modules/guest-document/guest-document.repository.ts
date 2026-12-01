@@ -47,6 +47,7 @@ export const guestDocumentRepository = {
             eventPass: { select: { passTier: true } },
             grantedTier: true,
             grantedCustomTierId: true,
+            grantedInvitationDesigns: true,
             isArchived: true,
             status: true,
             rsvpDeadline: true,
