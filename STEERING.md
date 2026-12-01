@@ -2377,9 +2377,17 @@ application works.
 
 **Every account must have accepted the current Terms of Service before
 using e-velope.** The current version is `TERMS_VERSION`
-(`src/modules/terms/terms.service.ts`, a date string: `"2026-11-01"` at
-launch, `"2026-10-30"` after legal review, now `"2026-11-09"`, the
-Privacy Policy's update for publication). Until a user has accepted that exact version, **every
+(`src/modules/terms/terms.service.ts`, a date string). Its history:
+
+| Version | What changed |
+|---|---|
+| `"2026-11-01"` | launch |
+| `"2026-10-30"` | after legal review |
+| `"2026-11-09"` | the Privacy Policy's update for publication |
+| `"2026-12-01"` (current) | plans and billing, Event Passes, SMS, custom plans, invitation designs and content; vendor and ticketing sections removed until those features launch |
+
+The frontend's Terms page shows the same date as its "Last updated"
+(`terms-of-service.html`); change both together. Until a user has accepted that exact version, **every
 authenticated route answers 403 `TERMS_NOT_ACCEPTED`**, super admins
 included. The check lives in `authenticate` itself
 (`auth.middleware.ts`, read in the same query as the user), so a new
@@ -5514,10 +5522,22 @@ may contain (an element, a key, an attribute, a style property, a font, a
 cap, a value's shape) starts there**, backend first, then the frontend's
 copy, in the same piece of work. The frontend's editor
 (`design-editor/engine/design-rules.ts`) and guest page cleaner
-(`shared/design-svg/guest-design-svg.ts`) must apply the same rules: where
-they still hold their own lists rather than reading the copy, they change
-in the same piece of work too. One missed means the editor saves what the
-server refuses, or the guest page strips what the server kept.
+(`shared/design-svg/guest-design-svg.ts`) build their rules from that copy,
+so changing the copy changes both; one copy missed means the editor saves
+what the server refuses, or the guest page strips what the server kept.
+
+**On a CANVAS invitation, the guest portal takes the seal's colour**
+(frontend `features/public/rsvp/guest-theme/guest-theme.ts`). Everything on
+the guest's page that would be the brand blue is drawn in shades of
+`sealColor` instead, worked out to stay readable (WCAG 2.2): **text 4.5:1**,
+**fills and borders 3:1** against what they sit on, with the ink on a fill
+at 4.5:1. A seal colour that can't carry the page (too light, or with no
+colour left once darkened to 4.5:1) falls back to **`envelopeColor`** by the
+same test, then to **the brand blue** (no override at all). An UPLOAD, no
+design, or designs switched off: the brand blue. **e-velope's own brand
+marks keep their colours** (`--eg-brand-*` is never overridden). **The
+public event page stays brand blue**: it never receives the design (see
+above).
 
 ### Invitation designs: CANVAS (the editor)
 
@@ -6154,7 +6174,7 @@ lettering is outlined to paths, so no file depends on a font.
 
 | File | What | Used by |
 |---|---|---|
-| `e-velope-logo.svg` | The icon: envelope and wax seal, square | Wedding template footer mark; source of the app icons and email seal |
+| `e-velope-logo.svg` | The icon: envelope and wax seal, square | Source of the app icons and email seal |
 | `e-velope-logo-white.svg` | The icon in white | Dark backgrounds (nothing uses it yet) |
 | `e-velope-lockup.svg` | Icon beside the word "e-velope" | Site header and footer (light), tenant and admin shells |
 | `e-velope-lockup-white.svg` | The lockup in white | Site header and footer in dark mode, or over a photo |
@@ -6187,6 +6207,17 @@ exactly these hex values:
 
 Change one and you change all three together: the token, the SVGs (then
 re-run `npm run brand:assets`), and the backend's email colours.
+
+**The site's own fonts are self-hosted** in the frontend's
+`public/fonts/site/` (Fraunces, Inter, Alex Brush, IBM Plex Mono: Latin
+subset WOFF2 from Fontsource, each with its SIL OFL licence beside it; the
+folder's README lists them), declared by `@font-face` in `src/styles.css`.
+**No Google Fonts anywhere**: no page, stylesheet or script loads from
+`fonts.googleapis.com` or `fonts.gstatic.com`. `npm run check:fonts`, run
+after `npm run build`, checks the build: nothing names Google Fonts, and
+every font the CSS asks for is a file the build ships. The invitation
+design fonts are separate (`public/fonts/design/`, see "Invitation designs:
+CANVAS").
 
 **Coloured words in headings use `--eg-emphasis`**, never `--eg-gold`
 (the italic in a call-to-action title, a hero's highlighted word). It is
@@ -7063,10 +7094,8 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
 - **CANVAS designs (EG-64)** leave for later rounds: an image uploaded in
   the editor and not
   saved within 7 days is swept, so a design left longer must re-upload it
-  (the save says `UPLOAD_NOT_FOUND`); an image's pixel size isn't checked against the 1600px the browser shrinks
-  to; and the frontend's editor and guest page cleaner don't yet build
-  their rules from their copy of the allowlist file (see "Invitation
-  designs").
+  (the save says `UPLOAD_NOT_FOUND`); and an image's pixel size isn't checked against the 1600px the browser shrinks
+  to.
 - **The design clean-up migration is pending** (branch
   `chore/design-cleanup-migration`, not merged): it deletes TEMPLATE rows,
   drops `templateId`, `templateVersion`, `overrides`, the TEMPLATE enum value
