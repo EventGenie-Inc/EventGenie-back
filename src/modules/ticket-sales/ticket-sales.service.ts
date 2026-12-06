@@ -8,6 +8,17 @@ import { paidTicketingRefusal } from '../subscription-tier-config/event-tier-enf
 import { eventTicketsSold } from '../ticket/ticket-sales-count.util.js';
 import { ticketSalesCeilingRefusal } from '../guest/guest-ceiling.util.js';
 import { HAVE_SALES_MESSAGE, PUBLIC_ONLY_MESSAGE, TICKET_SALES_ERROR_CODES } from './ticket-sales-rules.util.js';
+import { hasAcceptedCurrentTicketingTerms } from '../ticketing-terms/ticketing-terms.service.js';
+import {
+  HOSTING_CONFIRMATION_TEXT,
+  HOSTING_CONFIRMATION_VERSION,
+  REFUND_POLICY_MAX,
+  REFUND_POLICY_MIN,
+  TICKETING_TERMS_VERSION,
+} from '../ticketing-terms/ticketing-terms.config.js';
+import { ticketingControlsFor } from '../ticketing-control/ticketing-control.service.js';
+import { adminAuditService } from '../admin-audit/admin-audit.service.js';
+import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
 
 // ─────────────────────────────────────────
 //  THE PAID SWITCH (ticket sales Round A, 2026-11; STEERING "Ticket sales")
@@ -29,6 +40,19 @@ import { HAVE_SALES_MESSAGE, PUBLIC_ONLY_MESSAGE, TICKET_SALES_ERROR_CODES } fro
 //     required would sell without limit. Resuming needs it too;
 //   - registration approval off: buying a ticket is the approval (422
 //     TICKET_SALES_REGISTRATION_APPROVAL_ON).
+//  Ticket 9, Round B (what the lawyer requires; 2026-12-06-1529-ticket-9-round-b.md):
+//   - not blocked by the super admin (403 TICKET_SALES_BLOCKED; checked
+//     first, after the event's own state: ticketing-control.service.ts);
+//   - the organisation accepted the current Ticketing Terms (422
+//     TICKET_SALES_TERMS_REQUIRED; ticketing-terms.service.ts), checked
+//     after the plan;
+//   - a refund and cancellation policy (422 TICKET_SALES_REFUND_POLICY_REQUIRED)
+//     and this event's hosting confirmation (422
+//     TICKET_SALES_HOSTING_CONFIRMATION_REQUIRED), after registration
+//     approval and before the ceiling.
+//  None of these three is needed to resume a pause: a new terms version
+//  never stops an event already selling. A super admin's pause does stop
+//  resuming (409 TICKET_SALES_SUSPENDED).
 //  (The `ticketing` flag itself is the route's: off, a 404.)
 //
 //  While on: free registration is closed (registration-rules.util.ts), the
@@ -59,6 +83,12 @@ export interface TicketSalesRequirements {
   // Its guests plus its ticket types' total quantity within the 5,000 guest
   // ceiling (Ticket 9, Round A, decision D1; guest-ceiling.util.ts).
   withinGuestCeiling: boolean;
+  // Ticket 9, Round B: the organisation accepted the current Ticketing
+  // Terms; the event has a refund and cancellation policy; the event's own
+  // hosting confirmation was given.
+  hasAcceptedTicketingTerms: boolean;
+  hasRefundPolicy: boolean;
+  hasHostingConfirmation: boolean;
 }
 
 export interface TicketSalesView {
@@ -78,6 +108,19 @@ export interface TicketSalesView {
   // 2%): its plan's rate (Round A2), so the organiser sees it before sales
   // are switched on. Each order keeps the rate it was priced at.
   ticketCommissionBps: number;
+  // Ticket 9, Round B. The event's refund and cancellation policy (shown to
+  // buyers; each order keeps its own copy) and its limits.
+  refundPolicy: { text: string | null; updatedAt: Date | null; minLength: number; maxLength: number };
+  // The latest hosting confirmation, and the wording to confirm.
+  hostingConfirmation: { confirmedAt: Date; userEmail: string; version: string } | null;
+  hostingConfirmationText: { version: string; text: string };
+  // The Ticketing Terms version switching on needs (GET /api/ticketing-terms
+  // has its text).
+  ticketingTermsVersion: string;
+  // The super admin's controls in force on the organisation: sales paused
+  // (nothing sells, resuming refused), new paid sales blocked (switching on
+  // refused).
+  platformControls: { salesPaused: boolean; newPaidSalesBlocked: boolean };
 }
 
 type ScopedEvent = Awaited<ReturnType<typeof eventService.getScopedWithPass>>;
@@ -98,9 +141,33 @@ const typeQuantityRequiredError = (names: string[]): HttpError =>
     { ticketTypes: names }
   );
 
+export const blockedError = (): HttpError =>
+  new HttpError(
+    403,
+    "e-velope has blocked new paid events for your organisation, so ticket sales can't be switched on. Contact e-velope support.",
+    TICKET_SALES_ERROR_CODES.BLOCKED
+  );
+export const suspendedError = (): HttpError =>
+  new HttpError(
+    409,
+    "e-velope has paused your organisation's ticket sales, so they can't be resumed for now. Contact e-velope support.",
+    TICKET_SALES_ERROR_CODES.SUSPENDED
+  );
+
+const latestHostingConfirmation = (eventId: string) =>
+  prisma.eventHostingConfirmation.findFirst({ where: { eventId }, orderBy: { confirmedAt: 'desc' } });
+
 const requirementsFor = async (
   event: ScopedEvent
-): Promise<{ requirements: TicketSalesRequirements; refusal: HttpError | null; planMessage: string | null; noQuantity: string[]; ticketCommissionBps: number }> => {
+): Promise<{
+  requirements: TicketSalesRequirements;
+  refusal: HttpError | null;
+  planMessage: string | null;
+  noQuantity: string[];
+  ticketCommissionBps: number;
+  controls: Awaited<ReturnType<typeof ticketingControlsFor>>;
+  hosting: Awaited<ReturnType<typeof latestHostingConfirmation>>;
+}> => {
   const tenant = await paymentAccountRepository.findStatusByTenantId(event.tenantId);
   if (!tenant) throw new HttpError(404, 'Event not found');
   const plan = await resolveEventPlan(tenant, event);
@@ -111,6 +178,12 @@ const requirementsFor = async (
   });
   const noQuantity = activeTypes.filter((t) => t.totalQuantity === null).map((t) => t.name);
   const ceilingRefusal = await ticketSalesCeilingRefusal(event.id);
+  const [termsAccepted, hosting, controls, policy] = await Promise.all([
+    hasAcceptedCurrentTicketingTerms(event.tenantId),
+    latestHostingConfirmation(event.id),
+    ticketingControlsFor(event.tenantId),
+    prisma.event.findUniqueOrThrow({ where: { id: event.id }, select: { ticketRefundPolicy: true } }),
+  ]);
 
   const requirements: TicketSalesRequirements = {
     publicEvent: event.visibility === 'PUBLIC',
@@ -120,6 +193,9 @@ const requirementsFor = async (
     everyTypeHasQuantity: noQuantity.length === 0,
     registrationApprovalOff: event.registrationAutoApprove,
     withinGuestCeiling: ceilingRefusal === null,
+    hasAcceptedTicketingTerms: termsAccepted,
+    hasRefundPolicy: policy.ticketRefundPolicy !== null,
+    hasHostingConfirmation: hosting !== null,
   };
 
   // The plan's refusal wording (display names: "The Spark plan …"), the
@@ -131,10 +207,19 @@ const requirementsFor = async (
     refusal = new HttpError(409, "This event has been cancelled, so it can't sell tickets.", TICKET_SALES_ERROR_CODES.EVENT_CANCELLED);
   } else if (event.status === 'COMPLETED') {
     refusal = new HttpError(409, "This event has already taken place, so it can't sell tickets.", TICKET_SALES_ERROR_CODES.EVENT_FINISHED);
+  } else if (controls.effective.newPaidSalesBlocked) {
+    refusal = blockedError();
   } else if (!requirements.publicEvent) {
     refusal = new HttpError(422, PUBLIC_ONLY_MESSAGE, TICKET_SALES_ERROR_CODES.PUBLIC_ONLY);
   } else if (!requirements.planAllowsTicketSales) {
     refusal = new HttpError(403, planMessage ?? paidTicketingRefusal(plan, true), TICKET_SALES_ERROR_CODES.PLAN);
+  } else if (!requirements.hasAcceptedTicketingTerms) {
+    refusal = new HttpError(
+      422,
+      "Your organisation's admin must accept the current Ticketing Terms before ticket sales can be switched on.",
+      TICKET_SALES_ERROR_CODES.TERMS_REQUIRED,
+      { version: TICKETING_TERMS_VERSION }
+    );
   } else if (!requirements.payoutAccountActive) {
     refusal = payoutRequiredError();
   } else if (!requirements.activeTicketType) {
@@ -147,14 +232,31 @@ const requirementsFor = async (
       'Turn off registration approval first: on an event that sells tickets, buying a ticket is the approval.',
       TICKET_SALES_ERROR_CODES.APPROVAL_ON
     );
+  } else if (!requirements.hasRefundPolicy) {
+    refusal = new HttpError(
+      422,
+      'Add your refund and cancellation policy first: buyers see it before they pay.',
+      TICKET_SALES_ERROR_CODES.REFUND_POLICY_REQUIRED
+    );
+  } else if (!requirements.hasHostingConfirmation) {
+    refusal = new HttpError(
+      422,
+      "Confirm that you're allowed to host this event first.",
+      TICKET_SALES_ERROR_CODES.HOSTING_CONFIRMATION_REQUIRED,
+      { version: HOSTING_CONFIRMATION_VERSION }
+    );
   } else if (ceilingRefusal) {
     refusal = ceilingRefusal;
   }
-  return { requirements, refusal, planMessage, noQuantity, ticketCommissionBps: plan.ticketCommissionBps };
+  return { requirements, refusal, planMessage, noQuantity, ticketCommissionBps: plan.ticketCommissionBps, controls, hosting };
 };
 
 const viewOf = async (event: ScopedEvent): Promise<TicketSalesView> => {
-  const [{ requirements, refusal, planMessage, ticketCommissionBps }, ticketsSold] = await Promise.all([requirementsFor(event), eventTicketsSold(event.id)]);
+  const [{ requirements, refusal, planMessage, ticketCommissionBps, controls, hosting }, ticketsSold, policy] = await Promise.all([
+    requirementsFor(event),
+    eventTicketsSold(event.id),
+    prisma.event.findUniqueOrThrow({ where: { id: event.id }, select: { ticketRefundPolicy: true, ticketRefundPolicyUpdatedAt: true } }),
+  ]);
   return {
     enabled: event.ticketing === 'PAID',
     paused: event.ticketing === 'PAID' && event.salesPaused,
@@ -164,6 +266,11 @@ const viewOf = async (event: ScopedEvent): Promise<TicketSalesView> => {
     planMessage,
     canDisable: ticketsSold === 0,
     ticketCommissionBps,
+    refundPolicy: { text: policy.ticketRefundPolicy, updatedAt: policy.ticketRefundPolicyUpdatedAt, minLength: REFUND_POLICY_MIN, maxLength: REFUND_POLICY_MAX },
+    hostingConfirmation: hosting ? { confirmedAt: hosting.confirmedAt, userEmail: hosting.userEmail, version: hosting.version } : null,
+    hostingConfirmationText: { version: HOSTING_CONFIRMATION_VERSION, text: HOSTING_CONFIRMATION_TEXT },
+    ticketingTermsVersion: TICKETING_TERMS_VERSION,
+    platformControls: { salesPaused: controls.effective.salesPaused, newPaidSalesBlocked: controls.effective.newPaidSalesBlocked },
   };
 };
 
@@ -202,7 +309,9 @@ export const ticketSalesService = {
     // plan allowed it; a downgrade since doesn't stop it selling), but sales
     // still need somewhere to land and something to sell.
     if (change.paused === false && event.ticketing === 'PAID' && event.salesPaused && change.enabled !== false) {
-      const { requirements, noQuantity } = await requirementsFor(event);
+      const { requirements, noQuantity, controls } = await requirementsFor(event);
+      // The super admin's pause holds every event of the organisation.
+      if (controls.effective.salesPaused) throw suspendedError();
       if (!requirements.payoutAccountActive) throw payoutRequiredError();
       if (!requirements.activeTicketType) throw activeTypeRequiredError();
       if (!requirements.everyTypeHasQuantity) throw typeQuantityRequiredError(noQuantity);
@@ -220,4 +329,62 @@ export const ticketSalesService = {
     });
     return viewOf(await eventService.getScopedWithPass(eventId, role, tenantId));
   },
+
+  // POST …/hosting-confirmation { confirmed: true, version }: this event's
+  // confirmation that the organiser may host it (Ticket 9, Round B). Any of
+  // the event's admins (whoever may switch sales on); append-only, so
+  // confirming again adds a row and the latest is shown.
+  confirmHosting: async (eventId: string, user: Caller, body: unknown, ipAddress: string | null): Promise<TicketSalesView> => {
+    const event = await eventService.getScopedWithPass(eventId, user.role, user.tenantId);
+    const { confirmed, version } = (body && typeof body === 'object' ? body : {}) as { confirmed?: unknown; version?: unknown };
+    if (confirmed !== true) throw new HttpError(422, 'Tick the confirmation to continue.', TICKET_SALES_ERROR_CODES.HOSTING_CONFIRMATION_REQUIRED);
+    if (version !== HOSTING_CONFIRMATION_VERSION) {
+      throw new HttpError(
+        409,
+        'The confirmation wording has changed since this page loaded. Reload the page to read it.',
+        TICKET_SALES_ERROR_CODES.HOSTING_CONFIRMATION_VERSION_MISMATCH
+      );
+    }
+    await prisma.eventHostingConfirmation.create({
+      data: { eventId, version: HOSTING_CONFIRMATION_VERSION, userId: user.id, userEmail: user.email, role: user.role, ipAddress },
+    });
+    await adminAuditService
+      .record({ actorUserId: user.id, tenantId: event.tenantId, action: ADMIN_AUDIT_ACTIONS.EVENT_HOSTING_CONFIRMED, details: { eventId, version: HOSTING_CONFIRMATION_VERSION, ipAddress } })
+      .catch((err: unknown) => console.error(`[ticket-sales] audit entry for the hosting confirmation of ${eventId} not written:`, err));
+    return viewOf(await eventService.getScopedWithPass(eventId, user.role, user.tenantId));
+  },
+
+  // PUT …/refund-policy { text }: the event's refund and cancellation
+  // policy, 30 to 2,000 characters (Ticket 9, Round B). Allowed while sales
+  // run; every change is audited, and orders already placed keep the text
+  // they were sold under (TicketOrder.refundPolicyText).
+  setRefundPolicy: async (eventId: string, user: Caller, body: unknown): Promise<TicketSalesView> => {
+    const event = await eventService.getScopedWithPass(eventId, user.role, user.tenantId);
+    const raw = (body && typeof body === 'object' ? (body as { text?: unknown }).text : undefined);
+    // Line breaks kept, Windows ones made plain.
+    const text = typeof raw === 'string' ? raw.trim().replace(/\r\n/g, '\n') : '';
+    if (text.length < REFUND_POLICY_MIN || text.length > REFUND_POLICY_MAX) {
+      throw new HttpError(
+        422,
+        `Your refund and cancellation policy must be ${REFUND_POLICY_MIN} to ${REFUND_POLICY_MAX.toLocaleString('en-ZA')} characters.`,
+        TICKET_SALES_ERROR_CODES.REFUND_POLICY_INVALID,
+        { minLength: REFUND_POLICY_MIN, maxLength: REFUND_POLICY_MAX, length: text.length }
+      );
+    }
+    const before = await prisma.event.findUniqueOrThrow({ where: { id: eventId }, select: { ticketRefundPolicy: true } });
+    if (before.ticketRefundPolicy !== text) {
+      await prisma.event.update({ where: { id: eventId }, data: { ticketRefundPolicy: text, ticketRefundPolicyUpdatedAt: new Date(), updatedBy: user.id } });
+      await adminAuditService
+        .record({
+          actorUserId: user.id,
+          tenantId: event.tenantId,
+          action: ADMIN_AUDIT_ACTIONS.TICKET_REFUND_POLICY_CHANGED,
+          details: { eventId, from: before.ticketRefundPolicy, to: text, salesOn: event.ticketing === 'PAID' },
+        })
+        .catch((err: unknown) => console.error(`[ticket-sales] audit entry for the refund policy of ${eventId} not written:`, err));
+    }
+    return viewOf(await eventService.getScopedWithPass(eventId, user.role, user.tenantId));
+  },
 };
+
+type Caller = { id: string; email: string; role: PlatformRole; tenantId: string | null };

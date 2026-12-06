@@ -485,6 +485,10 @@ model Tenant {
   customTierRequests      CustomTierRequest[]
   eventGrantRecipients    EventGrantRecipient[]
   payoutAccountChanges PayoutAccountChange[]
+  // Ticket 9, Round B: the organisation's acceptances of the Ticketing
+  // Terms, and the super admin's ticketing controls (one row, or none).
+  ticketingTermsAcceptances TicketingTermsAcceptance[]
+  ticketingControl          TenantTicketingControl?
 }
 
 // ─────────────────────────────────────────
@@ -783,6 +787,13 @@ model Event {
   grantsAsSource           EventGrant[]              @relation("EventGrantSource")
   ticketOrders             TicketOrder[]
   issuedTickets            IssuedTicket[]
+  // Ticket 9, Round B: the organiser's refund and cancellation policy for
+  // ticket buyers (30 to 2,000 characters). Needed to switch sales on; may
+  // be changed while sales run (audited). Each order keeps its own copy
+  // (TicketOrder.refundPolicyText). Null until set.
+  ticketRefundPolicy          String?
+  ticketRefundPolicyUpdatedAt DateTime?
+  hostingConfirmations        EventHostingConfirmation[]
 }
 
 // ─────────────────────────────────────────
@@ -3260,14 +3271,24 @@ model TicketOrder {
   // email, or one created for them (Guest.source TICKET_PURCHASE). Null on
   // an order never confirmed, and on orders confirmed before 2026-12-06.
   guestId               String?
+  // Ticket 9, Round B: what the buyer was shown at checkout, as it stood
+  // then (never updated): the seller of record (the organisation's name)
+  // and the event's refund and cancellation policy. Null on older orders.
+  sellerName            String?
+  refundPolicyText      String?
+  // The order's public reference for its refund policy page ("RP-…",
+  // policy-ref.util.ts): opens that page only, never the order, a ticket or
+  // a check-in. Set at checkout; older orders were given one.
+  policyRef             String?           @unique
   createdAt             DateTime          @default(now())
   updatedAt             DateTime          @updatedAt
 
-  event    Event                @relation(fields: [eventId], references: [id])
-  guest    Guest?               @relation(fields: [guestId], references: [id])
-  items    TicketOrderItem[]
-  payments TicketOrderPayment[]
-  tickets  IssuedTicket[]
+  event         Event                @relation(fields: [eventId], references: [id])
+  guest         Guest?               @relation(fields: [guestId], references: [id])
+  items         TicketOrderItem[]
+  payments      TicketOrderPayment[]
+  tickets       IssuedTicket[]
+  refundRecords TicketRefundRecord[]
 
   @@unique([eventId, idempotencyKey])
   @@index([guestId])
@@ -3331,8 +3352,15 @@ model IssuedTicket {
   voidedAt          DateTime?
   cancelReason      String?
   cancelledByUserId String?
+  // Ticket 9, Round B: why the organiser cancelled it (REFUNDED: they
+  // refunded the buyer themselves, details on its refund record; OTHER).
+  // Null on tickets cancelled before, and on Paystack refunds and lost
+  // chargebacks (their status says it).
+  cancelReasonCode  TicketCancelReasonCode?
+  refundRecordId    String?
   createdAt         DateTime           @default(now())
 
+  refundRecord TicketRefundRecord? @relation(fields: [refundRecordId], references: [id], onDelete: SetNull)
   order      TicketOrder     @relation(fields: [orderId], references: [id])
   event      Event           @relation(fields: [eventId], references: [id])
   ticketType Ticket          @relation(fields: [ticketTypeId], references: [id])
@@ -3356,4 +3384,100 @@ model TicketCheckIn {
 
   @@unique([issuedTicketId, eventDayId])
   @@index([eventDayId])
+}
+
+// ─────────────────────────────────────────
+//  TICKET 9, ROUND B: WHAT THE LAWYER REQUIRES
+//  (docs/changelog/2026-12-06-1529-ticket-9-round-b.md). Additive only.
+//  The Ticketing Terms' version and wording, and the hosting
+//  confirmation's, live in src/modules/ticketing-terms/ticketing-terms.config.ts.
+// ─────────────────────────────────────────
+
+// Why the organiser cancelled a ticket.
+enum TicketCancelReasonCode {
+  OTHER
+  REFUNDED
+}
+
+// An organisation's acceptance of one version of the Ticketing Terms, with
+// its four declarations, by one of its Tenant Admins. Append-only: the
+// first acceptance of a version is kept. Ticket sales are switched on only
+// with a row for the current version. The person is kept as id and email,
+// with no foreign key: the record outlives the account.
+model TicketingTermsAcceptance {
+  id                               String       @id @default(cuid())
+  tenantId                         String
+  version                          String
+  userId                           String
+  userEmail                        String
+  role                             PlatformRole
+  // Each declaration as accepted: all four must be true to accept.
+  bankingDetailsAccurate           Boolean
+  responsibleForRefundsAndDisputes Boolean
+  meetsCpaAndPopiaDuties           Boolean
+  keepsRefundRecords               Boolean
+  ipAddress                        String?
+  acceptedAt                       DateTime     @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, version])
+}
+
+// An event's confirmation that the organiser is allowed to host it, needed
+// to switch its ticket sales on. Append-only; the latest counts.
+model EventHostingConfirmation {
+  id          String       @id @default(cuid())
+  eventId     String
+  // The confirmation wording's version (ticketing-terms.config.ts).
+  version     String
+  userId      String
+  userEmail   String
+  role        PlatformRole
+  ipAddress   String?
+  confirmedAt DateTime     @default(now())
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId, confirmedAt])
+}
+
+// A refund the organiser made themselves, recorded when cancelling tickets
+// with the reason code REFUNDED: one per cancel, covering its tickets, so
+// an amount is never counted once per ticket. Every detail is optional.
+model TicketRefundRecord {
+  id               String    @id @default(cuid())
+  orderId          String
+  eventId          String
+  amountCents      Int?
+  refundedOn       DateTime? @db.Date
+  methodNote       String?
+  reason           String
+  recordedByUserId String
+  createdAt        DateTime  @default(now())
+
+  order   TicketOrder    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  tickets IssuedTicket[]
+
+  @@index([eventId, createdAt])
+}
+
+// The super admin's ticketing controls on one organisation (no row: none).
+// Each is on while its time is set, with its reason and who set it (every
+// change is also in the audit log). Restricted means paused and blocked
+// while on; undoing it leaves a pause or block set on its own as it was.
+model TenantTicketingControl {
+  tenantId                  String    @id
+  salesPausedAt             DateTime?
+  salesPausedReason         String?
+  salesPausedByUserId       String?
+  paidEventsBlockedAt       DateTime?
+  paidEventsBlockedReason   String?
+  paidEventsBlockedByUserId String?
+  restrictedAt              DateTime?
+  restrictedReason          String?
+  restrictedByUserId        String?
+  updatedAt                 DateTime  @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 }

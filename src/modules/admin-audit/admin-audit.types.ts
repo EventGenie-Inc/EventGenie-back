@@ -71,6 +71,18 @@ export const ADMIN_AUDIT_ACTIONS = {
   // event, the order, each ticket and whether it had been checked in, the
   // reason). No money moved.
   TICKETS_CANCELLED: 'TICKETS_CANCELLED',
+  // Ticket 9, Round B (docs/changelog/2026-12-06-1529-ticket-9-round-b.md).
+  // A Tenant Admin accepted a version of the Ticketing Terms (details: the
+  // version, the four declarations, the IP).
+  TICKETING_TERMS_ACCEPTED: 'TICKETING_TERMS_ACCEPTED',
+  // An event's hosting confirmation (details: event, version, IP).
+  EVENT_HOSTING_CONFIRMED: 'EVENT_HOSTING_CONFIRMED',
+  // An event's refund and cancellation policy set or changed (details: the
+  // event, the old and new text, whether sales were on).
+  TICKET_REFUND_POLICY_CHANGED: 'TICKET_REFUND_POLICY_CHANGED',
+  // The super admin's ticketing controls on an organisation (details: the
+  // control, on or off, the reason, the state after).
+  TICKETING_CONTROL_CHANGED: 'TICKETING_CONTROL_CHANGED',
   // Any other super admin write, recorded by admin-audit.middleware.ts from
   // the request itself (method, path, which fields were sent).
   API_WRITE: 'API_WRITE',

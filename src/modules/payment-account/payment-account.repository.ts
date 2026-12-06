@@ -146,11 +146,14 @@ export const paymentAccountRepository = {
       take: 50,
     }),
 
+  // Not for a restricted organisation (Ticket 9, Round B): its waiting
+  // change is held, and applied once the restriction is lifted.
   findDueToApply: (now: Date, tenantIds?: string[]) =>
     prisma.payoutAccountChange.findMany({
       where: {
         status: 'PENDING',
         effectiveAt: { lte: now },
+        tenant: { OR: [{ ticketingControl: { is: null } }, { ticketingControl: { is: { restrictedAt: null } } }] },
         OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }],
         ...(tenantIds && { tenantId: { in: tenantIds } }),
       },
