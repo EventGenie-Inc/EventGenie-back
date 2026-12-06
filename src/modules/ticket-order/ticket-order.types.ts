@@ -66,6 +66,12 @@ export interface OrderTicketView {
   typeName: string;
   // "Ticket 2 of 3"
   label: string;
+  // The buyer's name, printed on every ticket of the order (Ticket 9,
+  // Round A): "Lerato Mokoena".
+  holderName: string;
+  // "Lerato Mokoena · Ticket 2 of 3": the holder and the ticket's position,
+  // fixed at confirmation, never renumbered after a void.
+  name: string;
   status: IssuedTicketStatus;
   days: OrderDayView[];
   // The QR's content (EVT1.…), only for a VALID ticket that admits at least

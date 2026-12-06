@@ -292,7 +292,11 @@ const pageBlocks = (order: PdfOrder, ticket: PdfTicket, fonts: { regular: PDFFon
     blocks.push(text(lines('This ticket is for online days only: join with the link in your email. No code is needed.', 10, regular, MUTED, 2), 6));
   }
   blocks.push(text(lines(`Ticket number: ${ticket.number}`, 11, bold, INK, 1)));
-  blocks.push(text(lines(`Bought by: ${order.buyerName}`, 10, regular, MUTED, 1)));
+  // Named for its buyer (Ticket 9, Round A): "Lerato Mokoena · Ticket 2 of 3".
+  // A long name is cut with "…", never the ticket's position after it.
+  const position = ` · ${ticket.label}`;
+  const [holder] = clamp(order.buyerName, regular, 10, CONTENT_WIDTH - regular.widthOfTextAtSize(position, 10), 1);
+  blocks.push(text([{ text: `${holder ?? ''}${position}`, font: regular, size: 10, color: MUTED }]));
   return blocks;
 };
 

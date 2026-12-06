@@ -49,6 +49,33 @@ export const ticketPayloadOf = (
 
 export const ticketLabel = (index: number, count: number): string => `Ticket ${index} of ${count}`;
 
+// Every ticket is named for its buyer (Ticket 9, Round A): "Lerato Mokoena ·
+// Ticket 2 of 3", the same on the order page, the guest's page, the PDF, the
+// door list and a scan. The position is indexInOrder, set once at
+// confirmation, over the order's ticket count: a void never renumbers it.
+export const namedTicket = (buyerName: string, index: number, count: number): string =>
+  `${buyerName} · ${ticketLabel(index, count)}`;
+
+// An order's tickets as the buyer sees them (the order page and the guest's
+// page alike).
+export const toTicketViews = (order: OrderRow, event: Pick<EventForView, 'eventDays'>): OrderTicketView[] =>
+  order.tickets.map((t) => {
+    const item = order.items.find((i) => i.id === t.orderItemId)!;
+    const days = admittedDaysOf(item, event.eventDays);
+    const valid = t.status === 'VALID';
+    return {
+      id: t.id,
+      number: t.number,
+      typeName: item.typeName,
+      label: ticketLabel(t.indexInOrder, order.tickets.length),
+      holderName: order.buyerName,
+      name: namedTicket(order.buyerName, t.indexInOrder, order.tickets.length),
+      status: t.status,
+      days: days.map((d) => dayView(d, valid)),
+      payload: ticketPayloadOf(t, days),
+    };
+  });
+
 // The event's share token, only while its public link opens: public and not
 // archived, the same rule as GET /api/public-events/:shareToken
 // (eventRepository.findByShareToken, event-public.service.ts's findPublicEvent).
@@ -79,22 +106,7 @@ export const toOrderView = (order: OrderRow, event: EventForView, now: Date = ne
   const confirmed = orderHasTickets(order);
   const latest = order.payments[order.payments.length - 1] ?? null;
   const holding = order.status === 'PENDING' && order.holdReleasedAt === null && order.holdExpiresAt > now;
-  const tickets: OrderTicketView[] = confirmed
-    ? order.tickets.map((t) => {
-        const item = order.items.find((i) => i.id === t.orderItemId)!;
-        const days = admittedDaysOf(item, event.eventDays);
-        const valid = t.status === 'VALID';
-        return {
-          id: t.id,
-          number: t.number,
-          typeName: item.typeName,
-          label: ticketLabel(t.indexInOrder, order.tickets.length),
-          status: t.status,
-          days: days.map((d) => dayView(d, valid)),
-          payload: ticketPayloadOf(t, days),
-        };
-      })
-    : [];
+  const tickets: OrderTicketView[] = confirmed ? toTicketViews(order, event) : [];
   return {
     orderId: order.id,
     status: order.status,

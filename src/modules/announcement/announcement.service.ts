@@ -1,3 +1,4 @@
+import { ticketDaysByGuest } from '../ticket-order/buyer-guest.service.js';
 import { type AnnouncementAudience, type PlatformRole } from '@prisma/client';
 import { eventService } from '../event/event.service.js';
 import { inviteDispatchService, type GuestMessageOutcome, type GuestMessageRecipient } from '../invite/invite-dispatch.service.js';
@@ -169,7 +170,11 @@ const resolveAudience = async (
   eventDayId: string | null,
   options: { includePending?: boolean } = {}
 ): Promise<AudienceSelection> =>
-  selectAudience(toAudienceCandidates(await announcementRepository.findAudienceGuests(eventId, options)), audience, eventDayId);
+  selectAudience(
+    toAudienceCandidates(await announcementRepository.findAudienceGuests(eventId, options), await ticketDaysByGuest(eventId, null)),
+    audience,
+    eventDayId
+  );
 
 const toView = (
   row: {

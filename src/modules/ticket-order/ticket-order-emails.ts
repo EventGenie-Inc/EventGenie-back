@@ -8,7 +8,9 @@ import { buildOrderToken } from '../check-in-pass/check-in-pass-token.util.js';
 import { paymentAccountRepository } from '../payment-account/payment-account.repository.js';
 import { paymentAlertRecipient } from '../payment-alert/payment-alert.service.js';
 import { ticketOrderRepository, type OrderRow } from './ticket-order.repository.js';
-import { admittedDaysOf, ticketLabel, ticketPayloadOf } from './ticket-order-view.js';
+import { admittedDaysOf, namedTicket, ticketLabel, ticketPayloadOf } from './ticket-order-view.js';
+import { buyerGuestService } from './buyer-guest.service.js';
+import { buildInviteRsvpLink } from '../invite/invite-message.util.js';
 import { buildTicketsPdf } from './ticket-pdf.util.js';
 
 // ─────────────────────────────────────────
@@ -82,7 +84,14 @@ const ticketsFor = (order: OrderRow, event: EventRow) =>
   order.tickets.map((t) => {
     const item = order.items.find((i) => i.id === t.orderItemId)!;
     const days = admittedDaysOf(item, event.eventDays);
-    return { ticket: t, item, days, payload: ticketPayloadOf(t, days), label: ticketLabel(t.indexInOrder, order.tickets.length) };
+    return {
+      ticket: t,
+      item,
+      days,
+      payload: ticketPayloadOf(t, days),
+      label: ticketLabel(t.indexInOrder, order.tickets.length),
+      name: namedTicket(order.buyerName, t.indexInOrder, order.tickets.length),
+    };
   });
 
 export const ticketOrderEmails = {
@@ -96,6 +105,7 @@ export const ticketOrderEmails = {
       const event = await loadEvent(order.eventId);
       const tickets = ticketsFor(order, event).filter((t) => t.ticket.status === 'VALID');
       const admitted = event.eventDays.filter((d) => tickets.some((t) => t.days.some((a) => a.id === d.id)));
+      const portalToken = await buyerGuestService.portalTokenForOrder(order.id);
       const pdf = await buildTicketsPdf({
         eventName: event.name,
         hostName: event.hostName,
@@ -137,8 +147,19 @@ export const ticketOrderEmails = {
               ].filter((l) => l),
             })),
           },
-          { kind: 'details', groups: [{ heading: 'Tickets', lines: tickets.map((t) => `${t.ticket.number} · ${t.item.typeName} · ${t.label}`) }] },
-          { kind: 'button', label: 'View your order', href: orderLink(order.id) },
+          { kind: 'details', groups: [{ heading: 'Tickets', lines: tickets.map((t) => `${t.ticket.number} · ${t.item.typeName} · ${t.name}`) }] },
+          // The buyer is a guest of the event (Ticket 9, Round A): their
+          // guest page has the event, its programme, announcements, the
+          // Memory Hub and their tickets. One button, to it; the order page
+          // stays, for the receipt, as a plain link below (D9). Without a
+          // guest page (not expected), the order page is the button.
+          ...(portalToken
+            ? [
+                { kind: 'paragraph' as const, text: 'Your guest page has the event details, the programme, any updates from the organiser, and your tickets.' },
+                { kind: 'button' as const, label: 'Open your guest page', href: buildInviteRsvpLink(portalToken) },
+                { kind: 'link' as const, label: 'View your order', href: orderLink(order.id) },
+              ]
+            : [{ kind: 'button' as const, label: 'View your order', href: orderLink(order.id) }]),
         ],
         reason: 'You received this because you bought tickets with this email address.',
       });

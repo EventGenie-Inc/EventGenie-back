@@ -867,6 +867,12 @@ model EventDay {
 //  meant to be filled in later, at RSVP time, not here.
 // ─────────────────────────────────────────
 
+// How a guest came to be on the event, where that changes the rules. Only
+// one value so far; null on Guest.source means none of them.
+enum GuestSource {
+  TICKET_PURCHASE
+}
+
 model Guest {
   id               String    @id @default(cuid())
   eventId          String
@@ -900,8 +906,18 @@ model Guest {
   registrationApprovedAt DateTime?
   registrationDeclinedAt DateTime?
   registrationDecidedBy  String?
+  // Ticket 9, Round A (docs/changelog/2026-12-06-1100-ticket-9-round-a.md):
+  // TICKET_PURCHASE for a guest created by a confirmed ticket order (the
+  // buyer, buyer-guest.service.ts). Null for everyone else: an organiser's
+  // guest, a self-registrant (selfRegisteredAt) or a plus-one. A
+  // purchase-created guest's places come from their tickets only: never
+  // counted as an RSVP, nor toward the plan's guest limit or the 5,000
+  // guest ceiling (the ticket types' quantities are, guest-ceiling.util.ts).
+  source                 GuestSource?
 
   event                  Event                  @relation(fields: [eventId], references: [id])
+  // Confirmed ticket orders bought by this guest (TicketOrder.guestId).
+  ticketOrders           TicketOrder[]
   invites                Invite[]
   memoryItems            MemoryItem[]           @relation("MemoryItemUploadedByGuest")
   hostGuest              Guest?                 @relation("GuestPlusOnes", fields: [hostGuestId], references: [id])
@@ -3210,15 +3226,22 @@ model TicketOrder {
   disputeStatus         String?
   confirmationEmailClaimedAt DateTime?
   confirmationEmailSentAt    DateTime?
+  // The buyer as a guest of the event (Ticket 9, Round A): set when the
+  // payment is confirmed, never before. The live guest with the buyer's
+  // email, or one created for them (Guest.source TICKET_PURCHASE). Null on
+  // an order never confirmed, and on orders confirmed before 2026-12-06.
+  guestId               String?
   createdAt             DateTime          @default(now())
   updatedAt             DateTime          @updatedAt
 
   event    Event                @relation(fields: [eventId], references: [id])
+  guest    Guest?               @relation(fields: [guestId], references: [id])
   items    TicketOrderItem[]
   payments TicketOrderPayment[]
   tickets  IssuedTicket[]
 
   @@unique([eventId, idempotencyKey])
+  @@index([guestId])
   @@index([eventId, status])
   @@index([requestFingerprint, status])
   @@index([status, holdExpiresAt])
@@ -3262,7 +3285,9 @@ model TicketOrderPayment {
 
 // One admission: a ticket bought in a paid order. It is its own check-in
 // pass (CheckInPassKind TICKET): one QR, valid once on each admitted venue
-// day. Not named: the buyer forwards it.
+// day. Named for its buyer ("Lerato Mokoena · Ticket 2 of 3", the order's
+// buyerName and indexInOrder), but the buyer may still forward it: each
+// code admits one person.
 model IssuedTicket {
   id                String             @id @default(cuid())
   orderId           String

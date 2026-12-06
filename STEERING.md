@@ -32,6 +32,43 @@ silently picking one.
 
 ---
 
+## Changelog index
+
+Every task (a ticket and its round) has one file in `docs/changelog/`,
+named `YYYY-MM-DD-HHMM-<ticket>-<round>.md` by its start time in South
+African time, with these sections: Ticket and round, Branch, Status
+(Planned / In progress / Blocked / Done / Shipped), Brief (the spec as
+given), Audit summary, Decisions (dated, with who decided; only ever added
+to: a changed decision is a new dated line naming the one it replaces),
+Changes, Tests (with revert-and-fail results), Open items / next.
+
+**Task-level decisions go in the changelog, not here.** This file keeps
+only rules that stay true for the whole project; since 2026-12-06 each new
+one is a single line in "Project rules" below, ending with the changelog it
+came from. (Older sections below predate this and are to be moved out in a
+separate clean-up.)
+
+Newest first:
+
+- 2026-12-06 · `2026-12-06-1100-ticket-9-round-a.md` · Ticket 9, Ticket sales, Round A (backend): the buyer becomes a guest; named tickets · Done
+
+## Project rules
+
+One line each, newest first. Where an older section below disagrees, the
+rule here wins; its changelog has the detail.
+
+- A ticket type with no quantity is never sold: checkout refuses it, the public page leaves it out, and sales can't be switched on or resumed while one is on sale (422 `TICKET_SALES_TYPE_QUANTITY_REQUIRED`). (`2026-12-06-1100-ticket-9-round-a.md`)
+- Every check of the 5,000 cap on ticket quantities runs under the event's row lock, the full update's inside its write. (`2026-12-06-1100-ticket-9-round-a.md`)
+- An email has one button; any other link is a plain `link` block below it. (`2026-12-06-1100-ticket-9-round-a.md`)
+
+- A ticket buyer becomes a guest of the event only once their payment is confirmed: the live guest with their email (normalised), or a new one (`Guest.source` `TICKET_PURCHASE`) with the invited guest's portal; a second order attaches to the same guest. (`2026-12-06-1100-ticket-9-round-a.md`)
+- A guest's places come from their tickets while they hold a valid one, and always for a purchase-created guest: their RSVP is never counted as well (day capacity, `acceptedGuestCount`, the door list), and they can't send an RSVP reply (409 `RSVP_TICKET_HOLDER`). (`2026-12-06-1100-ticket-9-round-a.md`)
+- When every ticket of a purchase-created guest is voided they are not attending and their record stays; an invited guest goes back to their own answer. (`2026-12-06-1100-ticket-9-round-a.md`)
+- Purchase-created guests don't count toward the plan's guest limit or the 5,000 guest count; instead an event's guests plus its ticket types' total quantity can't exceed 5,000 (checked when types are saved and sales switched on, and on every guest path while it sells). (`2026-12-06-1100-ticket-9-round-a.md`)
+- Every ticket is named for its buyer, "Lerato Mokoena · Ticket 2 of 3", wherever it is shown; the position is fixed at confirmation and never renumbered after a void. Forwarding still works: each code admits one person. (`2026-12-06-1100-ticket-9-round-a.md`)
+
+---
+
 ## 1. Working principles
 
 **Verify, don't assume.** Route shapes, field names, and response

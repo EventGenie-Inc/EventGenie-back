@@ -6,6 +6,7 @@ import { withPlainCoordinates } from './event-coordinates.util.js';
 import { parseDeadline } from './event-rsvp-deadline.util.js';
 import { eventAssignmentRepository } from '../event-assignment/event-assignment.repository.js';
 import { MEDIA_PURGES_INCLUDE } from './event-media-retention.util.js';
+import { PLACES_FROM_RSVP } from '../ticket-order/buyer-guest-where.util.js';
 
 // A blank host name means "no host line" — stored as null, never "", the
 // same as the wizard's materialize path (event-draft.service.ts) has always
@@ -206,8 +207,12 @@ export const eventRepository = {
   // eventDayRepository.countAttendingByDay (day-capacity.util.ts).
   // A registration awaiting approval isn't accepted by the organiser yet,
   // so it is counted apart (countPendingApprovalForEvent), never here.
+  // A guest whose places come from tickets (buyer-guest-where.util.ts's
+  // PLACES_FROM_RSVP) isn't counted: tickets never are, here or toward the
+  // plan, so a buyer's place is counted once, in the day counts' sold
+  // tickets.
   countAcceptedInvitesForEvent: (eventId: string) =>
-    prisma.invite.count({ where: { eventId, isArchived: false, status: 'ACCEPTED', guest: { pendingApproval: false } } }),
+    prisma.invite.count({ where: { eventId, isArchived: false, status: 'ACCEPTED', guest: { pendingApproval: false, ...PLACES_FROM_RSVP } } }),
 
   // Registrations awaiting the organiser's approval: `registrations` the
   // registrants, `guests` their seats (registrants and plus-ones, live

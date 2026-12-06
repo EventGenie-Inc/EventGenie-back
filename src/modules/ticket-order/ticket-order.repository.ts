@@ -52,13 +52,14 @@ export const ticketOrderRepository = {
   //
   // One conditional UPDATE per type, never read-then-write: two checkouts for
   // the last ticket serialise on the row, and the second re-checks its WHERE
-  // against the first's hold. Legacy types with no quantity are unlimited.
+  // against the first's hold. A legacy type with no quantity is never held
+  // (Ticket 9 Round A, D7): it would sell without limit.
   hold: async (tx: Prisma.TransactionClient, ticketTypeId: string, quantity: number): Promise<boolean> =>
     (await tx.$executeRaw`
       UPDATE "Ticket" SET "heldCount" = "heldCount" + ${quantity}
       WHERE "id" = ${ticketTypeId}
         AND "isArchived" = false AND "status" = 'ACTIVE'
-        AND ("totalQuantity" IS NULL OR "soldCount" + "heldCount" + ${quantity} <= "totalQuantity")
+        AND "totalQuantity" IS NOT NULL AND "soldCount" + "heldCount" + ${quantity} <= "totalQuantity"
     `) === 1,
 
   releaseHold: (tx: Prisma.TransactionClient, ticketTypeId: string, quantity: number) =>
