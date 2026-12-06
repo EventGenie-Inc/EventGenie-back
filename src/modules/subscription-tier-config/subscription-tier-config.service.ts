@@ -6,6 +6,7 @@ import { HttpError } from '../../shared/errors/http-error.js';
 import { type SubscriptionTier } from '@prisma/client';
 import { adminAuditService } from '../admin-audit/admin-audit.service.js';
 import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
+import { parseTicketCommissionBps } from '../../shared/payments/ticket-commission.util.js';
 
 const TIER_CAPABILITY_LABELS: Record<TierCapability, string> = {
   publicEventsEnabled: 'Public events',
@@ -33,6 +34,11 @@ const assertCapabilitySettings = (body: Partial<Record<SwitchField, unknown>>): 
   }
 };
 
+// The ticket commission (Round A2): 0 to 1000 basis points when sent, 422
+// TICKET_COMMISSION_OUT_OF_RANGE otherwise. A standard tier always has one.
+const withTicketCommission = <T extends { ticketCommissionBps?: unknown }>(data: T): T =>
+  data.ticketCommissionBps === undefined ? data : { ...data, ticketCommissionBps: parseTicketCommissionBps(data.ticketCommissionBps) };
+
 export const subscriptionTierConfigService = {
 
   getAll: () => subscriptionTierConfigRepository.findAll(),
@@ -45,7 +51,7 @@ export const subscriptionTierConfigService = {
 
   create: async (body: CreateSubscriptionTierConfigDto, actorUserId?: string) => {
     assertCapabilitySettings(body);
-    const data = normalizeTierLimits(body);
+    const data = withTicketCommission(normalizeTierLimits(body));
     // An omitted capability gets that tier's old in-code default, the same
     // value the migration that introduced it gave existing tiers.
     for (const field of Object.keys(TIER_CAPABILITY_LABELS) as TierCapability[]) {
@@ -69,12 +75,20 @@ export const subscriptionTierConfigService = {
   // here takes effect on the very next request, no redeploy needed.
   update: async (tier: SubscriptionTier, body: UpdateSubscriptionTierConfigDto, actorUserId?: string) => {
     assertCapabilitySettings(body);
-    const data = normalizeTierLimits(body);
+    const data = withTicketCommission(normalizeTierLimits(body));
 
     const before = await subscriptionTierConfigService.getByTier(tier);
     const after = await subscriptionTierConfigRepository.update(tier, data);
     if (actorUserId) {
       await adminAuditService.record({ actorUserId, tenantId: null, action: ADMIN_AUDIT_ACTIONS.TIER_CONFIG_UPDATED, details: { tier, before, after } });
+      if (before.ticketCommissionBps !== after.ticketCommissionBps) {
+        await adminAuditService.record({
+          actorUserId,
+          tenantId: null,
+          action: ADMIN_AUDIT_ACTIONS.TICKET_COMMISSION_CHANGED,
+          details: { plan: { kind: 'STANDARD', id: tier }, from: before.ticketCommissionBps, to: after.ticketCommissionBps },
+        });
+      }
     }
     return after;
   },

@@ -141,7 +141,7 @@ describe('sales windows are South African time, whatever the server says', () =>
     expect(saved.status).toBe(200);
     expect(saved.body.data).toMatchObject({ salesEnd: '2027-03-02T21:59:00.000Z', salesEndLocal: '2027-03-02T23:59' });
 
-    const event = await prisma.event.findUniqueOrThrow({ where: { id: ev.eventId }, include: { eventDays: { where: { isArchived: false } } } });
+    const event = await prisma.event.findUniqueOrThrow({ where: { id: ev.eventId }, include: { eventDays: { where: { isArchived: false } }, eventPass: true } });
     const at = async (local: string) =>
       (await buildPublicTicketSales(event, parseSaLocal(local)!)).ticketTypes.find((t) => t.id === general)!;
 
@@ -154,7 +154,7 @@ describe('sales windows are South African time, whatever the server says', () =>
     vi.stubEnv('TZ', 'Pacific/Auckland');
     const { ev, saturday } = await paidEvent();
     await prisma.ticket.update({ where: { id: saturday }, data: { salesStart: parseSaLocal('2027-02-01T09:00')! } });
-    const event = await prisma.event.findUniqueOrThrow({ where: { id: ev.eventId }, include: { eventDays: { where: { isArchived: false } } } });
+    const event = await prisma.event.findUniqueOrThrow({ where: { id: ev.eventId }, include: { eventDays: { where: { isArchived: false } }, eventPass: true } });
     const at = async (local: string) =>
       (await buildPublicTicketSales(event, parseSaLocal(local)!)).ticketTypes.find((t) => t.id === saturday)!.availability;
     expect(await at('2027-02-01T08:59')).toBe('NOT_YET_ON_SALE');

@@ -18,6 +18,8 @@ import { assertOrderDaysHaveRoom, lockOrderDays, type AdmittingLine } from '../t
 import { paymentAccountRepository } from '../payment-account/payment-account.repository.js';
 import { paymentLedgerService } from '../payment-ledger/payment-ledger.service.js';
 import { calculateTicketOrderFees } from '../ticket-sales/ticket-fee-calculator.js';
+import { getTicketFeeConfig } from '../../shared/payments/payments.config.js';
+import { resolveEventPlan } from '../subscription-tier-config/effective-plan.util.js';
 import { TERMS_VERSION } from '../terms/terms.service.js';
 import { buildOrderToken, verifyOrderToken } from '../check-in-pass/check-in-pass-token.util.js';
 import { PAYMENT_TRANSACTION_OPTIONS, withPaymentContext } from '../payment-webhook/payment-context.util.js';
@@ -55,7 +57,10 @@ import {
 //      (ticket-day-capacity.util.ts: the days are locked before the holds
 //      and counted under that lock; 409 TICKET_ORDER_DAY_FULL).
 //   4. The order is written PENDING with everything snapshotted: items and
-//      unit prices, the fee calculator's breakdown for the whole order, the
+//      unit prices, the commission rate of the event's plan now (Round A2:
+//      resolveEventPlan; stored as commissionBps and never re-read, so a
+//      later rate change never touches this order, its retries or a late
+//      confirmation), the fee calculator's breakdown for the whole order, the
 //      live payout subaccount, the Terms version.
 //   5. Paystack is initialised: our reference, metadata { orderId, kind },
 //      split at source (subaccount, transaction_charge = e-velope's charge,
@@ -285,7 +290,10 @@ export const ticketOrderService = {
     // The whole order through the one calculator: a weighted unit price
     // isn't needed, the subtotal is what the order costs.
     const subtotal = lines.reduce((sum, l) => sum + l.type.priceCents * l.item.quantity, 0);
-    const fees = calculateTicketOrderFees({ unitPriceCents: subtotal, quantity: 1 });
+    // The commission: the event's plan's rate as checkout starts (only the
+    // rate: the plan's switches are never re-checked here, see above).
+    const plan = await resolveEventPlan(tenant, event, now);
+    const fees = calculateTicketOrderFees({ unitPriceCents: subtotal, quantity: 1 }, getTicketFeeConfig(plan.ticketCommissionBps));
     const fingerprint = fingerprintOf(event.id, req.buyer.email, req.items);
     const reference = newReference();
     const liveDayIds = event.eventDays.map((d) => d.id);
@@ -331,6 +339,7 @@ export const ticketOrderService = {
           idempotencyKey: req.idempotencyKey,
           requestFingerprint: fingerprint,
           subtotalCents: fees.subtotalCents,
+          commissionBps: fees.commissionBps,
           commissionCents: fees.commissionCents,
           platformFixedFeeCents: fees.platformFixedFeeCents,
           processingFeeCents: fees.processingFeeCents,

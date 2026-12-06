@@ -74,6 +74,10 @@ export interface TicketSalesView {
   planMessage: string | null;
   // Whether switching off is allowed (nothing sold).
   canDisable: boolean;
+  // e-velope's ticket commission on this event now, in basis points (200 =
+  // 2%): its plan's rate (Round A2), so the organiser sees it before sales
+  // are switched on. Each order keeps the rate it was priced at.
+  ticketCommissionBps: number;
 }
 
 type ScopedEvent = Awaited<ReturnType<typeof eventService.getScopedWithPass>>;
@@ -96,7 +100,7 @@ const typeQuantityRequiredError = (names: string[]): HttpError =>
 
 const requirementsFor = async (
   event: ScopedEvent
-): Promise<{ requirements: TicketSalesRequirements; refusal: HttpError | null; planMessage: string | null; noQuantity: string[] }> => {
+): Promise<{ requirements: TicketSalesRequirements; refusal: HttpError | null; planMessage: string | null; noQuantity: string[]; ticketCommissionBps: number }> => {
   const tenant = await paymentAccountRepository.findStatusByTenantId(event.tenantId);
   if (!tenant) throw new HttpError(404, 'Event not found');
   const plan = await resolveEventPlan(tenant, event);
@@ -146,11 +150,11 @@ const requirementsFor = async (
   } else if (ceilingRefusal) {
     refusal = ceilingRefusal;
   }
-  return { requirements, refusal, planMessage, noQuantity };
+  return { requirements, refusal, planMessage, noQuantity, ticketCommissionBps: plan.ticketCommissionBps };
 };
 
 const viewOf = async (event: ScopedEvent): Promise<TicketSalesView> => {
-  const [{ requirements, refusal, planMessage }, ticketsSold] = await Promise.all([requirementsFor(event), eventTicketsSold(event.id)]);
+  const [{ requirements, refusal, planMessage, ticketCommissionBps }, ticketsSold] = await Promise.all([requirementsFor(event), eventTicketsSold(event.id)]);
   return {
     enabled: event.ticketing === 'PAID',
     paused: event.ticketing === 'PAID' && event.salesPaused,
@@ -159,6 +163,7 @@ const viewOf = async (event: ScopedEvent): Promise<TicketSalesView> => {
     requirements,
     planMessage,
     canDisable: ticketsSold === 0,
+    ticketCommissionBps,
   };
 };
 

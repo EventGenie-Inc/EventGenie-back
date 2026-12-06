@@ -4,6 +4,7 @@ import { parseSaLocal } from '../../src/modules/reminder-schedule/reminder-sched
 import { ticketOrderService } from '../../src/modules/ticket-order/ticket-order.service.js';
 import { TERMS_VERSION } from '../../src/modules/terms/terms.service.js';
 import { calculateTicketOrderFees } from '../../src/modules/ticket-sales/ticket-fee-calculator.js';
+import { getTicketFeeConfig } from '../../src/shared/payments/payments.config.js';
 import { cleanupTicketSalesFixtures, createOrg, createTicketedEvent, createType, givePayoutAccount, setSales } from './helpers.js';
 import { checkout, orderStatus, sellingEvent, fakePaystack, prisma, buyerEmail, type Selling } from './orders-helpers.js';
 
@@ -42,11 +43,11 @@ describe('a checkout that works', () => {
     expect(data.authorizationUrl).toMatch(/^https:\/\/checkout\.paystack\.test\//);
     expect(data.orderToken).toMatch(new RegExp(`^${data.orderId}\\.[A-Za-z0-9_-]{43}$`));
 
-    const fees = calculateTicketOrderFees({ unitPriceCents: 55_000, quantity: 1 });
+    const fees = calculateTicketOrderFees({ unitPriceCents: 55_000, quantity: 1 }, getTicketFeeConfig(200));
     expect(data.amounts).toMatchObject({ subtotalCents: 55_000, totalCents: fees.totalCents, feesCents: fees.transactionChargeCents });
 
     const order = await prisma.ticketOrder.findUniqueOrThrow({ where: { id: data.orderId }, include: { items: true, payments: true } });
-    expect(order).toMatchObject({ subaccountCode: s.subaccountCode, termsVersion: TERMS_VERSION, buyerPhone: '+27821234567', transactionChargeCents: fees.transactionChargeCents });
+    expect(order).toMatchObject({ subaccountCode: s.subaccountCode, termsVersion: TERMS_VERSION, buyerPhone: '+27821234567', transactionChargeCents: fees.transactionChargeCents, commissionBps: 200 });
     expect(order.holdExpiresAt.getTime() - order.createdAt.getTime()).toBeGreaterThanOrEqual(29 * 60_000);
     expect(order.items.map((i) => [i.typeName, i.quantity, i.unitPriceCents])).toEqual(expect.arrayContaining([['General', 2, 20_000], ['Saturday', 1, 15_000]]));
 

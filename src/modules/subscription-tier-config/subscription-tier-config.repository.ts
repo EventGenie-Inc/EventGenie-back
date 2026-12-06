@@ -59,6 +59,7 @@ export const subscriptionTierConfigRepository = {
         vendorPriorityPlacement: data.vendorPriorityPlacement ?? false,
         qrCheckInEnabled: data.qrCheckInEnabled ?? true,
         invitationDesignsEnabled: data.invitationDesignsEnabled ?? false,
+        ...(data.ticketCommissionBps !== undefined && { ticketCommissionBps: data.ticketCommissionBps }),
       },
     }).then(toPlain),
 
@@ -84,6 +85,7 @@ export const subscriptionTierConfigRepository = {
         ...(data.vendorPriorityPlacement !== undefined && { vendorPriorityPlacement: data.vendorPriorityPlacement }),
         ...(data.qrCheckInEnabled !== undefined && { qrCheckInEnabled: data.qrCheckInEnabled }),
         ...(data.invitationDesignsEnabled !== undefined && { invitationDesignsEnabled: data.invitationDesignsEnabled }),
+        ...(data.ticketCommissionBps !== undefined && { ticketCommissionBps: data.ticketCommissionBps }),
         ...(data.isAvailable !== undefined && { isAvailable: data.isAvailable }),
       },
     }).then(toPlain),

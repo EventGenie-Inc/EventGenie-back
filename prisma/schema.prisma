@@ -2077,8 +2077,28 @@ model SubscriptionTierConfig {
   // The invitation design editor (CANVAS designs). Elevate only at launch
   // (20261126090000_canvas_designs); off on a tier with no row.
   invitationDesignsEnabled  Boolean          @default(false)
+  // e-velope's commission on ticket sales for events on this tier, in basis
+  // points (200 = 2%), 0 to 1000 (CHECK). Read through resolveEventPlan;
+  // stored on each TicketOrder at checkout (Ticket 9, Round A2).
+  ticketCommissionBps       Int              @default(200)
   isAvailable               Boolean          @default(true)
   updatedAt                 DateTime         @updatedAt
+}
+
+// ─────────────────────────────────────────
+//  EVENT PASS TIER SETTINGS (Ticket 9, Round A2)
+//
+//  One row per pass tier. A pass's features still come from the standard
+//  tier it maps to (EVENT_PASS_GRANTED_TIER) and its guest number from
+//  EVENT_PASS_GUEST_CAP; this holds the settings a pass has of its own,
+//  edited by the super admin (/api/admin/event-pass-tiers).
+// ─────────────────────────────────────────
+model EventPassTierConfig {
+  passTier            EventPassTier @id
+  // e-velope's ticket commission on an event with this pass active, in
+  // basis points (200 = 2%), 0 to 1000 (CHECK).
+  ticketCommissionBps Int           @default(200)
+  updatedAt           DateTime      @updatedAt
 }
 
 // ─────────────────────────────────────────
@@ -2117,6 +2137,10 @@ model CustomTier {
   vendorPriorityPlacement   Boolean  @default(false)
   qrCheckInEnabled          Boolean  @default(true)
   invitationDesignsEnabled  Boolean  @default(false)
+  // Ticket commission in basis points (200 = 2%), 0 to 1000 (CHECK). Null:
+  // the rate of the standard tier the tenant's billing state gives
+  // (effective-plan.util.ts). Existing tiers were set to 200.
+  ticketCommissionBps       Int?
   isActive                  Boolean  @default(true)
   createdAt                 DateTime @default(now())
   updatedAt                 DateTime @updatedAt
@@ -3207,6 +3231,11 @@ model TicketOrder {
   processingFeeCents    Int
   totalCents            Int
   transactionChargeCents Int
+  // The commission rate the order was priced at, in basis points: the
+  // event's plan's rate when checkout started (Ticket 9, Round A2). Never
+  // changed after; a later rate change applies to new orders only. Orders
+  // from before it were backfilled to 200 (the environment's 2%).
+  commissionBps         Int
   currency              String            @default("ZAR")
   // The organisation's live payout subaccount at checkout: the split.
   subaccountCode        String

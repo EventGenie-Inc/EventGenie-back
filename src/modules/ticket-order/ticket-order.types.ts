@@ -92,6 +92,8 @@ export interface OrderView {
   items: { ticketTypeId: string; typeName: string; quantity: number; unitPriceCents: number }[];
   amounts: {
     subtotalCents: number;
+    // The commission rate the order was priced at (basis points, 200 = 2%).
+    commissionBps: number;
     commissionCents: number;
     platformFixedFeeCents: number;
     processingFeeCents: number;

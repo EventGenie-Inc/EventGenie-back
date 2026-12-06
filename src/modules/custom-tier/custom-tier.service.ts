@@ -7,6 +7,7 @@ import { normalizeTierLimits, type TierLimitField } from '../subscription-tier-c
 import { isCustomTierCurrent, PLAN_LIMIT_KEYS, PLAN_SWITCH_KEYS } from '../subscription-tier-config/effective-plan.util.js';
 import { adminAuditService } from '../admin-audit/admin-audit.service.js';
 import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
+import { parseTicketCommissionBps } from '../../shared/payments/ticket-commission.util.js';
 import { customTierRepository } from './custom-tier.repository.js';
 import { subscriptionService } from '../subscription/subscription.service.js';
 import {
@@ -85,6 +86,11 @@ const parseSettings = async (body: CustomTierInput, { creating, id }: { creating
     data[key] = body[key];
   }
 
+  // Its own ticket commission, or null for its base plan's (Round A2).
+  if (body.ticketCommissionBps !== undefined) {
+    data['ticketCommissionBps'] = parseTicketCommissionBps(body.ticketCommissionBps, { nullable: true });
+  }
+
   if (body.isActive !== undefined) {
     if (creating) throw new HttpError(422, 'A new tier is always active; retire it afterwards.');
     if (typeof body.isActive !== 'boolean') throw new HttpError(422, 'isActive must be true or false.');
@@ -153,6 +159,17 @@ export const customTierService = {
           { actorUserId, tenantId: null, action: ADMIN_AUDIT_ACTIONS.CUSTOM_TIER_UPDATED, details: { customTierId: id, changed: Object.keys(data), before, after } },
           tx
         );
+        if (before.ticketCommissionBps !== after.ticketCommissionBps) {
+          await adminAuditService.record(
+            {
+              actorUserId,
+              tenantId: null,
+              action: ADMIN_AUDIT_ACTIONS.TICKET_COMMISSION_CHANGED,
+              details: { plan: { kind: 'CUSTOM', id, name: after.name }, from: before.ticketCommissionBps, to: after.ticketCommissionBps },
+            },
+            tx
+          );
+        }
         return after;
       });
     } catch (err) {

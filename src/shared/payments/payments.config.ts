@@ -1,43 +1,25 @@
+import { isValidTicketCommissionBps } from './ticket-commission.util.js';
+
 // ─────────────────────────────────────────
 //  PAYMENTS CONFIGURATION
 //
 //  Reads payment-related environment variables. PAYSTACK_SECRET_KEY is
 //  validated eagerly in paystack.client.ts (that one must crash startup
-//  — see its own comment). The two values here are validated lazily, on
-//  first read, because nothing in this foundation batch calls them yet:
-//  ticketing (not built here) is what will actually apply the commission
-//  rate, and PAYSTACK_PUBLIC_KEY is only ever handed to a frontend, never
-//  used in a server-side computation. Failing loudly the moment code
-//  finally does read them is enough — there is no "silently no-op" risk
-//  for a value nothing consumes yet.
+//  — see its own comment). PAYSTACK_PUBLIC_KEY is validated lazily, on
+//  first read: it is only ever handed to a frontend, never used in a
+//  server-side computation.
+//
+//  e-velope's ticket commission is NOT read from here any more (Ticket 9,
+//  Round A2): it is a plan setting (ticket-commission.util.ts), resolved per
+//  event and stored on each order. PLATFORM_COMMISSION_PERCENT is ignored;
+//  the app starts with or without it.
 // ─────────────────────────────────────────
 
 // Matches a plain non-negative number with at most 2 decimal places —
 // e.g. "2", "2.5", "10". Anything else (empty, "2%", "abc") is
 // rejected rather than passed to parseFloat, which would silently
 // accept garbage like "2abc" as 2.
-const COMMISSION_PERCENT_PATTERN = /^\d+(\.\d{1,2})?$/;
-
-// Commission rate (2% since the pilot), expressed as integer basis points (2% -> 200) so
-// money.util.ts's applyBasisPoints never has to multiply a cents amount
-// by a float percentage. Parsed via string splitting, not
-// parseFloat(...) * 100 — the same reasoning as money.util.ts's
-// decimalToCents: a percent read from .env is still text, and turning
-// it into basis points is itself a place float error could sneak in if
-// done by multiplication instead of string arithmetic.
-export const getPlatformCommissionBasisPoints = (): number => {
-  const raw = process.env.PLATFORM_COMMISSION_PERCENT;
-
-  if (!raw || !COMMISSION_PERCENT_PATTERN.test(raw)) {
-    throw new Error(
-      `PLATFORM_COMMISSION_PERCENT is missing or invalid in .env (got ${JSON.stringify(raw ?? null)}) — ` +
-      'expected a plain non-negative number with at most 2 decimal places, e.g. "2".'
-    );
-  }
-
-  const [whole, frac = ''] = raw.split('.') as [string, string | undefined];
-  return parseInt(whole, 10) * 100 + parseInt(frac.padEnd(2, '0'), 10);
-};
+const PERCENT_PATTERN = /^\d+(\.\d{1,2})?$/;
 
 export const getPaystackPublicKey = (): string => {
   const key = process.env.PAYSTACK_PUBLIC_KEY;
@@ -59,13 +41,14 @@ export const getPaystackPublicKey = (): string => {
 //  PAYSTACK_LOCAL_CARD_FEE_PERCENT   "2.9"   (at most 2 decimals)
 //  PAYSTACK_LOCAL_CARD_FLAT_FEE_CENTS "100"  (R1.00)
 //  PAYSTACK_FEE_VAT_PERCENT          "15"
-//  PLATFORM_TICKET_FIXED_FEE_CENTS   "0"     (per order, on top of the 2%)
-//  PLATFORM_COMMISSION_PERCENT       (above; 2)
+//  PLATFORM_TICKET_FIXED_FEE_CENTS   "0"     (per order, on top of the commission)
+//
+//  The commission rate is the caller's: the order's (or, before checkout,
+//  the event's) rate from its plan.
 // ─────────────────────────────────────────
 
-export interface TicketFeeConfig {
-  // e-velope's commission on the ticket subtotal, in basis points (2% = 200).
-  commissionBasisPoints: number;
+// Paystack's fee and e-velope's fixed fee: everything but the commission.
+export interface PaystackFeeConfig {
   // e-velope's fixed fee per order, in cents.
   platformFixedFeeCents: number;
   // Paystack's percentage, in basis points (2.9% = 290), before VAT.
@@ -76,8 +59,14 @@ export interface TicketFeeConfig {
   paystackVatBasisPoints: number;
 }
 
+export interface TicketFeeConfig extends PaystackFeeConfig {
+  // e-velope's commission on the ticket subtotal, in basis points (2% = 200):
+  // the plan's rate (ticket-commission.util.ts), never the environment's.
+  commissionBasisPoints: number;
+}
+
 const percentToBasisPoints = (name: string, raw: string): number => {
-  if (!COMMISSION_PERCENT_PATTERN.test(raw)) {
+  if (!PERCENT_PATTERN.test(raw)) {
     throw new Error(`${name} is invalid (got ${JSON.stringify(raw)}): expected a plain non-negative number with at most 2 decimal places, e.g. "2.9".`);
   }
   const [whole, frac = ''] = raw.split('.') as [string, string | undefined];
@@ -98,9 +87,8 @@ export const DEFAULT_PAYSTACK_LOCAL_CARD_FLAT_FEE_CENTS = 100;
 export const DEFAULT_PAYSTACK_FEE_VAT_PERCENT = '15';
 export const DEFAULT_PLATFORM_TICKET_FIXED_FEE_CENTS = 0;
 
-export const getTicketFeeConfig = (): TicketFeeConfig => {
-  const config: TicketFeeConfig = {
-    commissionBasisPoints: getPlatformCommissionBasisPoints(),
+export const getPaystackFeeConfig = (): PaystackFeeConfig => {
+  const config: PaystackFeeConfig = {
     platformFixedFeeCents: centsFromEnv('PLATFORM_TICKET_FIXED_FEE_CENTS', DEFAULT_PLATFORM_TICKET_FIXED_FEE_CENTS),
     paystackFeeBasisPoints: percentFromEnv('PAYSTACK_LOCAL_CARD_FEE_PERCENT', DEFAULT_PAYSTACK_LOCAL_CARD_FEE_PERCENT),
     paystackFlatFeeCents: centsFromEnv('PAYSTACK_LOCAL_CARD_FLAT_FEE_CENTS', DEFAULT_PAYSTACK_LOCAL_CARD_FLAT_FEE_CENTS),
@@ -111,4 +99,13 @@ export const getTicketFeeConfig = (): TicketFeeConfig => {
     throw new Error('PAYSTACK_LOCAL_CARD_FEE_PERCENT with its VAT is 100% or more: ticket prices could never be grossed up.');
   }
   return config;
+};
+
+// The whole fee configuration for one rate: the plan's (or the order's
+// stored) commission with the environment's Paystack and fixed fees.
+export const getTicketFeeConfig = (commissionBasisPoints: number): TicketFeeConfig => {
+  if (!isValidTicketCommissionBps(commissionBasisPoints)) {
+    throw new Error(`Ticket commission must be whole basis points from 0 to 1000 (got ${commissionBasisPoints}).`);
+  }
+  return { ...getPaystackFeeConfig(), commissionBasisPoints };
 };

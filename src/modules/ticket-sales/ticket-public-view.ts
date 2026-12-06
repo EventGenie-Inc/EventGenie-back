@@ -4,6 +4,9 @@ import { effectiveRemaining, placesLeftByDay } from '../ticket/ticket-day-capaci
 import { lastDayEndsAt } from '../ticket/ticket-validation.util.js';
 import { formatSaLocal } from '../reminder-schedule/reminder-schedule-time.util.js';
 import { calculateTicketOrderFees } from './ticket-fee-calculator.js';
+import { getTicketFeeConfig } from '../../shared/payments/payments.config.js';
+import { type EntitlementDerivableEvent } from '../event-pass/event-entitlement.util.js';
+import { resolveEventTicketCommissionBps } from './ticket-commission-rate.util.js';
 
 // ─────────────────────────────────────────
 //  TICKET TYPES ON THE PUBLIC EVENT PAGE (ticket sales Round A)
@@ -18,7 +21,8 @@ import { calculateTicketOrderFees } from './ticket-fee-calculator.js';
 //  (`allInPriceCents`, what one ticket alone costs the guest), and the
 //  fees for one ticket, split (commission, e-velope's fixed fee, processing).
 //  Both are returned: the page's wording waits for legal advice. All from
-//  the one fee calculator. A bigger order costs a little less than n × the
+//  the one fee calculator, at the event's plan's commission now (Round A2;
+//  checkout stores the rate it used). A bigger order costs a little less than n × the
 //  all-in price (Paystack's flat fee is charged once per payment); Round B's
 //  checkout prices the order itself.
 //
@@ -72,7 +76,7 @@ export interface PublicTicketSales {
 }
 
 export const buildPublicTicketSales = async (
-  event: { id: string; salesPaused: boolean; eventDays: { id: string; label: string; date: Date; endTime: Date | null }[] },
+  event: Omit<EntitlementDerivableEvent, 'eventDays'> & { id: string; salesPaused: boolean; eventDays: { id: string; label: string; date: Date; endTime: Date | null }[] },
   now: Date = new Date()
 ): Promise<PublicTicketSales> => {
   // A type with no quantity isn't sold (checkout refuses it; Ticket 9 Round
@@ -86,9 +90,10 @@ export const buildPublicTicketSales = async (
   const liveDayIds = event.eventDays.map((d) => d.id);
   const placesLeft = await placesLeftByDay(liveDayIds, prisma, now);
   const eventEnds = lastDayEndsAt(event.eventDays);
+  const feeConfig = getTicketFeeConfig(await resolveEventTicketCommissionBps(event, now));
 
   const ticketTypes = rows.map((row): PublicTicketType => {
-    const fees = calculateTicketOrderFees({ unitPriceCents: row.priceCents, quantity: 1 });
+    const fees = calculateTicketOrderFees({ unitPriceCents: row.priceCents, quantity: 1 }, feeConfig);
     const count = counts.get(row.id) ?? { sold: 0, held: 0 };
     const own = row.totalQuantity === null ? null : Math.max(0, row.totalQuantity - count.sold - count.held);
     const left = effectiveRemaining(own, { admitsAllDays: row.admitsAllDays, admittedDayIds: row.admittedDays.map((d) => d.eventDayId) }, liveDayIds, placesLeft);

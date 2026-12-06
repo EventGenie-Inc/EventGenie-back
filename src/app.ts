@@ -68,6 +68,7 @@ import { recordSuperAdminWrites } from './modules/admin-audit/admin-audit.middle
 import adminConsoleRouter from './modules/admin-console/admin-console.router.js';
 import { auditLogRouter, tenantAuditLogRouter } from './modules/admin-audit/admin-audit.router.js';
 import { customTierRouter, tenantCustomTierRouter } from './modules/custom-tier/custom-tier.router.js';
+import eventPassTierConfigRouter from './modules/event-pass/event-pass-tier-config.router.js';
 import { customTierRequestRouter, adminCustomTierRequestRouter } from './modules/custom-tier/custom-tier-request.router.js';
 import { eventTemplateRouter, eventGrantRouter } from './modules/event-grant/event-grant.router.js';
 import { assertSmsProviderConfigValid } from './shared/messaging/sms-provider.js';
@@ -417,6 +418,8 @@ app.use('/api/admin/storage', storageAdminRouter);
 //  Super admin routes give anyone else the global 404.
 // ─────────────────────────────────────────
 app.use('/api/admin/custom-tiers', customTierRouter);
+// Event Pass tiers' own settings (Ticket 9, Round A2): the ticket commission.
+app.use('/api/admin/event-pass-tiers', eventPassTierConfigRouter);
 app.use('/api/admin/tenants/:tenantId/custom-tier', tenantCustomTierRouter);
 app.use('/api/admin/tenants/:tenantId/audit-log', tenantAuditLogRouter);
 app.use('/api/admin/audit-log', auditLogRouter);

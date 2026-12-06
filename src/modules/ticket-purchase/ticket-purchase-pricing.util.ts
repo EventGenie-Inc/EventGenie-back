@@ -1,4 +1,6 @@
 import { calculateTicketOrderFees } from '../ticket-sales/ticket-fee-calculator.js';
+import { getTicketFeeConfig } from '../../shared/payments/payments.config.js';
+import { DEFAULT_TICKET_COMMISSION_BPS } from '../../shared/payments/ticket-commission.util.js';
 
 // ─────────────────────────────────────────
 //  The invitation purchase path's view of the ticket fee calculator.
@@ -9,6 +11,11 @@ import { calculateTicketOrderFees } from '../ticket-sales/ticket-fee-calculator.
 //  getTicketFeeConfig). This file only renames its result for the
 //  invitation purchase path (ticket-purchase.service.ts), which Round B
 //  replaces; it holds no arithmetic of its own.
+//
+//  RETIRED (Round B): every entry point answers 410 TICKET_PURCHASE_RETIRED,
+//  so this is never reached. Since Round A2 the commission is a plan setting
+//  stored on each ticket order; this dead path passes the default rate
+//  explicitly rather than read the environment (which nothing does now).
 // ─────────────────────────────────────────
 
 export interface TicketChargeBreakdown {
@@ -24,7 +31,7 @@ export interface TicketChargeBreakdown {
 }
 
 export const computeTicketChargeCents = (ticketPriceCents: number, quantity: number): TicketChargeBreakdown => {
-  const fees = calculateTicketOrderFees({ unitPriceCents: ticketPriceCents, quantity });
+  const fees = calculateTicketOrderFees({ unitPriceCents: ticketPriceCents, quantity }, getTicketFeeConfig(DEFAULT_TICKET_COMMISSION_BPS));
   return {
     ticketPriceCents: fees.subtotalCents,
     commissionCents: fees.commissionCents,

@@ -33,6 +33,11 @@ export const ADMIN_AUDIT_ACTIONS = {
   TIER_CONFIG_CREATED: 'TIER_CONFIG_CREATED',
   TIER_CONFIG_UPDATED: 'TIER_CONFIG_UPDATED',
   TIER_AVAILABILITY_CHANGED: 'TIER_AVAILABILITY_CHANGED',
+  // A plan's ticket commission changed (Ticket 9, Round A2), platform-wide.
+  // Details: { plan: { kind: STANDARD | CUSTOM | EVENT_PASS, id }, from, to }
+  // in basis points (a custom tier's null: its base plan's rate). Written
+  // beside the tier's own update entry, if it has one.
+  TICKET_COMMISSION_CHANGED: 'TICKET_COMMISSION_CHANGED',
   // Starter designs (invitation-starter.service.ts), platform-wide. Details:
   // the starter's id and name, and what changed (field names, statuses,
   // files released); never the document itself.
