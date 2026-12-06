@@ -1,6 +1,9 @@
 import { buildPassPayload } from '../check-in-pass/check-in-pass-token.util.js';
 import { type OrderRow } from './ticket-order.repository.js';
 import { type OrderDayView, type OrderTicketView, type OrderView } from './ticket-order.types.js';
+import { calculateTicketOrderFees } from '../ticket-sales/ticket-fee-calculator.js';
+import { getTicketFeeConfig } from '../../shared/payments/payments.config.js';
+import { FEES_REFUNDABLE } from '../ticketing-terms/ticketing-terms.config.js';
 
 // ─────────────────────────────────────────
 //  WHAT A BUYER SEES OF THEIR ORDER (no sign-in: the order token)
@@ -15,6 +18,9 @@ import { type OrderDayView, type OrderTicketView, type OrderView } from './ticke
 export interface EventForView {
   name: string;
   hostName: string | null;
+  // The organisation's name now: the seller shown on an order from before
+  // Round B, which has no copy of its own (TicketOrder.sellerName).
+  sellerName?: string | null;
   // The link back to the event (publicShareTokenOf): null unless it opens.
   shareToken: string | null;
   eventDays: {
@@ -102,6 +108,11 @@ const dayView = (d: EventForView['eventDays'][number], withLink: boolean): Order
   onlineUrl: withLink && d.locationType === 'ONLINE' ? d.onlineUrl : null,
 });
 
+// What one ticket at this price costs alone, fees included: exactly what an
+// order of that one ticket is charged (the one calculator, the same rate).
+export const allInPriceOf = (unitPriceCents: number, commissionBps: number): number =>
+  calculateTicketOrderFees({ unitPriceCents, quantity: 1 }, getTicketFeeConfig(commissionBps)).totalCents;
+
 export const toOrderView = (order: OrderRow, event: EventForView, now: Date = new Date()): OrderView => {
   const confirmed = orderHasTickets(order);
   const latest = order.payments[order.payments.length - 1] ?? null;
@@ -112,7 +123,20 @@ export const toOrderView = (order: OrderRow, event: EventForView, now: Date = ne
     status: order.status,
     event: { name: event.name, hostName: event.hostName, shareToken: event.shareToken },
     buyer: { name: order.buyerName, email: order.buyerEmail, phone: order.buyerPhone },
-    items: order.items.map((i) => ({ ticketTypeId: i.ticketTypeId, typeName: i.typeName, quantity: i.quantity, unitPriceCents: i.unitPriceCents })),
+    items: order.items.map((i) => ({
+      ticketTypeId: i.ticketTypeId,
+      typeName: i.typeName,
+      quantity: i.quantity,
+      unitPriceCents: i.unitPriceCents,
+      // One ticket of this type alone, all in, at the order's own rate: the
+      // public page's allInPriceCents (Ticket 9, Round B).
+      allInUnitPriceCents: allInPriceOf(i.unitPriceCents, order.commissionBps),
+    })),
+    // Ticket 9, Round B: the seller of record and the policy, as the buyer
+    // was shown them at checkout; e-velope's fees are never refunded.
+    seller: { name: order.sellerName ?? event.sellerName ?? null },
+    refundPolicy: order.refundPolicyText,
+    feesRefundable: FEES_REFUNDABLE,
     amounts: {
       subtotalCents: order.subtotalCents,
       commissionBps: order.commissionBps,

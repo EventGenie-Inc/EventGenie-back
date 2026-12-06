@@ -1,4 +1,5 @@
-import { type PlatformRole, type Prisma, type TicketOrderStatus } from '@prisma/client';
+import ExcelJS from 'exceljs';
+import { type PlatformRole, type Prisma, type TicketCancelReasonCode, type TicketOrderStatus } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { eventService } from '../event/event.service.js';
@@ -26,6 +27,13 @@ import { PAYMENT_TRANSACTION_OPTIONS } from '../payment-webhook/payment-context.
 //  organiser handles any refund), and it is audited. It can't be undone.
 //  Nothing moves money and Paystack isn't called: refunds are the
 //  organiser's own (Refunds, version 1).
+//
+//  Ticket 9, Round B: a cancel carries a reason code. REFUNDED means the
+//  organiser refunded the buyer themselves: the reason may then be left out
+//  ("Refunded by the organiser"), and an optional amount, date and method
+//  note are kept on one TicketRefundRecord for the cancel (never counted
+//  once per ticket). GET …/refunds lists those records; …/refunds/export is
+//  the same as a spreadsheet. Still no money moves through e-velope.
 // ─────────────────────────────────────────
 
 export const TICKET_CANCEL_CODES = {
@@ -33,7 +41,75 @@ export const TICKET_CANCEL_CODES = {
   NOTHING_TO_CANCEL: 'TICKET_CANCEL_NOTHING_TO_CANCEL',
   ORDER_NOT_FOUND: 'TICKET_ORDER_NOT_FOUND',
   INVALID: 'TICKET_CANCEL_REQUEST_INVALID',
+  REFUND_INVALID: 'TICKET_CANCEL_REFUND_INVALID',
 } as const;
+
+export const DEFAULT_REFUND_REASON = 'Refunded by the organiser';
+const MAX_METHOD_NOTE = 200;
+
+interface RefundDetails {
+  amountCents: number | null;
+  refundedOn: Date | null;
+  methodNote: string | null;
+}
+
+// The optional refund details; only with reasonCode REFUNDED.
+const parseRefund = (raw: unknown, now: Date): RefundDetails => {
+  if (raw === undefined || raw === null) return { amountCents: null, refundedOn: null, methodNote: null };
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new HttpError(400, 'refund must be an object.', TICKET_CANCEL_CODES.INVALID);
+  const { amountCents, refundedOn, methodNote } = raw as { amountCents?: unknown; refundedOn?: unknown; methodNote?: unknown };
+  const bad = (message: string) => new HttpError(422, message, TICKET_CANCEL_CODES.REFUND_INVALID);
+  let amount: number | null = null;
+  if (amountCents !== undefined && amountCents !== null) {
+    if (typeof amountCents !== 'number' || !Number.isInteger(amountCents) || amountCents < 0 || amountCents > 100_000_000) {
+      throw bad('The refund amount must be a whole number of cents, 0 or more.');
+    }
+    amount = amountCents;
+  }
+  let on: Date | null = null;
+  if (refundedOn !== undefined && refundedOn !== null && refundedOn !== '') {
+    if (typeof refundedOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(refundedOn)) throw bad('The refund date must be a date (YYYY-MM-DD).');
+    on = new Date(`${refundedOn}T00:00:00.000Z`);
+    if (Number.isNaN(on.getTime()) || on.toISOString().slice(0, 10) !== refundedOn) throw bad('The refund date must be a date (YYYY-MM-DD).');
+    // Not after today in South Africa (a day's grace for time zones).
+    if (on.getTime() > now.getTime() + 24 * 60 * 60 * 1000) throw bad("The refund date can't be in the future.");
+  }
+  let note: string | null = null;
+  if (methodNote !== undefined && methodNote !== null) {
+    if (typeof methodNote !== 'string') throw bad('The refund method must be text.');
+    note = methodNote.trim() || null;
+    if (note && note.length > MAX_METHOD_NOTE) throw bad(`The refund method can be at most ${MAX_METHOD_NOTE} characters.`);
+  }
+  return { amountCents: amount, refundedOn: on, methodNote: note };
+};
+
+const refundRecordsOf = (eventId: string) =>
+  prisma.ticketRefundRecord.findMany({
+    where: { eventId },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    include: {
+      order: { select: { id: true, buyerName: true, buyerEmail: true, items: { select: { id: true, typeName: true } }, _count: { select: { tickets: true } } } },
+      tickets: { orderBy: { indexInOrder: 'asc' }, select: { id: true, number: true, indexInOrder: true, orderItemId: true } },
+    },
+  });
+
+const refundView = (r: Awaited<ReturnType<typeof refundRecordsOf>>[number]) => ({
+  id: r.id,
+  orderId: r.orderId,
+  buyer: { name: r.order.buyerName, email: r.order.buyerEmail },
+  amountCents: r.amountCents,
+  refundedOn: r.refundedOn ? r.refundedOn.toISOString().slice(0, 10) : null,
+  methodNote: r.methodNote,
+  reason: r.reason,
+  recordedByUserId: r.recordedByUserId,
+  recordedAt: r.createdAt,
+  tickets: r.tickets.map((t) => ({
+    id: t.id,
+    number: t.number,
+    typeName: r.order.items.find((i) => i.id === t.orderItemId)?.typeName ?? '',
+    name: namedTicket(r.order.buyerName, t.indexInOrder, r.order._count.tickets),
+  })),
+});
 
 const MAX_REASON = 500;
 const PAGE_SIZE_MAX = 100;
@@ -149,6 +225,8 @@ export const ticketSalesOrdersService = {
           name: namedTicket(o.buyerName, t.indexInOrder, o.tickets.length),
           status: t.status,
           cancelReason: t.cancelReason,
+          cancelReasonCode: t.cancelReasonCode,
+          refundRecordId: t.refundRecordId,
           voidedAt: t.voidedAt,
           checkIns: t.checkIns.map((c) => ({ eventDayId: c.eventDayId, checkedInAt: c.checkedInAt })),
         })),
@@ -156,12 +234,24 @@ export const ticketSalesOrdersService = {
     };
   },
 
-  // { reason, ticketIds? } (left out: every valid ticket of the order).
+  // { reason, reasonCode?, refund?, ticketIds? } (ticketIds left out: every
+  // valid ticket of the order). reasonCode: OTHER (the default) or REFUNDED;
+  // refund { amountCents?, refundedOn?, methodNote? } only with REFUNDED.
   cancel: async (eventId: string, orderId: string, userId: string, role: PlatformRole, tenantId: string | null, body: unknown) => {
     const event = await eventService.getScoped(eventId, role, tenantId);
     if (!body || typeof body !== 'object') throw new HttpError(400, 'The request body must be an object.', TICKET_CANCEL_CODES.INVALID);
-    const { reason: rawReason, ticketIds: rawIds } = body as { reason?: unknown; ticketIds?: unknown };
-    const reason = typeof rawReason === 'string' ? rawReason.trim() : '';
+    const { reason: rawReason, ticketIds: rawIds, reasonCode: rawCode, refund: rawRefund } = body as {
+      reason?: unknown; ticketIds?: unknown; reasonCode?: unknown; refund?: unknown;
+    };
+    if (rawCode !== undefined && rawCode !== 'OTHER' && rawCode !== 'REFUNDED') {
+      throw new HttpError(400, 'reasonCode must be OTHER or REFUNDED.', TICKET_CANCEL_CODES.INVALID);
+    }
+    const reasonCode: TicketCancelReasonCode = rawCode === 'REFUNDED' ? 'REFUNDED' : 'OTHER';
+    if (reasonCode !== 'REFUNDED' && rawRefund !== undefined) {
+      throw new HttpError(400, 'Refund details go with reasonCode REFUNDED.', TICKET_CANCEL_CODES.INVALID);
+    }
+    const refund = reasonCode === 'REFUNDED' ? parseRefund(rawRefund, new Date()) : null;
+    const reason = (typeof rawReason === 'string' ? rawReason.trim() : '') || (reasonCode === 'REFUNDED' ? DEFAULT_REFUND_REASON : '');
     if (!reason) throw new HttpError(422, 'Give a reason: the buyer is told it.', TICKET_CANCEL_CODES.REASON_REQUIRED);
     if (reason.length > MAX_REASON) throw new HttpError(422, `The reason can be at most ${MAX_REASON} characters.`, TICKET_CANCEL_CODES.REASON_REQUIRED);
     if (rawIds !== undefined && (!Array.isArray(rawIds) || !rawIds.every((id) => typeof id === 'string') || rawIds.length === 0)) {
@@ -177,9 +267,17 @@ export const ticketSalesOrdersService = {
       if (ticketIds && !ticketIds.every((id) => order.tickets.some((t) => t.id === id))) {
         throw new HttpError(404, 'Ticket not found', TICKET_CANCEL_CODES.ORDER_NOT_FOUND);
       }
-      const voided = await ticketOrderConfirmService.voidTickets(tx, order, 'CANCELLED', ticketIds, { cancelReason: reason, cancelledByUserId: userId });
+      const record = refund
+        ? await tx.ticketRefundRecord.create({ data: { orderId, eventId, ...refund, reason, recordedByUserId: userId } })
+        : null;
+      const voided = await ticketOrderConfirmService.voidTickets(tx, order, 'CANCELLED', ticketIds, {
+        cancelReason: reason,
+        cancelledByUserId: userId,
+        cancelReasonCode: reasonCode,
+        ...(record && { refundRecordId: record.id }),
+      });
       if (voided.length === 0) throw new HttpError(409, 'There are no valid tickets to cancel.', TICKET_CANCEL_CODES.NOTHING_TO_CANCEL);
-      return { order, voided };
+      return { order, voided, record };
     }, PAYMENT_TRANSACTION_OPTIONS);
 
     const cancelled = outcome.order.tickets
@@ -196,11 +294,77 @@ export const ticketSalesOrdersService = {
         actorUserId: userId,
         tenantId: event.tenantId,
         action: ADMIN_AUDIT_ACTIONS.TICKETS_CANCELLED,
-        details: { eventId, orderId, tickets: cancelled.map((c) => ({ ticketId: c.ticketId, number: c.number, wasCheckedIn: c.wasCheckedIn })), reason },
+        details: {
+          eventId,
+          orderId,
+          tickets: cancelled.map((c) => ({ ticketId: c.ticketId, number: c.number, wasCheckedIn: c.wasCheckedIn })),
+          reason,
+          reasonCode,
+          ...(outcome.record && {
+            refund: {
+              recordId: outcome.record.id,
+              amountCents: outcome.record.amountCents,
+              refundedOn: outcome.record.refundedOn?.toISOString().slice(0, 10) ?? null,
+              methodNote: outcome.record.methodNote,
+            },
+          }),
+        },
       })
       .catch((err: unknown) => console.error(`[ticket-sales] audit entry for cancelling tickets of order ${orderId} not written:`, err));
 
-    const emailSent = await ticketOrderEmails.cancelled(orderId, outcome.voided, reason);
-    return { orderId, cancelled, emailSent };
+    const emailSent = await ticketOrderEmails.cancelled(orderId, outcome.voided, reason, outcome.record ? { amountCents: outcome.record.amountCents } : null);
+    return { orderId, cancelled, reasonCode, refundRecordId: outcome.record?.id ?? null, emailSent };
+  },
+
+  // GET …/refunds: the refunds this event's organiser recorded, newest first.
+  refunds: async (eventId: string, role: PlatformRole, tenantId: string | null) => {
+    await eventService.getScoped(eventId, role, tenantId);
+    const records = (await refundRecordsOf(eventId)).map(refundView);
+    return {
+      items: records,
+      totals: {
+        records: records.length,
+        tickets: records.reduce((n, r) => n + r.tickets.length, 0),
+        // Only the amounts given.
+        amountCents: records.reduce((n, r) => n + (r.amountCents ?? 0), 0),
+      },
+    };
+  },
+
+  // GET …/refunds/export: the same, one row per refund, as .xlsx.
+  exportRefunds: async (eventId: string, role: PlatformRole, tenantId: string | null): Promise<{ buffer: Buffer; filename: string }> => {
+    const event = await eventService.getScoped(eventId, role, tenantId);
+    const records = (await refundRecordsOf(eventId)).map(refundView);
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Refunds');
+    sheet.columns = [
+      { header: 'Recorded', key: 'recordedAt', width: 20 },
+      { header: 'Buyer', key: 'buyer', width: 24 },
+      { header: 'Buyer email', key: 'email', width: 30 },
+      { header: 'Tickets', key: 'tickets', width: 60 },
+      { header: 'Number of tickets', key: 'count', width: 10 },
+      { header: 'Amount refunded (R)', key: 'amount', width: 16 },
+      { header: 'Refunded on', key: 'refundedOn', width: 14 },
+      { header: 'Method', key: 'method', width: 28 },
+      { header: 'Reason', key: 'reason', width: 40 },
+      { header: 'Order', key: 'orderId', width: 28 },
+    ];
+    sheet.getRow(1).font = { bold: true };
+    for (const r of records) {
+      sheet.addRow({
+        recordedAt: r.recordedAt.toISOString().replace('T', ' ').slice(0, 16),
+        buyer: r.buyer.name,
+        email: r.buyer.email,
+        tickets: r.tickets.map((t) => `${t.name} (${t.number}, ${t.typeName})`).join('; '),
+        count: r.tickets.length,
+        amount: r.amountCents === null ? '' : r.amountCents / 100,
+        refundedOn: r.refundedOn ?? '',
+        method: r.methodNote ?? '',
+        reason: r.reason,
+        orderId: r.orderId,
+      });
+    }
+    const slug = event.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'event';
+    return { buffer: Buffer.from(await workbook.xlsx.writeBuffer()), filename: `${slug}-refunds.xlsx` };
   },
 };

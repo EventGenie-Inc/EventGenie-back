@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { type UpdateGuestDto } from './guest.types.js';
+import { GUEST_TICKET_ORDERS_INCLUDE } from './guest-export.util.js';
 import { type DeliveryMethod, type Prisma } from '@prisma/client';
 import { NOT_PURCHASE_CREATED } from '../ticket-order/buyer-guest-where.util.js';
 
@@ -152,6 +153,8 @@ export const guestRepository = {
             rsvpResponses: true,
           },
         },
+        // A buyer-guest's tickets, for their labels (Ticket 9, Round B, D12).
+        ticketOrders: GUEST_TICKET_ORDERS_INCLUDE,
       },
       orderBy: { createdAt: 'asc' },
     }),

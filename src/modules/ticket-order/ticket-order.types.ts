@@ -44,7 +44,26 @@ export const TICKET_ORDER_CODES = {
   ORDER_NOT_FOUND: 'TICKET_ORDER_NOT_FOUND',
   RETRY_NOT_ALLOWED: 'TICKET_ORDER_RETRY_NOT_ALLOWED',
   IN_PROGRESS: 'TICKET_ORDER_IN_PROGRESS',
+  // Ticket 9, Round B: the super admin paused the organisation's sales
+  // (ticketing-control.service.ts). The buyer's words are the pause's.
+  SALES_SUSPENDED: 'TICKET_ORDER_SALES_SUSPENDED',
+  // The refund policy page: no ticket with that number.
+  POLICY_NOT_FOUND: 'TICKET_ORDER_POLICY_NOT_FOUND',
 } as const;
+
+// POST /api/ticket-orders/quote: the exact all-in total of a cart.
+export interface QuoteInput {
+  shareToken?: unknown;
+  items?: unknown; // [{ ticketTypeId, quantity }]
+}
+
+export interface QuoteView {
+  items: { ticketTypeId: string; typeName: string; quantity: number; unitPriceCents: number; allInUnitPriceCents: number }[];
+  amounts: { subtotalCents: number; commissionBps: number; feesCents: number; totalCents: number; currency: string };
+  seller: { name: string };
+  refundPolicy: string | null;
+  feesRefundable: false;
+}
 
 export interface OrderDayView {
   id: string;
@@ -89,7 +108,16 @@ export interface OrderView {
   // (its link no longer opens anything), or has no token.
   event: { name: string; hostName: string | null; shareToken: string | null };
   buyer: { name: string; email: string; phone: string | null };
-  items: { ticketTypeId: string; typeName: string; quantity: number; unitPriceCents: number }[];
+  // allInUnitPriceCents: one ticket of the type alone, fees included (the
+  // public page's allInPriceCents). The order's own total is amounts.totalCents.
+  items: { ticketTypeId: string; typeName: string; quantity: number; unitPriceCents: number; allInUnitPriceCents: number }[];
+  // Ticket 9, Round B: the seller of record (the organisation; null only on
+  // an order from before with no organisation found), the refund and
+  // cancellation policy as it stood at checkout (null on older orders), and
+  // that e-velope's fees are not refundable.
+  seller: { name: string | null };
+  refundPolicy: string | null;
+  feesRefundable: false;
   amounts: {
     subtotalCents: number;
     // The commission rate the order was priced at (basis points, 200 = 2%).

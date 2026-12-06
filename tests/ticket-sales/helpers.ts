@@ -4,6 +4,7 @@ import app from '../../src/app.js';
 import prisma from '../../src/shared/prisma/prisma.client.js';
 import { createTenant, createActor, headersFor, deleteTenantsDeep, type Actor } from '../helpers/team.js';
 import { sentWebhookKeys } from '../helpers/paystack-webhook.js';
+import { HOSTING_CONFIRMATION_VERSION, TICKETING_TERMS_VERSION } from '../../src/modules/ticketing-terms/ticketing-terms.config.js';
 
 // ─────────────────────────────────────────
 //  Ticket sales Round A fixtures: an organisation (Elevate unless asked)
@@ -11,6 +12,12 @@ import { sentWebhookKeys } from '../helpers/paystack-webhook.js';
 //  share token and two days, a payout account when asked, and HTTP helpers
 //  for the ticket type, ticket sales and payout routes. Hard-deleted after
 //  each test, audit entries included (they have no foreign key).
+//
+//  Ticket 9, Round B: what switching sales on now also needs is met by
+//  default (the organisation accepted the current Ticketing Terms; a
+//  ticketed event has a refund policy and a hosting confirmation), so a
+//  test that means to switch sales on can. A test of those requirements
+//  takes them away (withoutTicketingTerms, and the event's columns/rows).
 // ─────────────────────────────────────────
 
 const tenantIds: string[] = [];
@@ -45,16 +52,34 @@ export interface Org {
   eventAdmin: Actor;
 }
 
-export const createOrg = async (tier: 'SPARK' | 'CELEBRATE' | 'ELEVATE' = 'ELEVATE'): Promise<Org> => {
+export const createOrg = async (tier: 'SPARK' | 'CELEBRATE' | 'ELEVATE' = 'ELEVATE', opts: { acceptTerms?: boolean } = {}): Promise<Org> => {
   const tenant = await createTenant();
   tenantIds.push(tenant.id);
   if (tier !== 'ELEVATE') await prisma.tenant.update({ where: { id: tenant.id }, data: { subscriptionTier: tier } });
-  return {
-    tenantId: tenant.id,
-    admin: await createActor('TENANT_ADMIN', tenant.id),
-    eventAdmin: await createActor('EVENT_ADMIN', tenant.id),
-  };
+  const admin = await createActor('TENANT_ADMIN', tenant.id);
+  if (opts.acceptTerms !== false) await acceptTicketingTermsDirectly(tenant.id, admin);
+  return { tenantId: tenant.id, admin, eventAdmin: await createActor('EVENT_ADMIN', tenant.id) };
 };
+
+// The current Ticketing Terms, accepted (as a fixture: straight into the table).
+export const acceptTicketingTermsDirectly = (tenantId: string, admin: Actor, version = TICKETING_TERMS_VERSION) =>
+  prisma.ticketingTermsAcceptance.create({
+    data: {
+      tenantId,
+      version,
+      userId: admin.id,
+      userEmail: `fixture-${admin.id}@test.invalid`,
+      role: 'TENANT_ADMIN',
+      bankingDetailsAccurate: true,
+      responsibleForRefundsAndDisputes: true,
+      meetsCpaAndPopiaDuties: true,
+      keepsRefundRecords: true,
+    },
+  });
+
+export const withoutTicketingTerms = (tenantId: string) => prisma.ticketingTermsAcceptance.deleteMany({ where: { tenantId } });
+
+export const FIXTURE_REFUND_POLICY = 'Refunds up to 7 days before the event. No refunds after that, unless the event is cancelled.';
 
 // A working payout account, as if set up long ago.
 export const givePayoutAccount = (tenantId: string) =>
@@ -90,8 +115,12 @@ export const createTicketedEvent = async (org: Org, data: Record<string, unknown
       shareToken,
       createdBy: org.admin.id,
       updatedBy: org.admin.id,
+      ticketRefundPolicy: FIXTURE_REFUND_POLICY,
       ...data,
     },
+  });
+  await prisma.eventHostingConfirmation.create({
+    data: { eventId: event.id, version: HOSTING_CONFIRMATION_VERSION, userId: org.admin.id, userEmail: 'fixture@test.invalid', role: 'TENANT_ADMIN' },
   });
   const dayIds: string[] = [];
   for (const [i, date] of ['2027-03-01', '2027-03-02'].entries()) {

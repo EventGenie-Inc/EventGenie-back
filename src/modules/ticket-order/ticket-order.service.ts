@@ -26,7 +26,13 @@ import { PAYMENT_TRANSACTION_OPTIONS, withPaymentContext } from '../payment-webh
 import { ticketOrderRepository, type OrderRow } from './ticket-order.repository.js';
 import { toOrderView, publicShareTokenOf, type EventForView } from './ticket-order-view.js';
 import { ticketOrderConfirmService } from './ticket-order-confirm.service.js';
+import { ticketingControlsFor } from '../ticketing-control/ticketing-control.service.js';
+import { FEES_REFUNDABLE } from '../ticketing-terms/ticketing-terms.config.js';
+import { allInPriceOf } from './ticket-order-view.js';
+import { newPolicyRef, normalisePolicyRef } from './policy-ref.util.js';
 import {
+  type QuoteInput,
+  type QuoteView,
   MAX_TICKETS_PER_ORDER,
   ORDER_HOLD_MINUTES,
   TICKET_ORDER_CODES as CODES,
@@ -66,6 +72,14 @@ import {
 //      split at source (subaccount, transaction_charge = e-velope's charge,
 //      bearer account), channels that can't cost more than a local card.
 //  Nothing is ever "paid" here: only the webhook or a verify confirms.
+//
+//  Ticket 9, Round B: a super admin's pause on the organisation refuses
+//  checkout and retry (409 TICKET_ORDER_SALES_SUSPENDED, the buyer's words
+//  the same as a pause's). The order keeps the seller of record (the
+//  organisation's name) and the event's refund policy as they stood
+//  (TicketOrder.sellerName, .refundPolicyText); the order view returns them
+//  with feesRefundable false. POST /quote prices a cart exactly as
+//  checkout will, without holding anything.
 // ─────────────────────────────────────────
 
 const HOLD_MS = ORDER_HOLD_MINUTES * 60_000;
@@ -102,22 +116,7 @@ const parseCheckout = (input: CheckoutInput): ParsedCheckout => {
   if (!input || typeof input !== 'object') throw invalid();
   if (typeof input.shareToken !== 'string' || !input.shareToken.trim()) throw invalid();
   if (typeof input.idempotencyKey !== 'string' || !/^[A-Za-z0-9_-]{16,100}$/.test(input.idempotencyKey)) throw invalid();
-  if (!Array.isArray(input.items) || input.items.length === 0) throw invalid('Choose at least one ticket.');
-
-  const merged = new Map<string, number>();
-  for (const raw of input.items as unknown[]) {
-    const item = raw as { ticketTypeId?: unknown; quantity?: unknown };
-    if (typeof item?.ticketTypeId !== 'string' || !item.ticketTypeId) throw invalid();
-    if (typeof item.quantity !== 'number' || !Number.isInteger(item.quantity) || item.quantity < 1) {
-      throw new HttpError(422, 'Choose how many tickets you want: a whole number of 1 or more.', CODES.REQUEST_INVALID);
-    }
-    if (merged.has(item.ticketTypeId)) throw invalid();
-    merged.set(item.ticketTypeId, item.quantity);
-  }
-  const total = [...merged.values()].reduce((a, b) => a + b, 0);
-  if (total > MAX_TICKETS_PER_ORDER) {
-    throw new HttpError(422, `One order can have at most ${MAX_TICKETS_PER_ORDER} tickets.`, CODES.TOO_MANY_TICKETS);
-  }
+  const items = parseItems(input.items);
 
   const buyer = (input.buyer ?? {}) as { name?: unknown; email?: unknown; phone?: unknown; phoneCountry?: unknown };
   if (typeof buyer !== 'object') throw invalid();
@@ -147,10 +146,30 @@ const parseCheckout = (input: CheckoutInput): ParsedCheckout => {
 
   return {
     shareToken: input.shareToken.trim(),
-    items: [...merged.entries()].map(([ticketTypeId, quantity]) => ({ ticketTypeId, quantity })),
+    items,
     buyer: { name, email, phone },
     idempotencyKey: input.idempotencyKey,
   };
+};
+
+// The cart: each type once, whole quantities, at most MAX_TICKETS_PER_ORDER.
+const parseItems = (raw: unknown): { ticketTypeId: string; quantity: number }[] => {
+  if (!Array.isArray(raw) || raw.length === 0) throw invalid('Choose at least one ticket.');
+  const merged = new Map<string, number>();
+  for (const entry of raw as unknown[]) {
+    const item = entry as { ticketTypeId?: unknown; quantity?: unknown };
+    if (typeof item?.ticketTypeId !== 'string' || !item.ticketTypeId) throw invalid();
+    if (typeof item.quantity !== 'number' || !Number.isInteger(item.quantity) || item.quantity < 1) {
+      throw new HttpError(422, 'Choose how many tickets you want: a whole number of 1 or more.', CODES.REQUEST_INVALID);
+    }
+    if (merged.has(item.ticketTypeId)) throw invalid();
+    merged.set(item.ticketTypeId, item.quantity);
+  }
+  const total = [...merged.values()].reduce((a, b) => a + b, 0);
+  if (total > MAX_TICKETS_PER_ORDER) {
+    throw new HttpError(422, `One order can have at most ${MAX_TICKETS_PER_ORDER} tickets.`, CODES.TOO_MANY_TICKETS);
+  }
+  return [...merged.entries()].map(([ticketTypeId, quantity]) => ({ ticketTypeId, quantity }));
 };
 
 const fingerprintOf = (eventId: string, email: string, items: { ticketTypeId: string; quantity: number }[]): string =>
@@ -178,7 +197,51 @@ const findSellingEvent = async (shareToken: string, now: Date) => {
   if (event.salesPaused) {
     throw new HttpError(409, "Ticket sales for this event are paused. Please try again later.", CODES.SALES_PAUSED);
   }
+  // The super admin's pause on the organisation (Ticket 9, Round B): the
+  // same words, its own code.
+  if ((await ticketingControlsFor(event.tenantId)).effective.salesPaused) {
+    throw new HttpError(409, "Ticket sales for this event are paused. Please try again later.", CODES.SALES_SUSPENDED);
+  }
   return event;
+};
+
+type SellingEvent = Awaited<ReturnType<typeof findSellingEvent>>;
+type TypeRow = Awaited<ReturnType<typeof loadTypes>>[number];
+
+const loadTypes = (eventId: string, ids: string[]) =>
+  prisma.ticket.findMany({
+    where: { id: { in: ids }, eventId, isArchived: false },
+    include: { admittedDays: { select: { eventDayId: true } } },
+  });
+
+// Each type: this event's, ACTIVE, with a quantity, within its window (SA
+// time), within its maxPerOrder. Every refusal names the type.
+const checkTypes = (items: { ticketTypeId: string; quantity: number }[], types: TypeRow[], now: Date): void => {
+  for (const item of items) {
+    const type = types.find((t) => t.id === item.ticketTypeId);
+    // No quantity (a type saved before quantities were required) would sell
+    // without limit: not on sale until the organiser gives it one (Ticket 9
+    // Round A, D7). The hold refuses it too.
+    if (!type || type.status !== 'ACTIVE' || type.totalQuantity === null) {
+      throw new HttpError(409, "One of the tickets you chose isn't available any more. Please refresh the page and choose again.", CODES.TYPE_UNAVAILABLE);
+    }
+    if (type.salesStart && type.salesStart > now) {
+      throw new HttpError(409, `'${type.name}' tickets aren't on sale yet.`, CODES.TYPE_NOT_YET_ON_SALE);
+    }
+    if (type.salesEnd && type.salesEnd <= now) {
+      throw new HttpError(409, `Sales of '${type.name}' tickets have ended.`, CODES.TYPE_SALES_ENDED);
+    }
+    if (item.quantity > type.maxPerOrder) {
+      throw new HttpError(422, `You can buy at most ${type.maxPerOrder} '${type.name}' tickets in one order.`, CODES.TOO_MANY_OF_TYPE);
+    }
+  }
+};
+
+// The whole cart through the one calculator at the event's rate now: what
+// checkout will charge (and what /quote shows).
+const priceCart = async (event: SellingEvent, tenant: NonNullable<Awaited<ReturnType<typeof paymentAccountRepository.findStatusByTenantId>>>, subtotal: number, now: Date) => {
+  const plan = await resolveEventPlan(tenant, event, now);
+  return calculateTicketOrderFees({ unitPriceCents: subtotal, quantity: 1 }, getTicketFeeConfig(plan.ticketCommissionBps));
 };
 
 
@@ -250,30 +313,8 @@ export const ticketOrderService = {
     const req = parseCheckout(input);
     const event = await findSellingEvent(req.shareToken, now);
 
-    // Each type: this event's, ACTIVE, within its window (SA time), within
-    // its maxPerOrder. Every refusal names the type.
-    const types = await prisma.ticket.findMany({
-      where: { id: { in: req.items.map((i) => i.ticketTypeId) }, eventId: event.id, isArchived: false },
-      include: { admittedDays: { select: { eventDayId: true } } },
-    });
-    for (const item of req.items) {
-      const type = types.find((t) => t.id === item.ticketTypeId);
-      // No quantity (a type saved before quantities were required) would sell
-      // without limit: not on sale until the organiser gives it one (Ticket 9
-      // Round A, D7). The hold refuses it too.
-      if (!type || type.status !== 'ACTIVE' || type.totalQuantity === null) {
-        throw new HttpError(409, "One of the tickets you chose isn't available any more. Please refresh the page and choose again.", CODES.TYPE_UNAVAILABLE);
-      }
-      if (type.salesStart && type.salesStart > now) {
-        throw new HttpError(409, `'${type.name}' tickets aren't on sale yet.`, CODES.TYPE_NOT_YET_ON_SALE);
-      }
-      if (type.salesEnd && type.salesEnd <= now) {
-        throw new HttpError(409, `Sales of '${type.name}' tickets have ended.`, CODES.TYPE_SALES_ENDED);
-      }
-      if (item.quantity > type.maxPerOrder) {
-        throw new HttpError(422, `You can buy at most ${type.maxPerOrder} '${type.name}' tickets in one order.`, CODES.TOO_MANY_OF_TYPE);
-      }
-    }
+    const types = await loadTypes(event.id, req.items.map((i) => i.ticketTypeId));
+    checkTypes(req.items, types, now);
 
     // Somewhere for the money to land: the live payout account, never the
     // plan (a paid event keeps selling after a downgrade).
@@ -292,8 +333,7 @@ export const ticketOrderService = {
     const subtotal = lines.reduce((sum, l) => sum + l.type.priceCents * l.item.quantity, 0);
     // The commission: the event's plan's rate as checkout starts (only the
     // rate: the plan's switches are never re-checked here, see above).
-    const plan = await resolveEventPlan(tenant, event, now);
-    const fees = calculateTicketOrderFees({ unitPriceCents: subtotal, quantity: 1 }, getTicketFeeConfig(plan.ticketCommissionBps));
+    const fees = await priceCart(event, tenant, subtotal, now);
     const fingerprint = fingerprintOf(event.id, req.buyer.email, req.items);
     const reference = newReference();
     const liveDayIds = event.eventDays.map((d) => d.id);
@@ -347,6 +387,10 @@ export const ticketOrderService = {
           transactionChargeCents: fees.transactionChargeCents,
           subaccountCode,
           termsVersion: TERMS_VERSION,
+          // What the buyer was shown (Ticket 9, Round B), kept as it stood.
+          sellerName: tenant.name,
+          refundPolicyText: event.ticketRefundPolicy,
+          policyRef: newPolicyRef(),
           holdExpiresAt: new Date(now.getTime() + HOLD_MS),
           items: {
             create: lines.map(({ item, type }) => ({
@@ -396,6 +440,60 @@ export const ticketOrderService = {
     await prisma.ticketOrderPayment.update({ where: { reference }, data: { authorizationUrl: started.url } });
     const order = (await ticketOrderRepository.findById(claim.order.id))!;
     return { ...viewOf(order, event), orderToken: buildOrderToken(order.id), reused: false };
+  },
+
+  // POST /api/ticket-orders/quote { shareToken, items }: the exact all-in
+  // total of a cart, priced as checkout will price it (Ticket 9, Round B).
+  // Nothing is held or written; the same refusals as checkout.
+  quote: async (input: QuoteInput, now: Date = new Date()): Promise<QuoteView> => {
+    if (!input || typeof input !== 'object' || typeof input.shareToken !== 'string' || !input.shareToken.trim()) throw invalid();
+    const items = parseItems(input.items);
+    const event = await findSellingEvent(input.shareToken.trim(), now);
+    const types = await loadTypes(event.id, items.map((i) => i.ticketTypeId));
+    checkTypes(items, types, now);
+    const tenant = await paymentAccountRepository.findStatusByTenantId(event.tenantId);
+    if (!tenant?.paystackSubaccountCode || tenant.paystackSubaccountStatus !== 'ACTIVE') {
+      throw new HttpError(409, "This event can't take payments right now. Please try again later.", CODES.PAYMENTS_UNAVAILABLE);
+    }
+    const lines = items.map((item) => ({ item, type: types.find((t) => t.id === item.ticketTypeId)! }));
+    const fees = await priceCart(event, tenant, lines.reduce((sum, l) => sum + l.type.priceCents * l.item.quantity, 0), now);
+    return {
+      items: lines.map(({ item, type }) => ({
+        ticketTypeId: type.id,
+        typeName: type.name,
+        quantity: item.quantity,
+        unitPriceCents: type.priceCents,
+        allInUnitPriceCents: allInPriceOf(type.priceCents, fees.commissionBps),
+      })),
+      amounts: { subtotalCents: fees.subtotalCents, commissionBps: fees.commissionBps, feesCents: fees.totalCents - fees.subtotalCents, totalCents: fees.totalCents, currency: 'ZAR' },
+      seller: { name: tenant.name },
+      refundPolicy: event.ticketRefundPolicy,
+      feesRefundable: FEES_REFUNDABLE,
+    };
+  },
+
+  // GET /api/ticket-orders/refund-policy?ref=RP-…: the policy an order was
+  // sold under, by the order's policy reference (printed on each ticket and
+  // linked from the confirmation email; policy-ref.util.ts). Never by a
+  // ticket number or anything else that can admit someone. Only what the
+  // buyer was shown: the event's name, the seller, the policy,
+  // feesRefundable.
+  refundPolicy: async (rawRef: unknown) => {
+    const policyRef = normalisePolicyRef(rawRef);
+    const order = policyRef
+      ? await prisma.ticketOrder.findUnique({
+          where: { policyRef },
+          select: { sellerName: true, refundPolicyText: true, tenantId: true, event: { select: { name: true } } },
+        })
+      : null;
+    if (!order) throw new HttpError(404, "We couldn't find that policy. Check the link on your ticket.", CODES.POLICY_NOT_FOUND);
+    const tenant = order.sellerName ? null : await prisma.tenant.findUnique({ where: { id: order.tenantId }, select: { name: true } });
+    return {
+      eventName: order.event.name,
+      seller: { name: order.sellerName ?? tenant?.name ?? null },
+      refundPolicy: order.refundPolicyText,
+      feesRefundable: FEES_REFUNDABLE,
+    };
   },
 
   // POST /api/ticket-orders/status { token, refresh? }. With refresh (the
@@ -508,6 +606,7 @@ export const viewForOrder = async (order: OrderRow): Promise<OrderView> => {
   const event = await prisma.event.findUniqueOrThrow({
     where: { id: order.eventId },
     select: {
+      tenant: { select: { name: true } },
       name: true,
       hostName: true,
       shareToken: true,
@@ -516,7 +615,13 @@ export const viewForOrder = async (order: OrderRow): Promise<OrderView> => {
       eventDays: { where: { isArchived: false }, orderBy: { date: 'asc' } },
     },
   });
-  return toOrderView(order, { name: event.name, hostName: event.hostName, shareToken: publicShareTokenOf(event), eventDays: event.eventDays });
+  return toOrderView(order, {
+    name: event.name,
+    hostName: event.hostName,
+    sellerName: event.tenant.name,
+    shareToken: publicShareTokenOf(event),
+    eventDays: event.eventDays,
+  });
 };
 
 export { formatRand };

@@ -7,6 +7,8 @@ import { calculateTicketOrderFees } from './ticket-fee-calculator.js';
 import { getTicketFeeConfig } from '../../shared/payments/payments.config.js';
 import { type EntitlementDerivableEvent } from '../event-pass/event-entitlement.util.js';
 import { resolveEventTicketCommissionBps } from './ticket-commission-rate.util.js';
+import { ticketingControlsFor } from '../ticketing-control/ticketing-control.service.js';
+import { FEES_REFUNDABLE } from '../ticketing-terms/ticketing-terms.config.js';
 
 // ─────────────────────────────────────────
 //  TICKET TYPES ON THE PUBLIC EVENT PAGE (ticket sales Round A)
@@ -36,7 +38,14 @@ import { resolveEventTicketCommissionBps } from './ticket-commission-rate.util.j
 //  that has a venue capacity (ticket-day-capacity.util.ts). SOLD_OUT and
 //  "only N left" both use it. A day's capacity is never shown, only the
 //  type's availability.
-//  Pausing sales doesn't change a type's availability: `paused` says so.
+//  Pausing sales doesn't change a type's availability: `paused` says so
+//  (the organiser's pause, or the super admin's on the organisation).
+//
+//  Ticket 9, Round B (what the buyer must see before paying): `sellerName`
+//  (the organisation, the seller of record), the event's refund and
+//  cancellation policy, and `feesRefundable` false. allInPriceCents is
+//  exactly what an order of that one ticket is charged; POST
+//  /api/ticket-orders/quote gives a cart's exact total.
 // ─────────────────────────────────────────
 
 export const ONLY_N_LEFT_THRESHOLD = 10;
@@ -70,13 +79,22 @@ export interface PublicTicketType {
 }
 
 export interface PublicTicketSales {
-  // Sales paused by the organiser: nothing can be bought for now.
+  // Sales paused (by the organiser, or e-velope): nothing can be bought for now.
   paused: boolean;
+  // The seller of record: the organisation's name.
+  sellerName: string;
+  refundPolicy: string | null;
+  feesRefundable: false;
   ticketTypes: PublicTicketType[];
 }
 
 export const buildPublicTicketSales = async (
-  event: Omit<EntitlementDerivableEvent, 'eventDays'> & { id: string; salesPaused: boolean; eventDays: { id: string; label: string; date: Date; endTime: Date | null }[] },
+  event: Omit<EntitlementDerivableEvent, 'eventDays'> & {
+    id: string;
+    salesPaused: boolean;
+    ticketRefundPolicy: string | null;
+    eventDays: { id: string; label: string; date: Date; endTime: Date | null }[];
+  },
   now: Date = new Date()
 ): Promise<PublicTicketSales> => {
   // A type with no quantity isn't sold (checkout refuses it; Ticket 9 Round
@@ -130,5 +148,15 @@ export const buildPublicTicketSales = async (
       maxPerOrder: row.maxPerOrder,
     };
   });
-  return { paused: event.salesPaused, ticketTypes };
+  const [controls, tenant] = await Promise.all([
+    ticketingControlsFor(event.tenantId),
+    prisma.tenant.findUniqueOrThrow({ where: { id: event.tenantId }, select: { name: true } }),
+  ]);
+  return {
+    paused: event.salesPaused || controls.effective.salesPaused,
+    sellerName: tenant.name,
+    refundPolicy: event.ticketRefundPolicy,
+    feesRefundable: FEES_REFUNDABLE,
+    ticketTypes,
+  };
 };

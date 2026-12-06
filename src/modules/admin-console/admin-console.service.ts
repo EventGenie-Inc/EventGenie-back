@@ -5,6 +5,7 @@ import { countAttendingForDays } from '../event-day/day-capacity.util.js';
 import { resolveEventPlanName } from '../subscription-tier-config/effective-plan.util.js';
 import { adminAuditService } from '../admin-audit/admin-audit.service.js';
 import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
+import { guestTicketLabels } from '../guest/guest-export.util.js';
 import { adminConsoleRepository, type ConsoleEventRow, type EventFilters } from './admin-console.repository.js';
 import {
   CONSOLE_EVENT_STATUSES,
@@ -263,6 +264,8 @@ export const adminConsoleService = {
           checkedIn: checkIns.length > 0,
           checkIns,
           createdAt: g.createdAt,
+          source: g.source,
+          tickets: guestTicketLabels(g.ticketOrders),
         };
       }),
       page,

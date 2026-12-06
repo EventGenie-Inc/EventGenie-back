@@ -1,5 +1,51 @@
 import ExcelJS from 'exceljs';
 import { answerValue } from '../rsvp/rsvp-answers.util.js';
+import { namedTicket } from '../ticket-order/ticket-order-view.js';
+
+// ── Ticket labels (Ticket 9, Round B, D12) ──
+// A buyer-guest's tickets, each named as everywhere else ("Lerato Mokoena ·
+// Ticket 2 of 3") with its type, and "(cancelled)" once voided. Shared by
+// the guest export and the admin console's guest list.
+export interface GuestTicketOrder {
+  buyerName: string;
+  items: { id: string; typeName: string }[];
+  tickets: { id: string; number: string; indexInOrder: number; status: string; orderItemId: string }[];
+}
+
+export interface GuestTicketLabel {
+  ticketId: string;
+  number: string;
+  name: string;
+  typeName: string;
+  status: string;
+}
+
+export const guestTicketLabels = (orders: GuestTicketOrder[] | undefined): GuestTicketLabel[] =>
+  (orders ?? []).flatMap((o) =>
+    [...o.tickets]
+      .sort((a, b) => a.indexInOrder - b.indexInOrder)
+      .map((t) => ({
+        ticketId: t.id,
+        number: t.number,
+        name: namedTicket(o.buyerName, t.indexInOrder, o.tickets.length),
+        typeName: o.items.find((i) => i.id === t.orderItemId)?.typeName ?? '',
+        status: t.status,
+      }))
+  );
+
+const ticketsCell = (labels: GuestTicketLabel[]): string =>
+  labels.map((l) => `${l.name} · ${l.typeName}${l.status === 'VALID' ? '' : ' (cancelled)'}`).join('; ');
+
+// The orders a guest's tickets came from: any order that issued tickets.
+export const GUEST_TICKET_ORDERS_INCLUDE = {
+  where: { tickets: { some: {} } },
+  orderBy: { createdAt: 'asc' },
+  select: {
+    buyerName: true,
+    items: { select: { id: true, typeName: true } },
+    tickets: { select: { id: true, number: true, indexInOrder: true, status: true, orderItemId: true } },
+  },
+} as const;
 
 interface TemplateEvent {
   id: string;
@@ -53,6 +99,8 @@ export interface ExportGuest {
   pendingApproval: boolean;
   hostGuest: { firstName: string | null; surname: string | null } | null;
   invites: ExportInvite[];
+  // A buyer-guest's orders (Ticket 9, Round B, D12).
+  ticketOrders?: GuestTicketOrder[];
 }
 
 const slugify = (name: string): string =>
@@ -108,6 +156,9 @@ export const buildGuestExportWorkbook = async (
     ...dayColumns,
     ...fieldColumns,
     { header: 'Plus-One Of', key: 'plusOneOf', width: 24 },
+    // Only on an event that has sold tickets: a free event's export is
+    // unchanged (Ticket 9, Round B, D12).
+    ...(guests.some((g) => (g.ticketOrders ?? []).length > 0) ? [{ header: 'Tickets', key: 'tickets', width: 60 }] : []),
   ];
   sheet.getRow(1).font = { bold: true };
 
@@ -141,6 +192,7 @@ export const buildGuestExportWorkbook = async (
       invitedDays: invitedDayLabels.join(', '),
       inviteStatus: guest.pendingApproval ? PENDING_APPROVAL_STATUS_LABEL : (invite?.status ?? ''),
       plusOneOf: guest.hostGuest ? displayName(guest.hostGuest) : '',
+      tickets: ticketsCell(guestTicketLabels(guest.ticketOrders)),
     };
     for (const day of eventDays) {
       row[`day_${day.id}`] = attendedDayIds.has(day.id) ? 'Yes' : '';

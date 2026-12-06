@@ -66,10 +66,28 @@ describe('switching on refuses without each requirement', () => {
       ticketsSold: 0,
       canEnable: true,
       canDisable: true,
-      requirements: { publicEvent: true, planAllowsTicketSales: true, payoutAccountActive: true, activeTicketType: true, everyTypeHasQuantity: true, registrationApprovalOff: true, withinGuestCeiling: true },
+      requirements: {
+        publicEvent: true,
+        planAllowsTicketSales: true,
+        payoutAccountActive: true,
+        activeTicketType: true,
+        everyTypeHasQuantity: true,
+        registrationApprovalOff: true,
+        withinGuestCeiling: true,
+        // Ticket 9, Round B (the fixtures meet them).
+        hasAcceptedTicketingTerms: true,
+        hasRefundPolicy: true,
+        hasHostingConfirmation: true,
+      },
       planMessage: null,
       // The plan's ticket commission (Round A2): 200 on every plan at release.
       ticketCommissionBps: 200,
+      // Ticket 9, Round B.
+      refundPolicy: expect.objectContaining({ text: expect.any(String), minLength: 30, maxLength: 2000 }),
+      hostingConfirmation: expect.objectContaining({ version: expect.any(String) }),
+      hostingConfirmationText: { version: expect.any(String), text: expect.any(String) },
+      ticketingTermsVersion: expect.any(String),
+      platformControls: { salesPaused: false, newPaidSalesBlocked: false },
     });
     const res = await switchOn(org, ev);
     expect(res.status).toBe(200);

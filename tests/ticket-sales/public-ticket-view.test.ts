@@ -54,7 +54,8 @@ describe('the public ticket list', () => {
     const res = await view(ev.shareToken);
     expect(res.status).toBe(200);
     const sales = res.body.data.ticketSales;
-    expect(Object.keys(sales).sort()).toEqual(['paused', 'ticketTypes']);
+    // Ticket 9, Round B adds the seller, the refund policy and feesRefundable.
+    expect(Object.keys(sales).sort()).toEqual(['feesRefundable', 'paused', 'refundPolicy', 'sellerName', 'ticketTypes']);
     expect(sales.paused).toBe(false);
     expect(sales.ticketTypes.map((t: { name: string }) => t.name)).toEqual(['General', 'Saturday']);
 

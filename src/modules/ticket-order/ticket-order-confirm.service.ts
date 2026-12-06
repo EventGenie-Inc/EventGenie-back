@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { type IssuedTicketStatus, type Prisma } from '@prisma/client';
+import { type IssuedTicketStatus, type Prisma, type TicketCancelReasonCode } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { checkAmount, paidAtOf, transactionIdOf } from '../../shared/payments/paystack-payload.util.js';
 import { paymentLedgerService } from '../payment-ledger/payment-ledger.service.js';
@@ -85,7 +85,7 @@ const voidTickets = async (
   order: OrderRow,
   status: Exclude<IssuedTicketStatus, 'VALID'>,
   ticketIds: string[] | null,
-  extra: { cancelReason?: string; cancelledByUserId?: string } = {}
+  extra: { cancelReason?: string; cancelledByUserId?: string; cancelReasonCode?: TicketCancelReasonCode; refundRecordId?: string } = {}
 ): Promise<string[]> => {
   const targets = order.tickets.filter((t) => t.status === 'VALID' && (ticketIds === null || ticketIds.includes(t.id)));
   if (targets.length === 0) return [];

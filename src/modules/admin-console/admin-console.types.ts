@@ -131,4 +131,10 @@ export interface ConsoleGuest {
   checkedIn: boolean;
   checkIns: { eventDayId: string; checkedInAt: Date }[];
   createdAt: Date;
+  // Ticket 9, Round B (D12): a guest created by a ticket purchase
+  // (TICKET_PURCHASE), else null; and a buyer-guest's tickets, each named
+  // "Lerato Mokoena · Ticket 2 of 3" with its type and status ([] for
+  // anyone else).
+  source: 'TICKET_PURCHASE' | null;
+  tickets: { ticketId: string; number: string; name: string; typeName: string; status: string }[];
 }

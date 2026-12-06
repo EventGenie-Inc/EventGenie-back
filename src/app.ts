@@ -37,6 +37,8 @@ import programItemRouter from './modules/program-item/program-item.router.js';
 import ticketRouter from './modules/ticket/ticket.router.js';
 import ticketSalesRouter from './modules/ticket-sales/ticket-sales.router.js';
 import ticketOrderRouter from './modules/ticket-order/ticket-order.router.js';
+import ticketingTermsRouter from './modules/ticketing-terms/ticketing-terms.router.js';
+import ticketingControlRouter from './modules/ticketing-control/ticketing-control.router.js';
 import ticketPurchaseRouter from './modules/ticket-purchase/ticket-purchase.router.js';
 import rsvpRouter from './modules/rsvp/rsvp.router.js';
 import eventPublicRouter from './modules/event-public/event-public.router.js';
@@ -282,6 +284,8 @@ app.use('/api/invites/:inviteId/rsvp-responses', rsvpResponseRouter);
 app.use('/api/ticket-purchases', ticketPurchaseRouter);
 // Ticket sales Round B: public checkout and orders (no sign-in).
 app.use('/api/ticket-orders', ticketOrderRouter);
+// Ticket 9, Round B: the organisation's Ticketing Terms.
+app.use('/api/ticketing-terms', ticketingTermsRouter);
 
 // ─────────────────────────────────────────
 //  AUTH ROUTES
@@ -422,6 +426,8 @@ app.use('/api/admin/custom-tiers', customTierRouter);
 app.use('/api/admin/event-pass-tiers', eventPassTierConfigRouter);
 app.use('/api/admin/tenants/:tenantId/custom-tier', tenantCustomTierRouter);
 app.use('/api/admin/tenants/:tenantId/audit-log', tenantAuditLogRouter);
+// Ticket 9, Round B: pause sales, block paid events, restrict.
+app.use('/api/admin/tenants/:tenantId/ticketing-controls', ticketingControlRouter);
 app.use('/api/admin/audit-log', auditLogRouter);
 app.use('/api/custom-tier-requests', customTierRequestRouter);
 app.use('/api/admin/custom-tier-requests', adminCustomTierRequestRouter);
