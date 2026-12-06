@@ -50,6 +50,7 @@ separate clean-up.)
 
 Newest first:
 
+- 2026-12-06 · `2026-12-06-1340-chore-test-tier-settings-cleanup.md` · Chore: test files put the shared plan tier rows back exactly as found · Done
 - 2026-12-06 · `2026-12-06-1100-ticket-9-round-a.md` · Ticket 9, Ticket sales, Round A (backend): the buyer becomes a guest; named tickets · Done
 
 ## Project rules

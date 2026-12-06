@@ -9,6 +9,7 @@ import { fakeCloudinary } from '../helpers/fake-cloudinary.js';
 import { sentEmails, clearSentEmails } from '../helpers/sent-emails.js';
 import { fakeSms } from '../helpers/fake-sms.js';
 import { subscriptionTierConfigRepository } from '../../src/modules/subscription-tier-config/subscription-tier-config.repository.js';
+import { saveTierConfigs, writeTierConfig } from '../helpers/tier-config.js';
 import { guestRepository } from '../../src/modules/guest/guest.repository.js';
 import { addLeftoverTemplateDesign } from '../helpers/design-card.js';
 
@@ -28,7 +29,14 @@ let member: Actor;
 let tenantId: string;
 const tenantIds: string[] = [];
 
+// withLimits lays its limits over the real ELEVATE row, so there must be one:
+// written as the no-row fallback reads (nothing else changes), and put back
+// as found after.
+let restoreTiers: () => Promise<void> = async () => undefined;
+
 beforeAll(async () => {
+  restoreTiers = await saveTierConfigs(['ELEVATE']);
+  await writeTierConfig('ELEVATE');
   const tenant = await createTenant();
   tenantId = tenant.id;
   tenantIds.push(tenantId);
@@ -48,6 +56,7 @@ afterAll(async () => {
   await prisma.event.updateMany({ where: { id: { in: eventIds } }, data: { coverFileId: null } });
   await prisma.storedFile.deleteMany({ where: { tenantId: { in: tenantIds } } });
   await deleteTenantsDeep(tenantIds);
+  await restoreTiers();
 }, 120_000);
 
 beforeEach(() => {

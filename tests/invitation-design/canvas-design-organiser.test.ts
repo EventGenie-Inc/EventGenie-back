@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import request from 'supertest';
-import { type SubscriptionTier, type SubscriptionTierConfig } from '@prisma/client';
+import { type SubscriptionTier } from '@prisma/client';
 import app from '../../src/app.js';
 import { rsvpService } from '../../src/modules/rsvp/rsvp.service.js';
 import { requireCloudinaryConfig } from '../../src/shared/cloudinary/cloudinary.client.js';
@@ -11,6 +11,7 @@ import { fakeCloudinary } from '../helpers/fake-cloudinary.js';
 import { createCustomTier, onCustomTier } from '../custom-tiers/custom-tier-fixtures.js';
 import { fabricDocument, fabricImage, fabricSvg } from './canvas-fixtures.js';
 import { addLeftoverTemplateDesign } from '../helpers/design-card.js';
+import { saveTierConfigs, writeTierConfig } from '../helpers/tier-config.js';
 
 // ─────────────────────────────────────────
 //  CANVAS DESIGNS — the organiser's endpoints, over HTTP, and what guests
@@ -18,12 +19,13 @@ import { addLeftoverTemplateDesign } from '../helpers/design-card.js';
 //
 //  Real app and test database; Cloudinary is the fake (tests/setup.ts).
 //  The standard tier rows are shared: each is saved first and put back
-//  whole (with updatedAt) afterwards; only invitationDesignsEnabled is set
-//  here, to the migration's values (Elevate on, Spark and Celebrate off).
+//  whole (with updatedAt) afterwards, or removed if this file made it; only
+//  invitationDesignsEnabled is set here, to the migration's values (Elevate
+//  on, Spark and Celebrate off).
 // ─────────────────────────────────────────
 
 const TIERS: SubscriptionTier[] = ['SPARK', 'CELEBRATE', 'ELEVATE'];
-let savedTiers: SubscriptionTierConfig[] = [];
+let restoreTiers: () => Promise<void> = async () => undefined;
 const tenantIds: string[] = [];
 const customTierIds: string[] = [];
 
@@ -102,9 +104,16 @@ const guestDesign = async (o: Organiser) => {
 };
 
 beforeAll(async () => {
-  savedTiers = await prisma.subscriptionTierConfig.findMany({ where: { tier: { in: TIERS } } });
-  for (const tier of TIERS) {
-    await prisma.subscriptionTierConfig.updateMany({ where: { tier }, data: { invitationDesignsEnabled: tier === 'ELEVATE' } });
+  restoreTiers = await saveTierConfigs(TIERS);
+  // Spark and Celebrate off (a missing row already reads off).
+  await prisma.subscriptionTierConfig.updateMany({ where: { tier: { in: ['SPARK', 'CELEBRATE'] } }, data: { invitationDesignsEnabled: false } });
+  // Elevate on. With no row (a fresh test database) an update changes
+  // nothing and designs would read off: write one as the no-row fallback
+  // reads, with designs on.
+  if (await prisma.subscriptionTierConfig.findUnique({ where: { tier: 'ELEVATE' } })) {
+    await prisma.subscriptionTierConfig.update({ where: { tier: 'ELEVATE' }, data: { invitationDesignsEnabled: true } });
+  } else {
+    await writeTierConfig('ELEVATE', { invitationDesignsEnabled: true });
   }
 }, 60_000);
 
@@ -113,10 +122,7 @@ beforeEach(() => {
 });
 
 afterAll(async () => {
-  for (const row of savedTiers) {
-    const { tier, ...values } = row;
-    await prisma.subscriptionTierConfig.upsert({ where: { tier }, create: row, update: values });
-  }
+  await restoreTiers();
   const events = await prisma.event.findMany({ where: { tenantId: { in: tenantIds } }, select: { id: true } });
   const eventIds = events.map((e) => e.id);
   await prisma.invitationDesign.deleteMany({ where: { eventId: { in: eventIds } } });

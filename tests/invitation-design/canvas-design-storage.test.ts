@@ -8,6 +8,7 @@ import { createTenant, createActor, installFirebaseMock, headersFor, createEvent
 import { signedUpload, storedFile } from '../helpers/storage.js';
 import { fakeCloudinary } from '../helpers/fake-cloudinary.js';
 import { createCustomTier, onCustomTier } from '../custom-tiers/custom-tier-fixtures.js';
+import { saveTierConfigs, writeTierConfig } from '../helpers/tier-config.js';
 import { fabricDocument, fabricImage, fabricSvg } from './canvas-fixtures.js';
 
 // ─────────────────────────────────────────
@@ -16,8 +17,10 @@ import { fabricDocument, fabricImage, fabricSvg } from './canvas-fixtures.js';
 //  the 30-day archive purge, and duplicating an event onto a plan with and
 //  without invitation designs.
 //
-//  Plans are custom tiers here, so the settings are exactly the test's own
-//  (the shared standard tier rows are never touched).
+//  Plans are custom tiers here, so the settings are exactly the test's own.
+//  The one standard row read is ELEVATE's, through a Large Event Pass
+//  (Elevate's settings): written with invitation designs on, as at launch,
+//  every other setting as with no row, and put back as found after.
 // ─────────────────────────────────────────
 
 const tenantIds: string[] = [];
@@ -57,7 +60,11 @@ const saveDesign = async (o: Organiser) => {
   return { a, b, card, document };
 };
 
-beforeAll(() => undefined);
+let restoreTiers: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreTiers = await saveTierConfigs(['ELEVATE']);
+  await writeTierConfig('ELEVATE', { invitationDesignsEnabled: true });
+});
 beforeEach(() => {
   installFirebaseMock();
 });
@@ -71,6 +78,7 @@ afterAll(async () => {
   await prisma.storedFile.deleteMany({ where: { tenantId: { in: tenantIds } } });
   await deleteTenantsDeep(tenantIds);
   await prisma.customTier.deleteMany({ where: { id: { in: customTierIds } } });
+  await restoreTiers();
 }, 120_000);
 
 // ── Deleting an event, and the archive purge ──────────────────

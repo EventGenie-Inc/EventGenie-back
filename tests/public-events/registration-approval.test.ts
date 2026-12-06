@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, beforeEach, vi } from 'vitest';
 import { randomBytes } from 'crypto';
 import request from 'supertest';
 import app from '../../src/app.js';
@@ -6,6 +6,7 @@ import ExcelJS from 'exceljs';
 import { headersFor, installFirebaseMock, createTenant, createActor, createEventWithDay, deleteTenantsDeep } from '../helpers/team.js';
 import { sentEmails, clearSentEmails } from '../helpers/sent-emails.js';
 import { createPublicEvent, cleanupPublicEventFixtures, register, view, freshEmail, freshIp, prisma, type PublicEventFixture } from './helpers.js';
+import { saveTierConfigs, writeTierConfig } from '../helpers/tier-config.js';
 
 // ─────────────────────────────────────────
 //  APPROVING PUBLIC REGISTRATIONS (Event.registrationAutoApprove)
@@ -26,6 +27,15 @@ const PENDING_ANSWER = {
 };
 
 const extraTenantIds: string[] = [];
+
+// The fixtures' tenants are ELEVATE: its guest list export on (the export
+// tests), every other setting as with no row; the row goes back as found.
+let restoreTiers: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreTiers = await saveTierConfigs(['ELEVATE']);
+  await writeTierConfig('ELEVATE', { guestExportEnabled: true });
+});
+afterAll(() => restoreTiers());
 
 beforeEach(() => {
   installFirebaseMock();

@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomUUID } from 'crypto';
 import request from 'supertest';
-import { type SubscriptionTierConfig } from '@prisma/client';
 import app from '../../src/app.js';
+import { saveTierConfigs } from '../helpers/tier-config.js';
 import {
   createTenant,
   createActor,
@@ -27,7 +27,8 @@ import { createPublicEvent, register, view, cleanupPublicEventFixtures } from '.
 // ─────────────────────────────────────────
 
 const ALMOST = MAX_GUESTS_PER_EVENT - 1;
-let savedElevate: SubscriptionTierConfig | null = null;
+// The ELEVATE row as found, put back after (removed if there was none).
+let restoreTiers: () => Promise<void> = async () => undefined;
 const tenantIds: string[] = [];
 
 // `count` live guests on the event, about a quarter of them plus-ones of
@@ -53,7 +54,7 @@ let privateEventId: string;
 let privateDayId: string;
 
 beforeAll(async () => {
-  savedElevate = await prisma.subscriptionTierConfig.findUnique({ where: { tier: 'ELEVATE' } });
+  restoreTiers = await saveTierConfigs(['ELEVATE']);
   await prisma.subscriptionTierConfig.upsert({
     where: { tier: 'ELEVATE' },
     create: { tier: 'ELEVATE', maxGuestsPerEvent: null },
@@ -71,10 +72,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await deleteTenantsDeep(tenantIds.splice(0));
   await cleanupPublicEventFixtures();
-  if (savedElevate) {
-    const { tier: _tier, updatedAt: _updatedAt, ...values } = savedElevate;
-    await prisma.subscriptionTierConfig.update({ where: { tier: 'ELEVATE' }, data: values });
-  }
+  await restoreTiers();
 }, 120000);
 
 const addGuest = () =>
@@ -140,7 +138,7 @@ describe('organiser paths, on a plan left unlimited', () => {
     installFirebaseMock();
     const tenant = await prisma.tenant.findUniqueOrThrow({ where: { id: organiser.tenantId! } });
     await prisma.tenant.update({ where: { id: tenant.id }, data: { subscriptionTier: 'SPARK' } });
-    const savedSpark = await prisma.subscriptionTierConfig.findUnique({ where: { tier: 'SPARK' } });
+    const restoreSpark = await saveTierConfigs(['SPARK']);
     await prisma.subscriptionTierConfig.upsert({
       where: { tier: 'SPARK' },
       create: { tier: 'SPARK', maxGuestsPerEvent: 50 },
@@ -153,10 +151,7 @@ describe('organiser paths, on a plan left unlimited', () => {
       expect(res.body.message).toMatch(/50 guest\(s\)/);
     } finally {
       await prisma.tenant.update({ where: { id: tenant.id }, data: { subscriptionTier: tenant.subscriptionTier } });
-      if (savedSpark) {
-        const { tier: _tier, updatedAt: _updatedAt, ...values } = savedSpark;
-        await prisma.subscriptionTierConfig.update({ where: { tier: 'SPARK' }, data: values });
-      }
+      await restoreSpark();
     }
   }, 60000);
 });
