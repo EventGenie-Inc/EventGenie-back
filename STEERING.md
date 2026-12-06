@@ -50,6 +50,7 @@ separate clean-up.)
 
 Newest first:
 
+- 2026-12-06 · `2026-12-06-1850-ticket-9-frontend.md` · Ticket 9, Ticket sales (frontend): the screens for Rounds A, A2 and B · Done, not committed
 - 2026-12-06 · `2026-12-06-1529-ticket-9-round-b.md` · Ticket 9, Ticket sales, Round B (backend): ticketing terms, hosting confirmation, refund policy, the seller shown to buyers, refund records, super admin controls, D10, D12 · Done
 - 2026-12-06 · `2026-12-06-1443-ticket-9-round-a2.md` · Ticket 9, Ticket sales, Round A2 (backend): ticket commission per plan, stored on each order · Done
 - 2026-12-06 · `2026-12-06-1340-chore-test-tier-settings-cleanup.md` · Chore: test files put the shared plan tier rows back exactly as found · Done
@@ -60,6 +61,7 @@ Newest first:
 One line each, newest first. Where an older section below disagrees, the
 rule here wins; its changelog has the detail.
 
+- The backend repo is the source of truth for `STEERING.md` and `docs/changelog/`: a changelog file written in the frontend is copied into the backend's `docs/changelog/` with its index line added there, then both repos' copies are checked identical with `cmp` and SHA-256. (`2026-12-06-1850-ticket-9-frontend.md`)
 - e-velope's ticket commission is a plan setting, `ticketCommissionBps` (basis points, 0 to 1000, 422 `TICKET_COMMISSION_OUT_OF_RANGE`), on standard tiers, Event Pass tiers and custom tiers (null there: the base plan's); nothing reads `PLATFORM_COMMISSION_PERCENT`. (`2026-12-06-1443-ticket-9-round-a2.md`)
 - An event's commission rate comes from `resolveEventPlan` when checkout starts (the lowest rate among the plans that apply: the tenant's plan or custom tier, an active Event Pass, a grant) and is stored on the order (`TicketOrder.commissionBps`); nothing after checkout re-prices an order. (`2026-12-06-1443-ticket-9-round-a2.md`)
 - A ticket type with no quantity is never sold: checkout refuses it, the public page leaves it out, and sales can't be switched on or resumed while one is on sale (422 `TICKET_SALES_TYPE_QUANTITY_REQUIRED`). (`2026-12-06-1100-ticket-9-round-a.md`)
