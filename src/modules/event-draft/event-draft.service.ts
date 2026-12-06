@@ -10,6 +10,7 @@ import { type EventVisibility, type EventTicketing, type RsvpFieldType } from '@
 import { assertEventCreatable, assertWithinEventLimit } from '../subscription-tier-config/event-tier-enforcement.util.js';
 import { resolveNewDay, findDuplicateDayLabel } from '../event-day/event-day-validation.util.js';
 import { resolveTicketType } from '../ticket/ticket-validation.util.js';
+import { assertTicketQuantityWithinCeiling } from '../guest/guest-ceiling.util.js';
 import { ticketRepository } from '../ticket/ticket.repository.js';
 import { assertNotCreatedPaid } from '../ticket-sales/ticket-sales-rules.util.js';
 import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
@@ -198,6 +199,9 @@ export const eventDraftService = {
         : null;
       return resolveTicketType({ ...fields, admittedDayIds }, null, { eventDays: draftDays, sold: 0, nextSortOrder: index }).write;
     });
+    // The safety cap at setup (decision D1, guest-ceiling.util.ts): the
+    // event is new, so it has no guests yet; its types alone must fit.
+    assertTicketQuantityWithinCeiling(0, 0, tickets.reduce((sum, t) => sum + (t.totalQuantity ?? 0), 0));
     const customFields = (Array.isArray(p.customFields) ? (p.customFields as Array<Record<string, unknown>>) : []).map((field) => {
       const label = requireFieldLabel(field.label);
       const fieldType = requireFieldType(field.fieldType, label);

@@ -55,8 +55,10 @@ export interface ScanResult {
   //
   // A ticket (ticket sales Round B): guestId null, name the buyer's,
   // detail "Ticket 2 of 3 · General", and the ticket's own id and number
-  // (undo: DELETE …/check-in/days/:dayId/tickets/:ticketId). For a guest,
-  // detail, ticketId and ticketNumber are null.
+  // (undo: DELETE …/check-in/days/:dayId/tickets/:ticketId), and
+  // ticketName, the ticket as named for its buyer, "Lerato Mokoena · Ticket
+  // 2 of 3" (Ticket 9, Round A). For a guest, detail, ticketId,
+  // ticketNumber and ticketName are null.
   person: {
     guestId: string | null;
     name: string;
@@ -65,6 +67,7 @@ export interface ScanResult {
     detail: string | null;
     ticketId: string | null;
     ticketNumber: string | null;
+    ticketName: string | null;
   } | null;
   // GREEN and AMBER: the day checked in for. WRONG_DAY: the day the code is
   // for. null otherwise.

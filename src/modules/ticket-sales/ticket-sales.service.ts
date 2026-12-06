@@ -6,6 +6,7 @@ import { paymentAccountRepository } from '../payment-account/payment-account.rep
 import { resolveEventPlan } from '../subscription-tier-config/effective-plan.util.js';
 import { paidTicketingRefusal } from '../subscription-tier-config/event-tier-enforcement.util.js';
 import { eventTicketsSold } from '../ticket/ticket-sales-count.util.js';
+import { ticketSalesCeilingRefusal } from '../guest/guest-ceiling.util.js';
 import { HAVE_SALES_MESSAGE, PUBLIC_ONLY_MESSAGE, TICKET_SALES_ERROR_CODES } from './ticket-sales-rules.util.js';
 
 // ─────────────────────────────────────────
@@ -23,6 +24,9 @@ import { HAVE_SALES_MESSAGE, PUBLIC_ONLY_MESSAGE, TICKET_SALES_ERROR_CODES } fro
 //     (403 TICKET_SALES_NOT_ON_PLAN, the plan's own wording);
 //   - an active payout account (422 TICKET_SALES_PAYOUT_ACCOUNT_REQUIRED);
 //   - at least one ACTIVE ticket type (422 TICKET_SALES_ACTIVE_TYPE_REQUIRED);
+//   - every ACTIVE type has a quantity (422 TICKET_SALES_TYPE_QUANTITY_REQUIRED,
+//     naming them; Ticket 9 Round A, D7): a type saved before quantities were
+//     required would sell without limit. Resuming needs it too;
 //   - registration approval off: buying a ticket is the approval (422
 //     TICKET_SALES_REGISTRATION_APPROVAL_ON).
 //  (The `ticketing` flag itself is the route's: off, a 404.)
@@ -48,7 +52,13 @@ export interface TicketSalesRequirements {
   planAllowsTicketSales: boolean;
   payoutAccountActive: boolean;
   activeTicketType: boolean;
+  // Every type on sale (ACTIVE) has a quantity: one saved before quantities
+  // were required would sell without limit (Ticket 9, Round A, D7).
+  everyTypeHasQuantity: boolean;
   registrationApprovalOff: boolean;
+  // Its guests plus its ticket types' total quantity within the 5,000 guest
+  // ceiling (Ticket 9, Round A, decision D1; guest-ceiling.util.ts).
+  withinGuestCeiling: boolean;
 }
 
 export interface TicketSalesView {
@@ -76,21 +86,36 @@ const payoutRequiredError = (): HttpError =>
   );
 const activeTypeRequiredError = (): HttpError =>
   new HttpError(422, 'Add a ticket type that is on sale (not hidden) first.', TICKET_SALES_ERROR_CODES.ACTIVE_TYPE_REQUIRED);
+const typeQuantityRequiredError = (names: string[]): HttpError =>
+  new HttpError(
+    422,
+    `Give every ticket type on sale a quantity first: ${names.map((n) => `'${n}'`).join(', ')} ${names.length === 1 ? 'has' : 'have'} none.`,
+    TICKET_SALES_ERROR_CODES.TYPE_QUANTITY_REQUIRED,
+    { ticketTypes: names }
+  );
 
 const requirementsFor = async (
   event: ScopedEvent
-): Promise<{ requirements: TicketSalesRequirements; refusal: HttpError | null; planMessage: string | null }> => {
+): Promise<{ requirements: TicketSalesRequirements; refusal: HttpError | null; planMessage: string | null; noQuantity: string[] }> => {
   const tenant = await paymentAccountRepository.findStatusByTenantId(event.tenantId);
   if (!tenant) throw new HttpError(404, 'Event not found');
   const plan = await resolveEventPlan(tenant, event);
-  const activeTypes = await prisma.ticket.count({ where: { eventId: event.id, isArchived: false, status: 'ACTIVE' } });
+  const activeTypes = await prisma.ticket.findMany({
+    where: { eventId: event.id, isArchived: false, status: 'ACTIVE' },
+    select: { name: true, totalQuantity: true },
+    orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+  });
+  const noQuantity = activeTypes.filter((t) => t.totalQuantity === null).map((t) => t.name);
+  const ceilingRefusal = await ticketSalesCeilingRefusal(event.id);
 
   const requirements: TicketSalesRequirements = {
     publicEvent: event.visibility === 'PUBLIC',
     planAllowsTicketSales: plan.values.paidTicketingEnabled,
     payoutAccountActive: tenant.paystackSubaccountStatus === 'ACTIVE' && tenant.paystackSubaccountCode !== null,
-    activeTicketType: activeTypes > 0,
+    activeTicketType: activeTypes.length > 0,
+    everyTypeHasQuantity: noQuantity.length === 0,
     registrationApprovalOff: event.registrationAutoApprove,
+    withinGuestCeiling: ceilingRefusal === null,
   };
 
   // The plan's refusal wording (display names: "The Spark plan …"), the
@@ -110,14 +135,18 @@ const requirementsFor = async (
     refusal = payoutRequiredError();
   } else if (!requirements.activeTicketType) {
     refusal = activeTypeRequiredError();
+  } else if (!requirements.everyTypeHasQuantity) {
+    refusal = typeQuantityRequiredError(noQuantity);
   } else if (!requirements.registrationApprovalOff) {
     refusal = new HttpError(
       422,
       'Turn off registration approval first: on an event that sells tickets, buying a ticket is the approval.',
       TICKET_SALES_ERROR_CODES.APPROVAL_ON
     );
+  } else if (ceilingRefusal) {
+    refusal = ceilingRefusal;
   }
-  return { requirements, refusal, planMessage };
+  return { requirements, refusal, planMessage, noQuantity };
 };
 
 const viewOf = async (event: ScopedEvent): Promise<TicketSalesView> => {
@@ -168,9 +197,10 @@ export const ticketSalesService = {
     // plan allowed it; a downgrade since doesn't stop it selling), but sales
     // still need somewhere to land and something to sell.
     if (change.paused === false && event.ticketing === 'PAID' && event.salesPaused && change.enabled !== false) {
-      const { requirements } = await requirementsFor(event);
+      const { requirements, noQuantity } = await requirementsFor(event);
       if (!requirements.payoutAccountActive) throw payoutRequiredError();
       if (!requirements.activeTicketType) throw activeTypeRequiredError();
+      if (!requirements.everyTypeHasQuantity) throw typeQuantityRequiredError(noQuantity);
     }
 
     await prisma.event.update({

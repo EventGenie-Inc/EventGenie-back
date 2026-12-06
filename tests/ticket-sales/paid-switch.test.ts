@@ -66,7 +66,7 @@ describe('switching on refuses without each requirement', () => {
       ticketsSold: 0,
       canEnable: true,
       canDisable: true,
-      requirements: { publicEvent: true, planAllowsTicketSales: true, payoutAccountActive: true, activeTicketType: true, registrationApprovalOff: true },
+      requirements: { publicEvent: true, planAllowsTicketSales: true, payoutAccountActive: true, activeTicketType: true, everyTypeHasQuantity: true, registrationApprovalOff: true, withinGuestCeiling: true },
       planMessage: null,
     });
     const res = await switchOn(org, ev);

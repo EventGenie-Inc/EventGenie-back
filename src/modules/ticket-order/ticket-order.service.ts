@@ -253,7 +253,10 @@ export const ticketOrderService = {
     });
     for (const item of req.items) {
       const type = types.find((t) => t.id === item.ticketTypeId);
-      if (!type || type.status !== 'ACTIVE') {
+      // No quantity (a type saved before quantities were required) would sell
+      // without limit: not on sale until the organiser gives it one (Ticket 9
+      // Round A, D7). The hold refuses it too.
+      if (!type || type.status !== 'ACTIVE' || type.totalQuantity === null) {
         throw new HttpError(409, "One of the tickets you chose isn't available any more. Please refresh the page and choose again.", CODES.TYPE_UNAVAILABLE);
       }
       if (type.salesStart && type.salesStart > now) {

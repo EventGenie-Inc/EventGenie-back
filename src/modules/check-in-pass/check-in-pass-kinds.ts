@@ -73,6 +73,9 @@ export const rsvpPartyPasses = (party: RsvpParty): PartyPasses => {
   if (event.status === 'CANCELLED') return none('EVENT_CANCELLED');
   if (event.status === 'DRAFT' || event.isArchived) return none('NO_LONGER_VALID');
   if (event.ticketing === 'PAID' && event.visibility === 'PUBLIC' && isFeatureEnabled('ticketing')) return none('NO_LONGER_VALID');
+  // A guest a ticket purchase created (Ticket 9, Round A): their tickets are
+  // their passes, whatever the flag says now.
+  if (party.source === 'TICKET_PURCHASE') return none('NO_LONGER_VALID');
   if (party.isArchived) return none('GUEST_REMOVED');
   if (party.registrationDeclinedAt) return none('REGISTRATION_DECLINED');
   if (party.pendingApproval) return none('NO_LONGER_VALID');

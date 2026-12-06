@@ -79,6 +79,9 @@ export type EmailBlock =
   | { kind: 'code'; text: string }
   // The single call to action.
   | { kind: 'button'; label: string; href: string }
+  // A secondary link under the call to action, as plain text (small, muted,
+  // underlined): an email keeps one button.
+  | { kind: 'link'; label: string; href: string }
   // A QR code sent with the email as an inline attachment (`cid:`), never a
   // hosted image: what it encodes (a guest's own link) must not travel in an
   // image address, and an embedded image shows without "load images". A
@@ -175,6 +178,12 @@ const blockHtml = (block: EmailBlock): string => {
           `</td></tr></table>`,
         `4px ${SIDE}px 28px`
       );
+    case 'link':
+      return row(
+        `<p class="eg-muted" style="margin:0;font-family:${SANS};font-size:14px;line-height:1.6;color:${MUTED};text-align:center;">` +
+          `<a href="${escapeHtml(block.href)}" target="_blank" class="eg-muted" style="color:${MUTED};text-decoration:underline;">${escapeHtml(block.label)}</a></p>`,
+        `0 ${SIDE}px 28px`
+      );
     case 'qr':
       return row(
         `<p class="eg-muted" style="margin:0 0 12px;font-family:${SANS};font-size:14px;line-height:1.6;color:${MUTED};text-align:center;">${escapeHtml(block.caption)}</p>` +
@@ -205,6 +214,7 @@ const blockText = (block: EmailBlock): string | null => {
     case 'details':
       return block.groups.map((g) => [g.heading, ...g.lines].filter((l): l is string => !!l).join('\n')).join('\n\n');
     case 'button':
+    case 'link':
       return `${block.label}:\n${block.href}`;
   }
 };

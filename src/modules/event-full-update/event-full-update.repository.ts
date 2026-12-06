@@ -6,6 +6,7 @@ import { isDayLabelUniqueViolation, duplicateDayLabelMessage } from '../event-da
 import { ticketRepository } from '../ticket/ticket.repository.js';
 import { type TicketTypeWrite } from '../ticket/ticket.types.js';
 import { forgetRemovedDays } from '../ticket/ticket-day-guard.util.js';
+import { assertTicketChangesWithinCeiling } from '../guest/guest-ceiling.util.js';
 import { rsvpFieldRepository } from '../rsvp-field/rsvp-field.repository.js';
 import { type CreateRsvpFieldDto, type UpdateRsvpFieldDto } from '../rsvp-field/rsvp-field.types.js';
 import { eventProgramRepository } from '../event-program/event-program.repository.js';
@@ -101,6 +102,16 @@ export const eventFullUpdateRepository = {
 
       // A removed day is no longer any ticket type's chosen day.
       await forgetRemovedDays(plan.days.archives, tx);
+      // The safety cap on ticket quantities, again under this lock (the
+      // service's check ran before it, for its error's place in the order):
+      // decision D8, guest-ceiling.util.ts.
+      if (plan.tickets.creates.length + plan.tickets.updates.length + plan.tickets.archives.length > 0) {
+        await assertTicketChangesWithinCeiling(tx, eventId, {
+          archives: plan.tickets.archives,
+          updates: plan.tickets.updates.map(({ id, data }) => ({ id, totalQuantity: data.totalQuantity })),
+          creates: plan.tickets.creates,
+        });
+      }
       for (const id of plan.tickets.archives) await ticketRepository.archive(id, userId, tx);
       for (const { id, data } of plan.tickets.updates) await ticketRepository.update(id, userId, data, tx);
       for (const data of plan.tickets.creates) await ticketRepository.create(eventId, userId, data, tx);

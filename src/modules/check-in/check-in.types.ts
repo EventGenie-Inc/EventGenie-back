@@ -50,6 +50,8 @@ export interface DayRosterTicketRow {
   typeName: string;
   // "Ticket 2 of 3"
   label: string;
+  // "Lerato Mokoena · Ticket 2 of 3" (Ticket 9, Round A: named tickets).
+  name: string;
   checkedIn: boolean;
   checkedInAt: string | null;
 }

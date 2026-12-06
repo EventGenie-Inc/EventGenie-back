@@ -75,8 +75,10 @@ export const buildPublicTicketSales = async (
   event: { id: string; salesPaused: boolean; eventDays: { id: string; label: string; date: Date; endTime: Date | null }[] },
   now: Date = new Date()
 ): Promise<PublicTicketSales> => {
+  // A type with no quantity isn't sold (checkout refuses it; Ticket 9 Round
+  // A, D7), so the public page doesn't offer it.
   const rows = await prisma.ticket.findMany({
-    where: { eventId: event.id, isArchived: false, status: 'ACTIVE' },
+    where: { eventId: event.id, isArchived: false, status: 'ACTIVE', totalQuantity: { not: null } },
     include: { admittedDays: { select: { eventDayId: true } } },
     orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
   });

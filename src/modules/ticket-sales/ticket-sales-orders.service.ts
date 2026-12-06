@@ -7,6 +7,7 @@ import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
 import { ticketOrderRepository } from '../ticket-order/ticket-order.repository.js';
 import { ticketOrderConfirmService } from '../ticket-order/ticket-order-confirm.service.js';
 import { ticketOrderEmails } from '../ticket-order/ticket-order-emails.js';
+import { namedTicket, ticketLabel } from '../ticket-order/ticket-order-view.js';
 import { ticketSalesCounts } from '../ticket/ticket-sales-count.util.js';
 import { countDayBreakdown, dayPlacesLeft } from '../event-day/day-capacity.util.js';
 import { PAYMENT_TRANSACTION_OPTIONS } from '../payment-webhook/payment-context.util.js';
@@ -144,7 +145,8 @@ export const ticketSalesOrdersService = {
           id: t.id,
           number: t.number,
           typeName: o.items.find((i) => i.id === t.orderItemId)?.typeName ?? '',
-          label: `Ticket ${t.indexInOrder} of ${o.tickets.length}`,
+          label: ticketLabel(t.indexInOrder, o.tickets.length),
+          name: namedTicket(o.buyerName, t.indexInOrder, o.tickets.length),
           status: t.status,
           cancelReason: t.cancelReason,
           voidedAt: t.voidedAt,

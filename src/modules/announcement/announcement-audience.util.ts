@@ -1,4 +1,4 @@
-import { type AnnouncementAudience, type InviteStatus } from '@prisma/client';
+import { type AnnouncementAudience, type GuestSource, type InviteStatus } from '@prisma/client';
 
 // ─────────────────────────────────────────
 //  WHO AN ANNOUNCEMENT REACHES — decided here and only here
@@ -14,6 +14,13 @@ import { type AnnouncementAudience, type InviteStatus } from '@prisma/client';
 //  someone still waiting on their invitation, or on a draft event, hasn't
 //  heard of the event yet, and an announcement mustn't be how they do.
 //  Self-registered guests otherwise count like any other.
+//
+//  TICKET HOLDERS (Ticket 9, Round A): a guest created by a ticket purchase
+//  (Guest.source TICKET_PURCHASE) is invited, as a self-registrant is. A
+//  guest holding a valid ticket (ticketDaysByGuest) counts as having
+//  accepted, attending the days their tickets admit, whatever their own
+//  invite says (an invited guest who bought keeps their own answer for
+//  when their tickets are gone), and as invited to those days.
 //
 //  Audiences, on the invite's reply:
 //    EVERYONE       accepted or not replied (everyone who hasn't declined)
@@ -43,6 +50,8 @@ export interface AudienceCandidate {
   email: string | null;
   phoneNumber: string | null;
   selfRegisteredAt: Date | null;
+  // A guest a ticket purchase created (Guest.source TICKET_PURCHASE).
+  fromTicketPurchase: boolean;
   invite: {
     token: string;
     status: InviteStatus;
@@ -62,6 +71,7 @@ export interface AudienceGuestRow {
   email: string | null;
   phoneNumber: string | null;
   selfRegisteredAt: Date | null;
+  source: GuestSource | null;
   invites: {
     token: string;
     status: InviteStatus;
@@ -74,10 +84,15 @@ export interface AudienceGuestRow {
 // One invite per guest: the newest that reached them, else the newest at
 // all (which then doesn't count as invited). A guest normally has exactly
 // one. A guest with no live invite is no candidate.
-export const toAudienceCandidates = (guests: AudienceGuestRow[]): AudienceCandidate[] =>
+// `ticketDays`: the live days each ticket holder's valid tickets admit
+// (buyer-guest.service.ts's ticketDaysByGuest); a guest in it holds one.
+export const toAudienceCandidates = (guests: AudienceGuestRow[], ticketDays: Map<string, string[]> = new Map()): AudienceCandidate[] =>
   guests.flatMap((guest) => {
-    const invite = guest.invites.find((i) => guest.selfRegisteredAt || i.deliveredAt) ?? guest.invites[0];
+    const fromTicketPurchase = guest.source === 'TICKET_PURCHASE';
+    const invite = guest.invites.find((i) => guest.selfRegisteredAt || fromTicketPurchase || i.deliveredAt) ?? guest.invites[0];
     if (!invite) return [];
+    const heldDays = ticketDays.get(guest.id);
+    const invitedDayIds = invite.inviteEventDay.map((d) => d.eventDayId);
     return [{
       guestId: guest.id,
       awaitingApproval: guest.pendingApproval,
@@ -86,18 +101,27 @@ export const toAudienceCandidates = (guests: AudienceGuestRow[]): AudienceCandid
       email: guest.email,
       phoneNumber: guest.phoneNumber,
       selfRegisteredAt: guest.selfRegisteredAt,
-      invite: {
-        token: invite.token,
-        status: invite.status,
-        deliveredAt: invite.deliveredAt,
-        invitedDayIds: invite.inviteEventDay.map((d) => d.eventDayId),
-        attendingDayIds: invite.attendances.map((a) => a.eventDayId),
-      },
+      fromTicketPurchase,
+      invite: heldDays
+        ? {
+            token: invite.token,
+            status: 'ACCEPTED' as const,
+            deliveredAt: invite.deliveredAt,
+            invitedDayIds: [...new Set([...invitedDayIds, ...heldDays])],
+            attendingDayIds: heldDays,
+          }
+        : {
+            token: invite.token,
+            status: invite.status,
+            deliveredAt: invite.deliveredAt,
+            invitedDayIds,
+            attendingDayIds: invite.attendances.map((a) => a.eventDayId),
+          },
     }];
   });
 
 export const isInvited = (candidate: AudienceCandidate): boolean =>
-  !!candidate.selfRegisteredAt || !!candidate.invite.deliveredAt;
+  !!candidate.selfRegisteredAt || candidate.fromTicketPurchase || !!candidate.invite.deliveredAt;
 
 export const isInAudience = (
   invite: AudienceCandidate['invite'],
