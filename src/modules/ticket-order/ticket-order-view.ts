@@ -115,6 +115,7 @@ export const toOrderView = (order: OrderRow, event: EventForView, now: Date = ne
     items: order.items.map((i) => ({ ticketTypeId: i.ticketTypeId, typeName: i.typeName, quantity: i.quantity, unitPriceCents: i.unitPriceCents })),
     amounts: {
       subtotalCents: order.subtotalCents,
+      commissionBps: order.commissionBps,
       commissionCents: order.commissionCents,
       platformFixedFeeCents: order.platformFixedFeeCents,
       processingFeeCents: order.processingFeeCents,

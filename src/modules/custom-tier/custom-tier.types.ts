@@ -37,6 +37,10 @@ export interface CustomTierInput {
   vendorPriorityPlacement?: unknown;
   qrCheckInEnabled?: unknown;
   invitationDesignsEnabled?: unknown;
+  // Ticket commission, basis points 0 to 1000 (200 = 2%); null or blank: the
+  // base plan's rate (the tenant's billing-state standard tier). Outside the
+  // range: 422 TICKET_COMMISSION_OUT_OF_RANGE. Left out on create: null.
+  ticketCommissionBps?: unknown;
   // false retires it, true brings it back. Never deleted.
   isActive?: unknown;
 }

@@ -24,7 +24,7 @@ import { type SubscriptionTier, type SubscriptionPeriod } from '@prisma/client';
 //  are entirely separate Paystack objects regardless, so there is no
 //  world where they could be shared even if runtime creation were
 //  safe). This is the same pattern already established for
-//  PAYSTACK_SECRET_KEY/PLATFORM_COMMISSION_PERCENT — payment
+//  PAYSTACK_SECRET_KEY — payment
 //  configuration lives in environment variables, not in code that
 //  regenerates it.
 // ─────────────────────────────────────────

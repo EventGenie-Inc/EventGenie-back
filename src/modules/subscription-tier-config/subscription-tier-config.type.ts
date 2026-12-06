@@ -29,6 +29,9 @@ export interface CreateSubscriptionTierConfigDto {
   vendorPriorityPlacement?: boolean;
   qrCheckInEnabled?: boolean;
   invitationDesignsEnabled?: boolean;
+  // e-velope's ticket commission, basis points 0 to 1000 (200 = 2%); 422
+  // TICKET_COMMISSION_OUT_OF_RANGE outside it. Omitted on create: 200.
+  ticketCommissionBps?: number;
 }
 
 export interface UpdateSubscriptionTierConfigDto {
@@ -51,5 +54,8 @@ export interface UpdateSubscriptionTierConfigDto {
   vendorPriorityPlacement?: boolean;
   qrCheckInEnabled?: boolean;
   invitationDesignsEnabled?: boolean;
+  // e-velope's ticket commission, basis points 0 to 1000 (200 = 2%); 422
+  // TICKET_COMMISSION_OUT_OF_RANGE outside it. Omitted on create: 200.
+  ticketCommissionBps?: number;
   isAvailable?: boolean;
 }

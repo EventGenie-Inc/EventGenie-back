@@ -68,6 +68,8 @@ describe('switching on refuses without each requirement', () => {
       canDisable: true,
       requirements: { publicEvent: true, planAllowsTicketSales: true, payoutAccountActive: true, activeTicketType: true, everyTypeHasQuantity: true, registrationApprovalOff: true, withinGuestCeiling: true },
       planMessage: null,
+      // The plan's ticket commission (Round A2): 200 on every plan at release.
+      ticketCommissionBps: 200,
     });
     const res = await switchOn(org, ev);
     expect(res.status).toBe(200);
