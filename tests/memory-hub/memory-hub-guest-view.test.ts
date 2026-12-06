@@ -18,6 +18,7 @@ import {
   deleteTestGuest,
   prisma,
 } from '../helpers/fixtures.js';
+import { saveTierConfigs } from '../helpers/tier-config.js';
 
 // ─────────────────────────────────────────
 //  G3 PREREQUISITES — PART 4
@@ -32,22 +33,29 @@ import {
 //  The test database carries NO SubscriptionTierConfig rows by
 //  default (the seed script only ever touches dev/prod — see
 //  prisma/seed.ts's safety guard) — tests that need Memory Hub
-//  ENABLED insert/clean up their own config row explicitly, and the
+//  ENABLED write their own config row explicitly, and the
 //  "tier without Memory Hub" test does the same for clarity even
-//  though an absent row already reads as disabled.
+//  though an absent row already reads as disabled. Each row goes back
+//  exactly as the test found it (removed if there was none).
 // ─────────────────────────────────────────
 
 // Each returns whatever its delete returns; only completion matters.
 const cleanup: (() => Promise<unknown>)[] = [];
+// Per tier a test wrote, the row as it found it: put back after the test's
+// own clean-up, even when the test failed early.
+const tierRestores = new Map<string, () => Promise<void>>();
 afterEach(async () => {
   while (cleanup.length) {
     const fn = cleanup.shift();
     if (fn) await fn();
   }
+  for (const restore of tierRestores.values()) await restore();
+  tierRestores.clear();
 });
 
-const upsertTierConfig = (tier: 'SPARK' | 'CELEBRATE', memoryHubEnabled: boolean) =>
-  prisma.subscriptionTierConfig.upsert({
+const upsertTierConfig = async (tier: 'SPARK' | 'CELEBRATE', memoryHubEnabled: boolean) => {
+  if (!tierRestores.has(tier)) tierRestores.set(tier, await saveTierConfigs([tier]));
+  return prisma.subscriptionTierConfig.upsert({
     where: { tier },
     create: {
       tier,
@@ -64,8 +72,7 @@ const upsertTierConfig = (tier: 'SPARK' | 'CELEBRATE', memoryHubEnabled: boolean
     },
     update: { memoryHubEnabled },
   });
-
-const deleteTierConfig = (tier: 'SPARK' | 'CELEBRATE') => prisma.subscriptionTierConfig.delete({ where: { tier } });
+};
 
 describe('POST /api/memory-hub/guest-view — memoryHubService.getGuestView (Contract B)', () => {
   it('unknown token: 404, not 500', async () => {
@@ -143,8 +150,7 @@ describe('POST /api/memory-hub/guest-view — memoryHubService.getGuestView (Con
       () => deleteTestGuest(guest.id),
       () => deleteTestEvent(event.id),
       () => deleteTestUserRow(user.id),
-      () => deleteTestTenant(tenant.id),
-      () => deleteTierConfig('SPARK')
+      () => deleteTestTenant(tenant.id)
     );
 
     const result = await memoryHubService.getGuestView(invite.token);
@@ -205,8 +211,7 @@ describe('POST /api/memory-hub/guest-view — memoryHubService.getGuestView (Con
         () => deleteTestGuest(guestA.id),
         () => deleteTestEvent(event.id),
         () => deleteTestUserRow(user.id),
-        () => deleteTestTenant(tenant.id),
-        () => deleteTierConfig('CELEBRATE')
+        () => deleteTestTenant(tenant.id)
       );
 
       const result = await memoryHubService.getGuestView(inviteA.token);

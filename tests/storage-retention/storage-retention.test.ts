@@ -34,6 +34,7 @@ import { type SubscriptionTier, type SubscriptionTierConfig } from '@prisma/clie
 
 import app from '../../src/app.js';
 import { createActor, createTenant, createEventWithDay, headersFor, installFirebaseMock, prisma, type Actor } from '../helpers/team.js';
+import { saveTierConfigs, writeTierConfig } from '../helpers/tier-config.js';
 import { addPhoto, cleanupTenants, newEvent as newHubEvent, type TestEvent } from '../feedback/helpers.js';
 import { fakeCloudinary } from '../helpers/fake-cloudinary.js';
 import { clearSentEmails, sentEmails } from '../helpers/sent-emails.js';
@@ -62,12 +63,16 @@ let organiser: Actor;
 let superAdmin: Actor;
 
 // The plan's document settings (and Memory Hub, for its detail) as a test
-// sets them, laid over the real tier row through findByTier: the shared
-// tier rows are never written for it.
+// sets them, laid over the real tier row through findByTier. So there must
+// be an ELEVATE row (the super admin's test edits it too): written as the
+// no-row fallback reads, and put back as found after.
+let restoreTiers: () => Promise<void> = async () => undefined;
 let planOverride: Partial<Awaited<ReturnType<typeof subscriptionTierConfigRepository.findByTier>>> | null = null;
 const realFindByTier = subscriptionTierConfigRepository.findByTier;
 
 beforeAll(async () => {
+  restoreTiers = await saveTierConfigs(['ELEVATE']);
+  await writeTierConfig('ELEVATE');
   const tenant = await createTenant(); // ELEVATE
   tenantIds.push(tenant.id);
   tenantId = tenant.id;
@@ -111,6 +116,7 @@ afterEach(() => {
 afterAll(async () => {
   await prisma.user.deleteMany({ where: { id: superAdmin.id } });
   await cleanupTenants(tenantIds.splice(0));
+  await restoreTiers();
 }, 120_000);
 
 // ── Fixtures ──────────────────────────────

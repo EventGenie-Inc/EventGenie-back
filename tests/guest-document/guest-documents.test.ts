@@ -32,6 +32,7 @@ vi.mock('../../src/shared/cloudinary/cloudinary-private-asset.util.js', async (i
 
 import app from '../../src/app.js';
 import { createActor, createTenant, createEventWithDay, deleteTenantsDeep, headersFor, installFirebaseMock, assign, prisma, type Actor } from '../helpers/team.js';
+import { saveTierConfigs, writeTierConfig } from '../helpers/tier-config.js';
 import { guestRepository } from '../../src/modules/guest/guest.repository.js';
 import { guestDocumentService } from '../../src/modules/guest-document/guest-document.service.js';
 import { mediaRetentionService } from '../../src/modules/media-retention/media-retention.service.js';
@@ -55,8 +56,14 @@ let organiser: Actor;
 let lockedMember: Actor;
 let vendor: Actor;
 let outsider: Actor;
+let restoreTiers: () => Promise<void> = async () => undefined;
 
 beforeAll(async () => {
+  // The tenants are ELEVATE: the 5 MB per document of every plan at launch
+  // and the guest list export, every other setting as with no row; the row
+  // goes back as found after.
+  restoreTiers = await saveTierConfigs(['ELEVATE']);
+  await writeTierConfig('ELEVATE', { maxDocumentBytesPerFile: 5 * 1024 * 1024, guestExportEnabled: true });
   const tenant = await createTenant();
   tenantIds.push(tenant.id);
   tenantId = tenant.id;
@@ -83,6 +90,7 @@ afterEach(() => {
 
 afterAll(async () => {
   await deleteTenantsDeep(tenantIds.splice(0));
+  await restoreTiers();
 }, 120_000);
 
 // ── Fixtures ──────────────────────────────

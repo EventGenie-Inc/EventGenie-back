@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, beforeEach } from 'vitest';
 import request from 'supertest';
 import ExcelJS from 'exceljs';
 import app from '../../src/app.js';
@@ -6,6 +6,7 @@ import { guestService } from '../../src/modules/guest/guest.service.js';
 import { headersFor, installFirebaseMock } from '../helpers/team.js';
 import { createTestGuestWithInvite } from '../helpers/fixtures.js';
 import { createPublicEvent, cleanupPublicEventFixtures, register, view, freshEmail, prisma, type PublicEventFixture } from './helpers.js';
+import { saveTierConfigs, writeTierConfig } from '../helpers/tier-config.js';
 
 // ─────────────────────────────────────────
 //  THE EVENT'S QUESTIONS AT PUBLIC REGISTRATION
@@ -17,6 +18,15 @@ import { createPublicEvent, cleanupPublicEventFixtures, register, view, freshEma
 //  same messages and codes. Stored on the registrant's invite, so the guest
 //  details and the export show them like any RSVP's.
 // ─────────────────────────────────────────
+
+// The fixtures' tenants are ELEVATE: its guest list export on (the export
+// tests), every other setting as with no row; the row goes back as found.
+let restoreTiers: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  restoreTiers = await saveTierConfigs(['ELEVATE']);
+  await writeTierConfig('ELEVATE', { guestExportEnabled: true });
+});
+afterAll(() => restoreTiers());
 
 beforeEach(() => installFirebaseMock());
 
