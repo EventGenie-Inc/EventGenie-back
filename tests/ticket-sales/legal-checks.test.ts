@@ -419,7 +419,7 @@ describe('refund records', () => {
     });
     expect(file.status).toBe(200);
     const book = new ExcelJS.Workbook();
-    await book.xlsx.load(file.body as Buffer);
+    await book.xlsx.load(file.body as unknown as ArrayBuffer);
     const sheet = book.getWorksheet('Refunds')!;
     expect(sheet.rowCount).toBe(2);
     const row = sheet.getRow(2).values as unknown[];
@@ -589,16 +589,15 @@ describe('D12: ticket labels in the guest export and the admin console', () => {
       const tickets = await prisma.issuedTicket.findMany({ where: { orderId }, orderBy: { indexInOrder: 'asc' } });
       await request(app).post(`${salesUrl(s.ev.eventId)}/orders/${orderId}/cancel`).set(headersFor(s.org.admin)).send({ reason: 'x', ticketIds: [tickets[1]!.id] });
 
-      const binary = (r: NodeJS.ReadableStream, cb: (err: Error | null, body: Buffer) => void) => {
-        const chunks: Buffer[] = [];
-        r.on('data', (c: Buffer) => chunks.push(c));
-        r.on('end', () => cb(null, Buffer.concat(chunks)));
-      };
       const sheetOf = async (eventId: string) => {
-        const res = await request(app).get(`/api/events/${eventId}/guests/export`).set(headersFor(s.org.admin)).buffer(true).parse(binary);
+        const res = await request(app).get(`/api/events/${eventId}/guests/export`).set(headersFor(s.org.admin)).buffer(true).parse((r, cb) => {
+          const chunks: Buffer[] = [];
+          r.on('data', (c: Buffer) => chunks.push(c));
+          r.on('end', () => cb(null, Buffer.concat(chunks)));
+        });
         expect(res.status).toBe(200);
         const book = new ExcelJS.Workbook();
-        await book.xlsx.load(res.body as Buffer);
+        await book.xlsx.load(res.body as unknown as ArrayBuffer);
         return book.worksheets[0]!;
       };
       const sheet = await sheetOf(s.ev.eventId);

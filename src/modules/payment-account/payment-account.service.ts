@@ -188,7 +188,7 @@ const toPendingDto = (change: PayoutAccountChange): PendingPayoutChangeDto => ({
 });
 
 // An explicit allowlist: a column added to Tenant later never leaks here.
-const toStatusDto = (tenant: TenantPayoutRow, open: PayoutAccountChange | null): SubaccountStatusDto => {
+const toStatusDto = (tenant: TenantPayoutRow, open: PayoutAccountChange | null, restricted: boolean): SubaccountStatusDto => {
   const hasAccount = tenant.paystackSubaccountCode !== null;
   return {
     state: open ? (hasAccount ? 'CHANGE_PENDING' : 'SETUP_PENDING') : hasAccount ? 'ACTIVE' : 'NONE',
@@ -203,6 +203,10 @@ const toStatusDto = (tenant: TenantPayoutRow, open: PayoutAccountChange | null):
     activeSince: tenant.paystackSubaccountActiveSince,
     failureReason: hasAccount ? null : tenant.paystackSubaccountFailureReason,
     pendingChange: open ? toPendingDto(open) : null,
+    restricted,
+    // The same rule as the worker's findDueToApply: a PENDING change of a
+    // restricted organisation never applies.
+    pendingChangeHeld: restricted && open?.status === 'PENDING',
   };
 };
 
@@ -567,7 +571,8 @@ export const paymentAccountService = {
         console.error(`[payment-account] last-4 backfill failed for tenant ${tenantId}: ${describe(err)}`);
       }
     }
-    return toStatusDto(tenant, await paymentAccountRepository.findOpenChange(tenantId));
+    const [open, controls] = await Promise.all([paymentAccountRepository.findOpenChange(tenantId), ticketingControlsFor(tenantId)]);
+    return toStatusDto(tenant, open, controls.effective.payoutChangesRefused);
   },
 
   listBanks: () => listBanks(),
