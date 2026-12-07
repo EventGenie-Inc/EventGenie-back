@@ -22,7 +22,7 @@ import {
 } from './guest-validation.util.js';
 import { parseImportFile, validateImportRows } from './guest-import.engine.js';
 import { buildImportTemplateWorkbook } from './guest-template.util.js';
-import { buildGuestExportWorkbook } from './guest-export.util.js';
+import { buildGuestExportWorkbook, guestTicketLabels } from './guest-export.util.js';
 import { assertGuestExportEnabled } from '../subscription-tier-config/guest-export-tier-enforcement.util.js';
 import { resolveTenantScope, isTenantScopeEmptyForList } from '../../shared/utils/tenant-scope.util.js';
 import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
@@ -100,7 +100,10 @@ export const guestService = {
 
   getAllForEvent: async (eventId: string, requestingRole: PlatformRole, tenantId: string | null, includeArchived = false) => {
     await eventService.getById(eventId, requestingRole, tenantId); // throws 404 if wrong tenant
-    return guestRepository.findAllForEvent(eventId, includeArchived);
+    // Each guest's tickets, named as everywhere else ([] for a guest with
+    // none; Ticket 9, Round C). The orders themselves are not returned.
+    const rows = await guestRepository.findAllForEvent(eventId, includeArchived);
+    return rows.map(({ ticketOrders, ...guest }) => ({ ...guest, tickets: guestTicketLabels(ticketOrders) }));
   },
 
   create: async (eventId: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: CreateGuestDto) => {

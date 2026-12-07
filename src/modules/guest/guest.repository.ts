@@ -66,6 +66,9 @@ export const guestRepository = {
         eventId,
         ...(includeArchived ? {} : { isArchived: false }),
       },
+      // A buyer-guest's tickets, for their labels (Ticket 9, Round C; the
+      // admin console and the export have had them since Round B, D12).
+      include: { ticketOrders: GUEST_TICKET_ORDERS_INCLUDE },
       orderBy: { createdAt: 'desc' },
     }),
 
