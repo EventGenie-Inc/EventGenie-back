@@ -46,6 +46,7 @@ const SWITCH_LABELS: Record<(typeof PLAN_SWITCH_KEYS)[number], string> = {
   vendorPriorityPlacement: 'Vendor priority placement',
   qrCheckInEnabled: 'QR check-in',
   invitationDesignsEnabled: 'Invitation designs',
+  eventCalendarEnabled: 'Events calendar',
 };
 
 // The checked settings of a create or edit: only what was sent.

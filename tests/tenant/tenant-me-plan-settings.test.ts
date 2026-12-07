@@ -75,6 +75,7 @@ describe('GET /api/tenants/me — planSettings', () => {
       vendorPriorityPlacement: false,
       qrCheckInEnabled: true,
       invitationDesignsEnabled: false,
+      eventCalendarEnabled: false,
     };
     await prisma.subscriptionTierConfig.upsert({ where: { tier: 'SPARK' }, create: { tier: 'SPARK', ...sparkRow }, update: sparkRow });
     expect(await me()).toEqual(sparkRow);
@@ -95,6 +96,8 @@ describe('GET /api/tenants/me — planSettings', () => {
       qrCheckInEnabled: false,
       // Elevate only at launch; a super admin can switch it on for any tier.
       invitationDesignsEnabled: true,
+      // Celebrate and above at launch; a super admin can switch it on for any tier.
+      eventCalendarEnabled: true,
     };
     await prisma.subscriptionTierConfig.update({ where: { tier: 'SPARK' }, data: switchedOn });
     expect(await me()).toEqual({ ...sparkRow, ...switchedOn });
@@ -126,6 +129,8 @@ describe('GET /api/tenants/me — planSettings', () => {
       qrCheckInEnabled: true,
       // Invitation designs: off without a row, like every newer switch.
       invitationDesignsEnabled: false,
+      // The events calendar: without a row, on except Spark (its starting values).
+      eventCalendarEnabled: false,
     });
 
     await onTier('ELEVATE');
@@ -136,6 +141,8 @@ describe('GET /api/tenants/me — planSettings', () => {
       vendorPriorityPlacement: true,
       // No tier is named in code: without its row, Elevate doesn't have it either.
       invitationDesignsEnabled: false,
+      // The calendar has a no-row starting value: on except Spark.
+      eventCalendarEnabled: true,
     });
     await onTier('SPARK');
   }, 60000);
@@ -143,9 +150,9 @@ describe('GET /api/tenants/me — planSettings', () => {
   it('a switched-off feature’s settings are left out', async () => {
     installFirebaseMock();
     await onTier('SPARK');
-    vi.stubEnv('FEATURES_DISABLED', 'vendors,sms,ticketing,publicEvents,documentFields,qrCheckIn,invitationDesigns');
+    vi.stubEnv('FEATURES_DISABLED', 'vendors,sms,ticketing,publicEvents,documentFields,qrCheckIn,invitationDesigns,eventCalendar');
     const settings = await me();
-    for (const key of ['maxVendorSpaces', 'vendorMarketplace', 'vendorPriorityPlacement', 'maxSmsPerMonth', 'smsEnabled', 'paidTicketingEnabled', 'publicEventsEnabled', 'maxDocumentBytesPerEvent', 'maxDocumentBytesPerFile', 'qrCheckInEnabled', 'invitationDesignsEnabled']) {
+    for (const key of ['maxVendorSpaces', 'vendorMarketplace', 'vendorPriorityPlacement', 'maxSmsPerMonth', 'smsEnabled', 'paidTicketingEnabled', 'publicEventsEnabled', 'maxDocumentBytesPerEvent', 'maxDocumentBytesPerFile', 'qrCheckInEnabled', 'invitationDesignsEnabled', 'eventCalendarEnabled']) {
       expect(settings).not.toHaveProperty(key);
     }
     expect(Object.keys(settings).sort()).toEqual(

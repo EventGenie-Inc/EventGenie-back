@@ -14,6 +14,7 @@ const TIER_CAPABILITY_LABELS: Record<TierCapability, string> = {
   customRsvpFieldsEnabled: 'Additional fields',
   vendorPriorityPlacement: 'Vendor priority placement',
   qrCheckInEnabled: 'QR check-in',
+  eventCalendarEnabled: 'Events calendar',
 };
 
 // The capability settings (tier-capabilities.util.ts), guest export and

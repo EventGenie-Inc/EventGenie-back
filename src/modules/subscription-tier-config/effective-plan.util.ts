@@ -85,6 +85,10 @@ export const PLAN_SWITCH_KEYS = [
   // the super admin switches it per standard or custom tier; a grant may
   // also include it (resolveGrantedPlanValues).
   'invitationDesignsEnabled',
+  // The events calendar (event-calendar module). Organisation-wide: read from
+  // the TENANT's plan only (resolveTenantPlan), so an Event Pass or a grant,
+  // which only ever enter through resolveEventPlan, never unlocks it.
+  'eventCalendarEnabled',
 ] as const;
 
 export type PlanLimitKey = (typeof PLAN_LIMIT_KEYS)[number];
@@ -125,6 +129,7 @@ const CAPABILITIES: readonly TierCapability[] = [
   'customRsvpFieldsEnabled',
   'vendorPriorityPlacement',
   'qrCheckInEnabled',
+  'eventCalendarEnabled',
 ];
 
 export const isCustomTierCurrent = (tenant: Pick<TenantPlanState, 'customTierId' | 'customTierEndsAt'>, now: Date = new Date()): boolean =>

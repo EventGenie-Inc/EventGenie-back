@@ -2088,6 +2088,11 @@ model SubscriptionTierConfig {
   // The invitation design editor (CANVAS designs). Elevate only at launch
   // (20261126090000_canvas_designs); off on a tier with no row.
   invitationDesignsEnabled  Boolean          @default(false)
+  // The events calendar (GET /api/events/calendar): organisation-wide, read
+  // from the tenant's plan only, so an Event Pass never grants it. On for
+  // Celebrate and Elevate (20261207090000_event_calendar_setting); a tier
+  // with no row: on except Spark (tier-capabilities.util.ts).
+  eventCalendarEnabled      Boolean          @default(false)
   // e-velope's commission on ticket sales for events on this tier, in basis
   // points (200 = 2%), 0 to 1000 (CHECK). Read through resolveEventPlan;
   // stored on each TicketOrder at checkout (Ticket 9, Round A2).
@@ -2148,6 +2153,9 @@ model CustomTier {
   vendorPriorityPlacement   Boolean  @default(false)
   qrCheckInEnabled          Boolean  @default(true)
   invitationDesignsEnabled  Boolean  @default(false)
+  // The events calendar. Existing tiers were switched on by its migration
+  // (20261207090000_event_calendar_setting); a new one starts off.
+  eventCalendarEnabled      Boolean  @default(false)
   // Ticket commission in basis points (200 = 2%), 0 to 1000 (CHECK). Null:
   // the rate of the standard tier the tenant's billing state gives
   // (effective-plan.util.ts). Existing tiers were set to 200.
