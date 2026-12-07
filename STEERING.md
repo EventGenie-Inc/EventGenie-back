@@ -50,6 +50,7 @@ separate clean-up.)
 
 Newest first:
 
+- 2026-12-07 · `2026-12-07-0420-ticket-9-round-c-frontend.md` · Ticket 9, Ticket sales, Round C (frontend): tickets on the organiser's guest list, the payout restriction and held change notices, the public commission rates on the Pricing page · Done, not committed
 - 2026-12-06 · `2026-12-06-2115-ticket-9-round-c.md` · Ticket 9, Ticket sales, Round C (backend): tickets on the organiser's guest list, `restricted` and `pendingChangeHeld` on the payout account, the public ticket commission rates (cached 5 minutes) · Done, not committed
 - 2026-12-06 · `2026-12-06-1850-ticket-9-frontend.md` · Ticket 9, Ticket sales (frontend): the screens for Rounds A, A2 and B · Done, not committed
 - 2026-12-06 · `2026-12-06-1529-ticket-9-round-b.md` · Ticket 9, Ticket sales, Round B (backend): ticketing terms, hosting confirmation, refund policy, the seller shown to buyers, refund records, super admin controls, D10, D12 · Done
@@ -62,6 +63,7 @@ Newest first:
 One line each, newest first. Where an older section below disagrees, the
 rule here wins; its changelog has the detail.
 
+- Frontend rounds sync their changelog to the backend themselves: on a clean backend tree, a docs/<changelog-name> branch from dev with the changelog file and its STEERING index line, verified with cmp and SHA-256; only STEERING.md and docs/changelog/ are touched in the backend, and nothing is committed. (`2026-12-07-0420-ticket-9-round-c-frontend.md`)
 - The backend repo is the source of truth for `STEERING.md` and `docs/changelog/`: a changelog file written in the frontend is copied into the backend's `docs/changelog/` with its index line added there, then both repos' copies are checked identical with `cmp` and SHA-256. (`2026-12-06-1850-ticket-9-frontend.md`)
 - e-velope's ticket commission is a plan setting, `ticketCommissionBps` (basis points, 0 to 1000, 422 `TICKET_COMMISSION_OUT_OF_RANGE`), on standard tiers, Event Pass tiers and custom tiers (null there: the base plan's); nothing reads `PLATFORM_COMMISSION_PERCENT`. (`2026-12-06-1443-ticket-9-round-a2.md`)
 - An event's commission rate comes from `resolveEventPlan` when checkout starts (the lowest rate among the plans that apply: the tenant's plan or custom tier, an active Event Pass, a grant) and is stored on the order (`TicketOrder.commissionBps`); nothing after checkout re-prices an order. (`2026-12-06-1443-ticket-9-round-a2.md`)
