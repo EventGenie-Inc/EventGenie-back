@@ -118,6 +118,7 @@ export const TRIAL_VALUES = {
   vendorPriorityPlacement: true,
   qrCheckInEnabled: true,
   invitationDesignsEnabled: false,
+  eventCalendarEnabled: true,
 };
 
 export const createCustomTier = (overrides: Partial<typeof TRIAL_VALUES> & { name?: string; isActive?: boolean } = {}) =>

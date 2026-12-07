@@ -81,6 +81,7 @@ describe('GET /api/config/features', () => {
       scheduledReminders: true,
       customTiers: true,
       qrCheckIn: true,
+      eventCalendar: true,
     });
   });
 

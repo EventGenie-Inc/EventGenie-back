@@ -22,7 +22,8 @@ export type TierCapability =
   | 'paidTicketingEnabled'
   | 'customRsvpFieldsEnabled'
   | 'vendorPriorityPlacement'
-  | 'qrCheckInEnabled';
+  | 'qrCheckInEnabled'
+  | 'eventCalendarEnabled';
 
 const DEFAULT_WITHOUT_CONFIG: Record<TierCapability, (tier: SubscriptionTier) => boolean> = {
   publicEventsEnabled: (tier) => tier !== 'SPARK',
@@ -32,6 +33,9 @@ const DEFAULT_WITHOUT_CONFIG: Record<TierCapability, (tier: SubscriptionTier) =>
   // QR check-in: on for every tier from the start (20261121120000_check_in_passes),
   // so a tier with no config row has it too.
   qrCheckInEnabled: () => true,
+  // The events calendar: Celebrate and above from the start
+  // (20261207090000_event_calendar_setting), so a tier with no row too.
+  eventCalendarEnabled: (tier) => tier !== 'SPARK',
 };
 
 export const resolveTierCapability = (

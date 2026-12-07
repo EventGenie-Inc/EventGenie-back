@@ -15,6 +15,7 @@ import tenantRouter from './modules/tenant/tenant.router.js';
 import userRouter from './modules/user/user.router.js';
 import userInvitePublicRouter from './modules/user/user-invite-public.router.js';
 import eventRouter from './modules/event/event.router.js';
+import eventCalendarRouter from './modules/event-calendar/event-calendar.router.js';
 import eventDayRouter from './modules/event-day/event-day.router.js';
 import eventFullUpdateRouter from './modules/event-full-update/event-full-update.router.js';
 import eventDraftRouter from './modules/event-draft/event-draft.router.js';
@@ -238,6 +239,7 @@ app.get('/health', (_req: Request, res: Response) => {
 //  /api/rsvp (public — validate/:token, submit)
 //  /api/public-events (public — view + register by shareToken)
 //  /api/guests
+//  /api/events/calendar (the organisation's events by date, eventCalendar)
 //  /api/attendance
 //  /api/vendors
 //  /api/geocoding (address search — HERE proxy)
@@ -258,6 +260,8 @@ app.use('/api/guests', guestRouter);
 app.use('/api/attendance', attendanceRouter);
 
 // Event router with nested children
+// The events calendar, before the event router so /:id never takes "calendar".
+app.use('/api/events/calendar', eventCalendarRouter);
 app.use('/api/events', eventRouter);
 app.use('/api/events/:eventId/full', eventFullUpdateRouter);
 app.use('/api/events/:eventId/days', eventDayRouter);
