@@ -50,6 +50,7 @@ separate clean-up.)
 
 Newest first:
 
+- 2026-12-07 · `2026-12-07-2257-events-calendar-frontend.md` · Events calendar (frontend): the Calendar entry under Users, the month view and phone agenda from `GET /api/events/calendar`, the upgrade message, the super admin switches · Done, not committed
 - 2026-12-07 · `2026-12-07-2030-events-calendar-backend.md` · Events calendar (backend): the plan setting `eventCalendarEnabled` (Celebrate and above), `GET /api/events/calendar` (62 days at most, the events list's visibility, bounded queries), the `eventCalendar` flag · Done, not committed
 - 2026-12-07 · `2026-12-07-0420-ticket-9-round-c-frontend.md` · Ticket 9, Ticket sales, Round C (frontend): tickets on the organiser's guest list, the payout restriction and held change notices, the public commission rates on the Pricing page · Done, not committed
 - 2026-12-06 · `2026-12-06-2115-ticket-9-round-c.md` · Ticket 9, Ticket sales, Round C (backend): tickets on the organiser's guest list, `restricted` and `pendingChangeHeld` on the payout account, the public ticket commission rates (cached 5 minutes) · Done, not committed
