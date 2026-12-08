@@ -24,7 +24,9 @@ export const eventCalendarRepository = {
         status: true,
         eventDays: {
           where: { isArchived: false },
-          orderBy: [{ date: 'asc' }, { startTime: 'asc' }],
+          // The order dayNumber counts in (event-calendar.service.ts); id last
+          // so two days with the same date and start always number the same.
+          orderBy: [{ date: 'asc' }, { startTime: 'asc' }, { id: 'asc' }],
           select: { id: true, date: true, startTime: true, endTime: true, locationType: true, location: true },
         },
       },

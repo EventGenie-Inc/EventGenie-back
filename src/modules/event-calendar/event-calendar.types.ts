@@ -20,6 +20,9 @@ export interface CalendarDay {
   locationType: EventDayLocationType;
   // The venue's name on a VENUE day; null on an ONLINE day.
   venueName: string | null;
+  // Its position among ALL the event's live days, from 1 (date, then start
+  // time, then id), not only those in the range: "Day 3 of 5".
+  dayNumber: number;
 }
 
 export interface CalendarEvent {
@@ -28,6 +31,12 @@ export interface CalendarEvent {
   // The effective status, exactly as the events list gives it: DRAFT,
   // PUBLISHED (live), COMPLETED (finished, derived), CANCELLED.
   status: EventStatus;
+  // The whole event, whatever the range: its first and last live day's date
+  // (YYYY-MM-DD) and how many live days it has. Archived days never count.
+  firstDate: string;
+  lastDate: string;
+  totalDays: number;
+  // Only the days in the range.
   days: CalendarDay[];
 }
 

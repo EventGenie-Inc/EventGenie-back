@@ -6,11 +6,12 @@ Events calendar, backend. Requested by Amada (Network in your City).
 
 ## Branch
 
-`feat/events-calendar`, from `dev` (c1cb31a).
+`feat/events-calendar`, from `dev` (c1cb31a); merged into `dev` as PR #101
+(84d4751). Follow-up: `feat/events-calendar-day-span`, from `dev` (84d4751).
 
 ## Status
 
-Done (not committed)
+Done (merged, PR #101). Follow-up "day span" (below): Done, not committed.
 
 ## Brief
 
@@ -140,6 +141,14 @@ Nothing found that stops the plan.
   A `SUPER_ADMIN` with no tenant gets 403 `EVENT_CALENDAR_NO_ORGANISATION`
   (the calendar is one organisation's; the super admin has the console's
   events list).
+- 2026-12-07 (Levy) D2 confirmed: existing custom tiers, the Free trial
+  included, start with the calendar on (as built in
+  `20261207090000_event_calendar_setting`).
+- 2026-12-08 (Claude, within the follow-up brief) D7: `dayNumber` counts the
+  event's live days in the order the repository already loads them: date,
+  then start time (a day with none after those with one, Postgres's order),
+  then id, so two days on one date always number the same. `firstDate` and
+  `lastDate` are the first and last of those days.
 
 ## Changes
 
@@ -271,9 +280,10 @@ Further tests touched: `tests/feature-flags/feature-registry.test.ts`
 
 ## Open items / next
 
-- **D2 needs Levy's word**: existing custom tiers (the Free trial included)
-  start on. If Network in your City is on a custom tier, it gets the
-  calendar as soon as this deploys.
+- ~~**D2 needs Levy's word**~~ Confirmed by Levy, 2026-12-07 (see
+  Decisions): existing custom tiers (the Free trial included) start on. If
+  Network in your City is on a custom tier, it gets the calendar as soon as
+  this deploys.
 - The `eventCalendar` flag is on unless `FEATURES_DISABLED` names it. Add
   it to production's list if the frontend isn't ready when `dev` reaches
   `main`.
@@ -303,3 +313,117 @@ Frontend items (for the frontend round):
    timezone conversion.
 7. Super admin tier screens: an "Events calendar" switch on the standard
    tier and custom tier forms (`eventCalendarEnabled`).
+
+## Follow-ups: multi-day events across the range's edge (2026-12-08)
+
+### Brief
+
+As given (2026-12-08), on `feat/events-calendar-day-span` from an
+up-to-date `dev` (PR #101 merged):
+
+1. Record: D2 confirmed by Levy (2026-12-07): existing custom tiers start
+   with the calendar on.
+2. `GET /api/events/calendar`: for each event, also return `firstDate`,
+   `lastDate` and `totalDays` (counting the event's non-archived days), and
+   give each returned day its `dayNumber` (its position among all those
+   days). The returned days are still only those in the range.
+3. Bounded queries: the same query count for 10 and 100 events.
+4. Tests, revert-and-fail: an event starting before the range has the right
+   `firstDate`, `totalDays` and `dayNumber` on its first in-range day; the
+   same for one ending after the range; an archived day isn't counted; the
+   query count unchanged.
+5. Full suite on local Postgres, on mains power and kept awake (expected:
+   only the 2 known db-guard failures). Report the response change for the
+   frontend; don't commit.
+
+This answers the frontend changelog's open item
+(`2026-12-07-2257-events-calendar-frontend.md`: a span starting before the
+grid can't be joined, and "Day N of M" counted only the days in range).
+
+### Audit
+
+The repository already loaded every live day of each event, in date order,
+in the same batched query (the effective status needs the last day), and
+the service cut them to the range afterwards. So the span and the numbers
+need no new query: number the days first, then cut.
+
+### Changes
+
+- `src/modules/event-calendar/event-calendar.service.ts`: `firstDate`,
+  `lastDate`, `totalDays` from all the event's live days; each day numbered
+  before the range filter.
+- `src/modules/event-calendar/event-calendar.repository.ts`: the days'
+  order gains `id` last (D7), so numbering is stable.
+- `src/modules/event-calendar/event-calendar.types.ts`: the new fields.
+- D2 recorded (Decisions), D7 added.
+
+The response, additions only (every existing field unchanged):
+
+```
+GET /api/events/calendar?from&to
+  → [{ id, name, status,
+       firstDate: 'YYYY-MM-DD',   // the event's first live day, even before `from`
+       lastDate:  'YYYY-MM-DD',   // its last live day, even after `to`
+       totalDays: number,         // its live days; archived days never count
+       days: [{ id, date, startTime, endTime, locationType, venueName,
+                dayNumber: number }] }]   // 1..totalDays among ALL its live days
+```
+
+`days` is still only the days in the range, so `days[0].dayNumber > 1`
+means the event started before the range, and the last returned day's
+`dayNumber < totalDays` means it goes on after it.
+
+Frontend items:
+
+1. Join a multi-day span across the grid's edges: started before the grid
+   when `firstDate < from` (or `days[0].dayNumber > 1`), continues after it
+   when `lastDate > to`.
+2. "Day N of M" from `dayNumber` and `totalDays`, not from positions in
+   `days`.
+3. The phone agenda can say "Day 3 of 4" the same way.
+4. Dates the event has but which aren't in `days` (outside the range) are
+   simply not shown; `firstDate`/`lastDate` are for the label and joins.
+
+### Tests
+
+`tests/event-calendar/event-calendar.test.ts`, a new block "the whole
+event, whatever the range", 3 tests, and the query-count test extended:
+
+- starting before the range: days 25 Feb (archived), 26 Feb, 27 Feb
+  (archived), 28 Feb, 1 and 2 Mar, asked for March → `firstDate`
+  2027-02-26, `lastDate` 2027-03-02, `totalDays` 4, days 1 Mar #3 and 2 Mar
+  #4;
+- ending after the range: 30 and 31 Mar, 1 Apr (archived), 2 and 3 Apr, 5
+  Apr (archived), asked for March → 30 Mar #1, 31 Mar #2, `lastDate`
+  2027-04-03, `totalDays` 4; asked for April → 2 Apr #3, 3 Apr #4;
+- a single-day event is day 1 of 1;
+- the query count (10 and 100 events, the same 15 queries) now also checks
+  every event's `totalDays` and `dayNumber`s (half have a day before the
+  range).
+
+All 21 calendar tests pass; `tsc --noEmit` and `tsc -p tsconfig.test.json`
+clean.
+
+Revert-and-fail, each against the whole calendar test file (12 tests),
+files restored from a backup and checked identical after:
+
+| # | Revert | Result |
+|---|---|---|
+| R1 | the repository loads only the days in the range | 3 failed: starting before, ending after, each status (finished is judged on the last day) |
+| R2 | archived days counted (the days' `isArchived` filter dropped) | 2 failed: starting before, ending after |
+| R3 | days numbered after the range filter, not before | 3 failed: starting before, ending after, query count |
+| R4 | `firstDate` from the first day in the range | 3 failed: starting before, ending after (April), query count |
+| R5 | days loaded one event at a time (N+1) | 1 failed: query count |
+
+Found and fixed: the query-count test's bulk fixture from the first round
+didn't typecheck under the test config (`status` from an indexed `as const`
+tuple can be `undefined` under `noUncheckedIndexedAccess`). The first round's
+"test typecheck clean" was run before the calendar test files were written,
+so the error shipped in PR #101 (vitest doesn't typecheck, so it never
+failed a run). One `!` added.
+
+Full suite, 2026-12-08 06:23 SAST, 560 s, on mains power (battery 100%,
+charging), kept awake (`SetThreadExecutionState` 0x80000003), no 506, 507
+or 42 events in the System log: 188 files passed, 2 skipped, 1 failed
+(191); 1871 tests passed, 10 skipped, 2 failed (1883): only the 2 known
+`tests/auth/db-guard` failures.
