@@ -49,7 +49,15 @@ beforeEach(() => {
   installFirebaseMock();
 });
 
-type Body = { id: string; name: string; status: string; days: { date: string; startTime: string | null; endTime: string | null; locationType: string; venueName: string | null }[] }[];
+type Body = {
+  id: string;
+  name: string;
+  status: string;
+  firstDate: string;
+  lastDate: string;
+  totalDays: number;
+  days: { date: string; startTime: string | null; endTime: string | null; locationType: string; venueName: string | null; dayNumber: number }[];
+}[];
 const byId = (body: Body, id: string) => body.find((e) => e.id === id);
 
 describe('what the calendar returns', () => {
@@ -140,6 +148,72 @@ describe('what the calendar returns', () => {
   }, 60_000);
 });
 
+// ── Follow-up: the whole event's span (feat/events-calendar-day-span) ──
+//
+// firstDate, lastDate and totalDays describe the whole event (its live days
+// only), and each returned day's dayNumber is its position among all of
+// them, so the frontend can join a span across the grid's edge and say
+// "Day 3 of 4" though only the days in the range come back.
+describe('the whole event, whatever the range', () => {
+  it('an event starting before the range: its real first date, total and day numbers; archived days not counted', async () => {
+    const { tenantId, admin } = await createOrganisation(tenantIds);
+    const event = await createCalendarEvent(tenantId, admin.id, [
+      { date: '2027-02-25', archived: true }, // before its real first day: never counted
+      { date: '2027-02-26' },
+      { date: '2027-02-27', archived: true },
+      { date: '2027-02-28' },
+      { date: '2027-03-01', start: '09:00' },
+      { date: '2027-03-02', online: true },
+    ]);
+
+    const res = await calendar(admin, '2027-03-01', '2027-03-31');
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const found = byId(res.body.data as Body, event.id)!;
+    expect(found).toMatchObject({ firstDate: '2027-02-26', lastDate: '2027-03-02', totalDays: 4 });
+    expect(found.days.map((d) => [d.date, d.dayNumber])).toEqual([
+      ['2027-03-01', 3],
+      ['2027-03-02', 4],
+    ]);
+  }, 60_000);
+
+  it('an event ending after the range: its real last date and total, numbered from its first day', async () => {
+    const { tenantId, admin } = await createOrganisation(tenantIds);
+    const event = await createCalendarEvent(tenantId, admin.id, [
+      { date: '2027-03-30' },
+      { date: '2027-03-31' },
+      { date: '2027-04-01', archived: true },
+      { date: '2027-04-02' },
+      { date: '2027-04-03' },
+      { date: '2027-04-05', archived: true }, // after its real last day: never counted
+    ]);
+
+    const res = await calendar(admin, '2027-03-01', '2027-03-31');
+    expect(res.status).toBe(200);
+    const found = byId(res.body.data as Body, event.id)!;
+    expect(found).toMatchObject({ firstDate: '2027-03-30', lastDate: '2027-04-03', totalDays: 4 });
+    expect(found.days.map((d) => [d.date, d.dayNumber])).toEqual([
+      ['2027-03-30', 1],
+      ['2027-03-31', 2],
+    ]);
+
+    // The next month: the same event, its later days numbered on.
+    const april = byId((await calendar(admin, '2027-04-01', '2027-04-30')).body.data as Body, event.id)!;
+    expect(april).toMatchObject({ firstDate: '2027-03-30', lastDate: '2027-04-03', totalDays: 4 });
+    expect(april.days.map((d) => [d.date, d.dayNumber])).toEqual([
+      ['2027-04-02', 3],
+      ['2027-04-03', 4],
+    ]);
+  }, 60_000);
+
+  it('a single-day event is day 1 of 1', async () => {
+    const { tenantId, admin } = await createOrganisation(tenantIds);
+    const event = await createCalendarEvent(tenantId, admin.id, [{ date: '2027-03-15', start: '18:00' }]);
+    const found = byId((await calendar(admin, '2027-03-01', '2027-03-31')).body.data as Body, event.id)!;
+    expect(found).toMatchObject({ firstDate: '2027-03-15', lastDate: '2027-03-15', totalDays: 1 });
+    expect(found.days).toEqual([expect.objectContaining({ date: '2027-03-15', dayNumber: 1 })]);
+  }, 30_000);
+});
+
 describe('who sees what', () => {
   it('a locked team member sees only their assigned events; an unlocked one sees all, like the events list', async () => {
     const { tenantId, admin } = await createOrganisation(tenantIds);
@@ -219,7 +293,7 @@ describe('bounded queries', () => {
       tenantId,
       createdByUserId: admin.id,
       name: `Bulk ${i}`,
-      status: (['DRAFT', 'PUBLISHED', 'CANCELLED'] as const)[i % 3],
+      status: (['DRAFT', 'PUBLISHED', 'CANCELLED'] as const)[i % 3]!,
       createdBy: admin.id,
       updatedBy: admin.id,
     }));
@@ -253,6 +327,12 @@ describe('bounded queries', () => {
       const { result, queries } = await countQueries(() => calendar(actor, '2027-03-01', '2027-03-31'));
       expect(result.status).toBe(200);
       expect(result.body.data).toHaveLength(n);
+      // The span comes with it: every other event has a day before March.
+      for (const event of result.body.data as Body) {
+        const before = event.firstDate < '2027-03-01';
+        expect(event.totalDays).toBe(before ? 3 : 2);
+        expect(event.days.map((d) => d.dayNumber)).toEqual(before ? [2, 3] : [1, 2]);
+      }
       return queries;
     };
     const forTen = await run(small, 10);

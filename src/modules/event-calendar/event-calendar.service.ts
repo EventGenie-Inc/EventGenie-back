@@ -91,14 +91,21 @@ export const eventCalendarService = {
     const scope = await resolveEventScope(requestingRole, tenantId);
     const events = await eventCalendarRepository.findInRange(scope.tenantId ?? tenantId, from, to, scope.eventIds);
 
+    // eventDays are ALL the event's live days, in order (the repository), so
+    // the whole event's span and each day's number come from the same read:
+    // numbered first, then cut to the range.
     return events
       .map((event): CalendarEvent => ({
         id: event.id,
         name: event.name,
         status: resolveEffectiveStatus(event),
+        firstDate: dateOnly(event.eventDays[0]!.date),
+        lastDate: dateOnly(event.eventDays[event.eventDays.length - 1]!.date),
+        totalDays: event.eventDays.length,
         days: event.eventDays
-          .filter((day) => day.date >= from && day.date <= to)
-          .map((day): CalendarDay => {
+          .map((day, index) => ({ day, dayNumber: index + 1 }))
+          .filter(({ day }) => day.date >= from && day.date <= to)
+          .map(({ day, dayNumber }): CalendarDay => {
             const locationType = day.locationType ?? 'VENUE';
             return {
               id: day.id,
@@ -107,6 +114,7 @@ export const eventCalendarService = {
               endTime: wallClock(day.endTime),
               locationType,
               venueName: locationType === 'VENUE' ? day.location : null,
+              dayNumber,
             };
           }),
       }))
