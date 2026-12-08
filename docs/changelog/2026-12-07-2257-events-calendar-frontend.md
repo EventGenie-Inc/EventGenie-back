@@ -16,7 +16,8 @@ checkout as this one started; the main checkout was left on `dev`, clean.
 ## Status
 
 Done (committed by Levy, 85ee137; dev merged in, 9e68c04). Follow-ups
-(below, 2026-12-08): Done, not committed.
+(below, 2026-12-08): Done (merged to dev, cf9ddae). Placement follow-up
+(F-placement, below, 2026-12-08): Done, not committed.
 
 ## Brief
 
@@ -463,3 +464,95 @@ Nothing committed there.
   run with dates a day late, passing alone and in a rerun: a `TZ` carried
   over from the specs that set Pacific/Auckland. Worth pinning the zone in
   that spec (or the component formatting in a fixed zone).
+
+## Follow-ups: the calendar's place in the sidebar (2026-12-08)
+
+### Brief
+
+As given (2026-12-08, decision by Levy): Calendar sits under a "Team"
+section, right after "Users". On `feat/events-calendar-frontend`, with
+`origin/dev` pulled in first.
+
+- Rename the sidebar heading "Users" to "Team".
+- Rename its "Team" entry (the team members page) to "Users"; the route and
+  page stay the same. Any page title or breadcrumb that says "Team" for
+  that page says "Users".
+- Calendar stays the second entry, after Users.
+- Visibility unchanged: Users for tenant admins only; Calendar for anyone
+  the backend allows, locked by plan as now.
+- The nav specs (labels and order, tenant admin and event admin),
+  revert-and-fail on the order, then the full suite.
+- Record it as decision F-placement here; sync to the backend on a new
+  branch `docs/events-calendar-placement` from dev. Commit in neither repo.
+
+### Audit
+
+- `git pull origin dev`: a fast-forward, 183e9a1 to cf9ddae ("Merge events
+  calendar frontend into dev"); no conflicts.
+- The labels live in `tenant-nav.config.ts` only. For the members page
+  (`/user-management`, `TeamPage`) "Team" appears as the browser tab title
+  (`tenant-shell.routes.ts`, "Team | e-velope") and the page's heading
+  (`team-page.html`, `<h1>Team</h1>`). There are no breadcrumbs. The
+  intro's "Who's on your team" is prose, not a label, and stays.
+- Comments naming "Users ▸ Calendar" or "(Users, Calendar)":
+  `feature-flags.service.ts`, `calendar-page.ts`, `tenant-shell.routes.ts`.
+
+### Decisions
+
+- 2026-12-08 (Levy) F-placement, replaces F1: the sidebar heading is
+  **Team** (was Users), holding **Users** (the team members page, was
+  Team; `/user-management` unchanged) and then **Calendar**. Visibility
+  as in F1: Users for `TENANT_ADMIN` only; Calendar for `TENANT_ADMIN` and
+  `EVENT_ADMIN`, locked or hidden by `eventCalendarEnabled`. An event
+  admin sees Team ▸ Calendar. The members page's tab title and heading say
+  "Users", matching its entry.
+
+### Changes
+
+All paths under `eventgenie-front/src/app/`.
+
+- `features/tenant-shell/tenant-nav.config.ts`: heading `label: 'Team'`;
+  the `/user-management` entry `label: 'Users'`; order and roles unchanged;
+  the comment names F-placement.
+- `features/tenant-shell/tenant-shell.routes.ts`: `user-management`'s
+  `title: 'Users | e-velope'`; two comments.
+- `features/team/team-page/team-page.html`: `<h1>` "Users".
+- Comments only: `core/services/feature-flags.service.ts`,
+  `features/events-calendar/calendar-page/calendar-page.ts`.
+
+### Tests
+
+- `features/tenant-shell/tenant-nav.calendar.spec.ts` (13, was 10):
+  every label swapped (heading Team; entries Users, Calendar), and three
+  new tests: a tenant admin's headings in order (Dashboard, Spaces, Team,
+  Subscriptions & Billing, Settings) and Team's entries in order with their
+  routes (Users `/user-management`, Calendar `/calendar`); an event
+  admin's headings (Dashboard, Spaces, Team, Settings) and Team holding
+  Calendar alone; no heading called Users and no entry called Team. The
+  sidebar click tests open the Team heading.
+- `features/tenant-shell/tenant-nav.config.spec.ts`: the role-hides tests
+  look for the Team heading.
+- `core/auth/feature.guard.spec.ts`: the pilot's sidebar contains Team
+  and Users.
+- The three files: 46 passed (46).
+
+Revert-and-fail: Calendar put before Users in the config (the file backed
+up and copied back after): `tenant-nav.calendar.spec.ts` 3 failed, 10
+passed (the tenant admin's order, "right after Users", the locked one).
+
+Full suite (`ng test --watch=false`, PowerShell, in the worktree): 273
+files passed, 2 failed (275); 2925 tests passed, 7 failed (2932), 53 s.
+`privacy-policy.spec.ts` (1): the known failure on `dev`.
+`guest-detail-modal.spec.ts` (6): dates a day late, the known `TZ`
+carry-over (see the follow-up above); 9 passed (9) run alone.
+
+### Sync
+
+Backend branch `docs/events-calendar-placement` from `dev`: this file and
+STEERING.md's index line; both repos' STEERING.md and every changelog file
+checked with `cmp` and SHA-256. Nothing committed in either repo.
+
+### Open items / next
+
+- F1's open question is settled by F-placement.
+- Unchanged: the heading's icon is still `users`.
