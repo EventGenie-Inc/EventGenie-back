@@ -15,7 +15,8 @@ checkout as this one started; the main checkout was left on `dev`, clean.
 
 ## Status
 
-Done, not committed (2026-12-08)
+Done (committed by Levy, 85ee137; dev merged in, 9e68c04). Follow-ups
+(below, 2026-12-08): Done, not committed.
 
 ## Brief
 
@@ -308,3 +309,157 @@ Full suite (`ng test --watch=false`, PowerShell, in the worktree):
   has the backend calendar merge, PR #101), this file and STEERING.md's index
   line; both repos' STEERING.md and all 9 changelog files checked with `cmp` and
   SHA-256. Nothing committed in either repo.
+
+## Follow-ups: dev merged in; events across the grid's edges (2026-12-08)
+
+### Brief
+
+As given (2026-12-08), on `feat/events-calendar-frontend` in the worktree
+`eventgenie-front/tmp/calendar`:
+
+1. Merge dev into the branch (`git fetch`, `git merge origin/dev`), resolving
+   every conflict keeping both sides' intent, with the backend's dev copies
+   of STEERING.md and docs/changelog/ as the source of truth; the calendar
+   specs and the build; this merge commit is the round's only commit.
+2. The backend (on dev) returns each event's `firstDate`, `lastDate`,
+   `totalDays` and each day's `dayNumber` (backend changelog
+   `2026-12-07-2030-events-calendar-backend.md`, "Follow-ups: multi-day
+   events across the range's edge"). Copy STEERING.md and docs/changelog/
+   from the backend's dev and check them with cmp and SHA-256. Join an event
+   that started before the grid on the grid's first day (←), one that goes on
+   after it on its last day (→), and take "Day N of M" from `dayNumber` and
+   `totalDays` in the month view and the phone agenda. Tests with
+   revert-and-fail for both edges and the numbering, then the full suite.
+3. Sync: this section and the index line, on a new backend branch
+   `docs/events-calendar-frontend-followup` from dev; nothing else committed
+   in either repo.
+
+### The merge (step 1)
+
+The branch was 85ee137 (this round's first part, committed by Levy) on
+0847d86; `origin/dev` was 1c13c04 (ticket 9 round C frontend, PR #83).
+`git merge origin/dev`: **one conflict, STEERING.md**, in the changelog
+index (this branch added the calendar lines next to lines dev changed). No
+app file conflicted; the two round C changelogs both sides added merged
+cleanly.
+
+**Backend dev's own STEERING.md (a171a2f, "Merge events calendar day span
+into dev") has a committed conflict block** in the same index:
+`<<<<<<< HEAD` / `=======` / `>>>>>>> feat/events-calendar-day-span`, holding
+on one side this changelog's line and the old backend calendar line, on the
+other the backend calendar line as the day-span branch updated it. `git
+grep` finds no other markers on backend dev. Copied as is, the markers would
+have reached the frontend. Resolved to backend dev's file with the block
+settled (frontend line, then the day-span version of the backend line, the
+markers and the stale line dropped), every other byte the same
+(`resolve-steering.js`, a one-off script that refuses anything but that one
+block). docs/changelog/ taken from backend dev as is (`cmp` identical, 9
+files; the backend calendar changelog gains its follow-up section).
+
+Before committing: the calendar specs and the specs of dev's merged work
+(guest tickets, payout restriction, pricing commission), with the tier,
+nav and crawl-files specs: 10 files, 98 passed (98); production `ng build`
+clean; `tsc -p tsconfig.spec.json --noEmit` clean. Committed as **9e68c04**
+"Merge origin/dev into feat/events-calendar-frontend".
+
+### Decisions
+
+- 2026-12-08 (Claude, needs Levy's eye) FU1: backend dev's committed
+  conflict markers resolved as above in the frontend's merge, and the same
+  resolution written into the backend's STEERING.md on the sync branch, so
+  the two copies are byte-identical again. Backend `dev` itself still has
+  the markers until that branch (or a fix) is merged.
+- 2026-12-08 (Claude, within the brief) FU2: the cross-edge joins are only
+  on the grid's first and last day, as briefed: ← on the first day when the
+  event's `firstDate` is before it; → on the last day when its `lastDate` is
+  after it. Inside the grid, joins still come from the days actually there,
+  so an event whose first day in the grid follows an empty day in the grid
+  isn't joined. The response doesn't say whether the day just outside the
+  grid is one of the event's, so an event with a gap right at the edge is
+  still drawn joined there.
+- 2026-12-08 (Claude, within the brief) FU3: the new fields are optional
+  in the frontend's types ("optional only for a backend from before the
+  day-span follow-up", the codebase's pattern): without them the days in
+  the response are counted and nothing is joined past the grid, the first
+  part's behaviour. So the frontend can reach production before the backend.
+
+### Changes
+
+All paths under `eventgenie-front/src/app/`.
+
+- `core/models/event-calendar.model.ts`: `CalendarEvent.firstDate`,
+  `lastDate`, `totalDays` and `CalendarDay.dayNumber` (optional, see FU3);
+  `entriesByDate(events, range?)` takes the grid's first and last date and
+  joins across them (FU2); each entry's `dayNumber` and `dayCount` ("Day N
+  of M") come from `dayNumber` and `totalDays`; `buildMonthCells` passes the
+  grid's range. The month view and the phone agenda both read the entry, so
+  neither template changed.
+
+### Tests
+
+- `core/models/event-calendar.model.spec.ts`, new block "events reaching
+  past the grid" (5): started before the grid (joined on 30 November, Day 3
+  and 4 of 4); goes on after it (joined on 3 January, Day 1 and 2 of 4);
+  started earlier but first in the grid after an empty day (not joined);
+  "Day N of M" from the response, not positions (Day 2 and 4 of 5, in the
+  grid and the agenda); without the fields (an older backend), counted from
+  the days and not joined.
+- `features/events-calendar/calendar-page/calendar-page.spec.ts` (2),
+  through the real page: the grid's first day (← "Live · Day 4 of 5"), its
+  last day (→ "Draft · Day 3 of 6"), a lone day 1 of 6 not joined, the
+  link's label "Retreat, Live, day 4 of 5"; the phone agenda's "Day 5 of 5"
+  and "Day 1 of 6".
+- Calendar, model and nav specs: 3 files, 39 passed (39);
+  `tsc -p tsconfig.spec.json --noEmit` clean; production `ng build` clean
+  (1403 s this time; the machine's known slow builds, no error).
+
+Revert-and-fail, each against the model and page specs (29 tests), the
+file restored byte for byte after each (checked against a saved `git
+diff`):
+
+| # | Revert | Result |
+|---|---|---|
+| S1 | no ← on the grid's first day | 2 failed (model, page) |
+| S2 | no → on the grid's last day | 2 failed (model, page) |
+| S3 | Day N counted among the days in range | 5 failed (model 3, page 2: grid and agenda) |
+| S4 | "of M" counted among the days in range | 6 failed (model 4, page 2) |
+| S5 | joined from before on any first day in range, not only the edge | 2 failed (days apart; not joined after an empty day) |
+
+Full suite (`ng test --watch=false`, PowerShell, in the worktree, with
+dev merged in: 275 files, 2929 tests):
+
+- Run 1 (18:20 SAST): 5 files failed, 17 tests failed, 2912 passed, 61 s.
+  `check-in.spec.ts` (4), `check-in.stats.spec.ts` (4),
+  `online-days.organiser.spec.ts` (2): 10 s and 5 s timeouts under load,
+  the known ones. `privacy-policy.spec.ts` (1): the known failure on `dev`.
+  `guest-detail-modal.spec.ts` (6, dev's round C file): dates one day late
+  ("Accepted on 23 Oct" for 22 Oct 12:00 UTC, a +13 h zone): passes alone
+  (9/9), and together with the three specs that switch `TZ` to
+  Pacific/Auckland and back (`event-display.util`, `guest-tabs.util`,
+  `program-tab`: 41/41), so a timezone carried over between files in one
+  worker, depending on which files share it. Nothing in this follow-up
+  touches it. Flagged below.
+- **Run 2: 274 files passed, 1 failed (275); 2928 tests passed, 1 failed
+  (2929), 52 s: only `privacy-policy.spec.ts`, the known failure on `dev`.**
+
+### Sync
+
+Backend branch `docs/events-calendar-frontend-followup` from `dev`
+(a171a2f): this file and STEERING.md (this changelog's index line updated,
+and the conflict block settled as in the frontend, FU1); both repos'
+STEERING.md and every changelog file checked with `cmp` and SHA-256.
+Nothing committed there.
+
+### Open items / next
+
+- **Backend dev's STEERING.md has committed conflict markers** (FU1): merge
+  the sync branch, or settle the block on dev the same way.
+- F1 (Calendar under Users, event admins see it alone) still needs Levy's
+  word.
+- The edge joins assume the day just outside the grid is the event's
+  (FU2); if that matters, the backend could send whether the event has a
+  day on the date before `from` and after `to`.
+- `guest-detail-modal.spec.ts` (dev's round C) failed once in the full
+  run with dates a day late, passing alone and in a rerun: a `TZ` carried
+  over from the specs that set Pacific/Auckland. Worth pinning the zone in
+  that spec (or the component formatting in a fixed zone).
