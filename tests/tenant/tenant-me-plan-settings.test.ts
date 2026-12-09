@@ -62,6 +62,11 @@ describe('GET /api/tenants/me — planSettings', () => {
       maxGuestsPerEvent: 50,
       maxSmsPerMonth: 0,
       maxVendorSpaces: 0,
+      // Ticket 14 Round 1: organisation settings, empty (unlimited) until set.
+      maxSeats: null,
+      emailCredits: null,
+      reminderRoundsPerPeriod: null,
+      announcementsPerPeriod: null,
       maxMemoryHubBytesPerEvent: 0,
       maxDocumentBytesPerEvent: 500 * 1024 * 1024,
       maxDocumentBytesPerFile: 5 * 1024 * 1024,
@@ -113,6 +118,10 @@ describe('GET /api/tenants/me — planSettings', () => {
       maxGuestsPerEvent: null,
       maxSmsPerMonth: null,
       maxVendorSpaces: null,
+      maxSeats: null,
+      emailCredits: null,
+      reminderRoundsPerPeriod: null,
+      announcementsPerPeriod: null,
       maxMemoryHubBytesPerEvent: null,
       // Documents: unlimited per event, the upload route's 20 MB ceiling per document.
       maxDocumentBytesPerEvent: null,
@@ -156,7 +165,7 @@ describe('GET /api/tenants/me — planSettings', () => {
       expect(settings).not.toHaveProperty(key);
     }
     expect(Object.keys(settings).sort()).toEqual(
-      ['customRsvpFieldsEnabled', 'guestExportEnabled', 'maxEvents', 'maxGuestsPerEvent', 'maxMemoryHubBytesPerEvent', 'memoryHubEnabled'].sort()
+      ['customRsvpFieldsEnabled', 'guestExportEnabled', 'maxEvents', 'maxGuestsPerEvent', 'maxMemoryHubBytesPerEvent', 'memoryHubEnabled', 'maxSeats', 'emailCredits', 'reminderRoundsPerPeriod', 'announcementsPerPeriod'].sort()
     );
   }, 60000);
 });

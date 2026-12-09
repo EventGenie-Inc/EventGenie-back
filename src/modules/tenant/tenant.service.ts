@@ -127,6 +127,11 @@ export const tenantService = {
     };
   },
 
+  // Ticket 14: the account's creator, for the super admin's tenant view
+  // (GET /api/tenants/:id). Not on ClientTenantDto, which /me shares.
+  getCreatorUserId: async (id: string): Promise<string | null> =>
+    (await tenantRepository.findById(id, true))?.creatorUserId ?? null,
+
   getUsers: async (id: string) => {
     await tenantService.getById(id);
     // Super Admin oversight view — must include suspended users so they

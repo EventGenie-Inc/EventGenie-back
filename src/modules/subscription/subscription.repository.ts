@@ -214,6 +214,7 @@ export const subscriptionRepository = {
         customTierEndsAt: null,
         customTierAssignedAt: null,
         customTierEndingNoticeSentAt: null,
+        ...(data.creditPeriodAnchorAt !== undefined && { creditPeriodAnchorAt: data.creditPeriodAnchorAt }),
         ...(data.authorizationCode !== undefined && { paystackAuthorizationCode: data.authorizationCode }),
         ...(data.cardBrand !== undefined && { paystackCardBrand: displayCardBrand(data.cardBrand) }),
         ...(data.cardLast4 !== undefined && { paystackCardLast4: data.cardLast4 }),

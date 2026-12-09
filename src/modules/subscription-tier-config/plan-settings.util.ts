@@ -54,6 +54,15 @@ export interface PlanSettings {
   // The events calendar (eventCalendar). The tenant's own: never on an
   // event's plan.settings (event-plan-view.util.ts).
   eventCalendarEnabled?: boolean;
+  // Ticket 14 (Round 1: settings only, nothing enforces them yet). null =
+  // unlimited, 0 = none. All four are the organisation's, never on an
+  // event's plan.settings (event-plan-view.util.ts). Seats go with team
+  // members (teamMembers), announcements with announcements; SMS credits
+  // are maxSmsPerMonth above.
+  maxSeats?: number | null;
+  emailCredits: number | null;
+  reminderRoundsPerPeriod: number | null;
+  announcementsPerPeriod?: number | null;
 }
 
 type FeatureSettingKey =
@@ -68,7 +77,9 @@ type FeatureSettingKey =
   | 'maxDocumentBytesPerFile'
   | 'qrCheckInEnabled'
   | 'invitationDesignsEnabled'
-  | 'eventCalendarEnabled';
+  | 'eventCalendarEnabled'
+  | 'maxSeats'
+  | 'announcementsPerPeriod';
 
 // Which feature flag each optional setting belongs to.
 const SETTING_FEATURE: Record<FeatureSettingKey, FeatureName> = {
@@ -84,6 +95,8 @@ const SETTING_FEATURE: Record<FeatureSettingKey, FeatureName> = {
   qrCheckInEnabled: 'qrCheckIn',
   invitationDesignsEnabled: 'invitationDesigns',
   eventCalendarEnabled: 'eventCalendar',
+  maxSeats: 'teamMembers',
+  announcementsPerPeriod: 'announcements',
 };
 
 // From the effective plan's settings (effective-plan.util.ts: a standard
@@ -109,6 +122,10 @@ export const planSettingsFromValues = (values: PlanValues): PlanSettings => {
     qrCheckInEnabled: values.qrCheckInEnabled,
     invitationDesignsEnabled: values.invitationDesignsEnabled,
     eventCalendarEnabled: values.eventCalendarEnabled,
+    maxSeats: values.maxSeats,
+    emailCredits: values.emailCredits,
+    reminderRoundsPerPeriod: values.reminderRoundsPerPeriod,
+    announcementsPerPeriod: values.announcementsPerPeriod,
   };
 
   for (const [key, feature] of Object.entries(SETTING_FEATURE) as [FeatureSettingKey, FeatureName][]) {

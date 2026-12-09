@@ -85,6 +85,10 @@ export interface ActivateSubscriptionInput {
   cardLast4?: string;
   cardExpMonth?: string;
   cardExpYear?: string;
+  // Ticket 14: set when this subscription STARTS a paid plan (from Free or a
+  // custom tier), the credit periods' anchor (credit-period.util.ts). Left out
+  // for a plan change between paid tiers: the period date stays.
+  creditPeriodAnchorAt?: Date;
 }
 
 // A failed checkout initialization is no longer a value in this union —

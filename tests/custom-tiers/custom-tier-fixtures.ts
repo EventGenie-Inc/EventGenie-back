@@ -119,6 +119,11 @@ export const TRIAL_VALUES = {
   qrCheckInEnabled: true,
   invitationDesignsEnabled: false,
   eventCalendarEnabled: true,
+  // Ticket 14: unlimited, as every custom tier starts.
+  maxSeats: null as number | null,
+  emailCredits: null as number | null,
+  reminderRoundsPerPeriod: null as number | null,
+  announcementsPerPeriod: null as number | null,
 };
 
 export const createCustomTier = (overrides: Partial<typeof TRIAL_VALUES> & { name?: string; isActive?: boolean } = {}) =>
