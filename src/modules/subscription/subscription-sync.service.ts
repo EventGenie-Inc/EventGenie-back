@@ -119,7 +119,7 @@ export const subscriptionSyncService = {
       // replaced on Paystack's page sends us no subscription webhook).
       if (await subscriptionService.applyCardFrom(tenant, sub)) changes.push('CARD_UPDATED');
 
-      if (tenant.subscriptionTier === 'SPARK') {
+      if (tenant.subscriptionTier === 'FREE') {
         // Refunded or otherwise ended here: it must not stay live there.
         if (LIVE_STATUSES.has(sub.status) && tenant.paystackSubscriptionEmailToken) {
           await paystackClient.disableSubscription(code, tenant.paystackSubscriptionEmailToken);
@@ -168,15 +168,15 @@ export const subscriptionSyncService = {
       }
     }
 
-    // On Spark with nothing live left (a subscription Paystack ended, a
+    // On Free with nothing live left (a subscription Paystack ended, a
     // cancelled one past its period): its stale fields cleared, in its own
     // ledger row (subscriptionService.settleIfEnded).
-    if (await subscriptionService.settleIfEnded(tenant.id, 'SYNC', now)) changes.push('SETTLED_ON_SPARK');
+    if (await subscriptionService.settleIfEnded(tenant.id, 'SYNC', now)) changes.push('SETTLED_ON_FREE');
 
     // In step now, unless a refunded subscription is still live at Paystack
     // (its disable failed above, or it had no token): stays flagged.
     const after = await subscriptionRepository.findBillingStateByTenantId(tenant.id);
-    if (after && !(after.subscriptionTier === 'SPARK' && after.paystackSubscriptionCode)) {
+    if (after && !(after.subscriptionTier === 'FREE' && after.paystackSubscriptionCode)) {
       await subscriptionRepository.markSynced(tenant.id);
     }
 

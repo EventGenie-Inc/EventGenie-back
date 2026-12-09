@@ -90,11 +90,11 @@ export const customTierRepository = {
         // A new assignment or end date gets its own "ends in 7 days" email.
         customTierEndingNoticeSentAt: null,
         // The super admin confirmed the Paystack subscription is cancelled:
-        // the billing state stops claiming one, so the tenant is on Spark
+        // the billing state stops claiming one, so the tenant is on Free
         // once the custom tier ends (or is taken off), and nothing here
         // refers to a subscription that no longer exists.
         ...(data.resetBilling && {
-          subscriptionTier: 'SPARK',
+          subscriptionTier: 'FREE',
           subscriptionPeriod: null,
           subscriptionCurrentPeriodEnd: null,
           subscriptionCancelAtPeriodEnd: false,

@@ -24,7 +24,7 @@ export const createTestTenant = async (): Promise<FixtureTenant> => {
       name: `Security Sweep Tenant ${suffix}`,
       slug: `security-sweep-${suffix}`,
       email: `security-sweep-${suffix}@test.invalid`,
-      subscriptionTier: 'SPARK',
+      subscriptionTier: 'FREE',
       subscriptionStatus: 'ACTIVE',
       isArchived: false,
     },

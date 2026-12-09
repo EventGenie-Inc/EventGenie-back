@@ -26,7 +26,7 @@ import { type OriginalPayment, type TakeBackResult } from './payment-adjustment.
 //  recorded in the ledger against it, and applied per the decisions:
 //
 //   Subscription refunded (the tenant's latest subscription charge, in full):
-//     access ends at once (Spark, all data kept); the Paystack subscription
+//     access ends at once (Free, all data kept); the Paystack subscription
 //     is disabled after commit (or by the sync, if that fails).
 //   Event Pass refunded: that purchase is REFUNDED and the event's pass is
 //     recomputed from what is still PAID: no paid fresh purchase left → the
@@ -153,7 +153,7 @@ const takeBack = async (
     }
     const tenant = await subscriptionRepository.findBillingStateByTenantId(original.tenantId, tx);
     if (!tenant) return { effect: 'NOTHING_WAS_GRANTED', details: {} };
-    if (tenant.subscriptionTier === 'SPARK') return { effect: 'ALREADY_TAKEN_BACK', details: {} };
+    if (tenant.subscriptionTier === 'FREE') return { effect: 'ALREADY_TAKEN_BACK', details: {} };
 
     await subscriptionRepository.endSubscriptionNow(tenant.id, tx);
     await paymentLedgerService.record(
@@ -167,7 +167,7 @@ const takeBack = async (
         relatedId: tenant.id,
         payload: {
           from: { tier: tenant.subscriptionTier, period: tenant.subscriptionPeriod },
-          to: { tier: 'SPARK', period: null },
+          to: { tier: 'FREE', period: null },
           reason: status === 'REFUNDED' ? 'REFUNDED' : 'CHARGEBACK_LOST',
         } as unknown as Prisma.InputJsonValue,
       },

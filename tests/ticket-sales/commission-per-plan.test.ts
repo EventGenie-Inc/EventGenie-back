@@ -22,7 +22,7 @@ import { checkout, sellingEvent, fakePaystack, prisma, pay, latestReference, typ
 //  ignored.
 // ─────────────────────────────────────────
 
-const STANDARD: SubscriptionTier[] = ['SPARK', 'CELEBRATE', 'ELEVATE'];
+const STANDARD: SubscriptionTier[] = ['FREE', 'CELEBRATE', 'ELEVATE'];
 const PASSES: EventPassTier[] = ['SMALL', 'STANDARD', 'LARGE'];
 
 let superAdmin: Actor;

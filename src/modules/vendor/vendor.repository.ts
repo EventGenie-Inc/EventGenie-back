@@ -42,7 +42,7 @@ const withPlainPrice = <T extends { price: Prisma.Decimal | null }>(
 });
 
 // Derives isPriority from the owning tenant's CURRENT EFFECTIVE tier
-// (Subscription Billing batch — a lapsed-to-SPARK tenant's own vendor
+// (Subscription Billing batch — a lapsed-to-FREE tenant's own vendor
 // space stops getting priority placement in search results; this is a
 // ranking preference recomputed on every search, not an access grant
 // tied to anything already committed, so there's no "breaking a live

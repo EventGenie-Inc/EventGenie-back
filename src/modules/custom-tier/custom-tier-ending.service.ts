@@ -9,7 +9,7 @@ import { buildCustomTierEndingEmail } from './custom-tier-email.util.js';
 //  A tenant whose custom tier has an end date is emailed once, 7 days
 //  before it (at the organisation's address, Tenant.email). The end itself
 //  needs no job: the plan is worked out when read (effective-plan.util.ts),
-//  so the tenant is on Spark the moment the date passes, whether or not
+//  so the tenant is on Free the moment the date passes, whether or not
 //  this sweep ever ran.
 //
 //  A periodic in-process sweep (startCustomTierSweeps, started by

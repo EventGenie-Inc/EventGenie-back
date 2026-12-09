@@ -84,12 +84,12 @@ export const buildCustomTierEndingEmail = (input: { to: string; organisationName
   const subject = `Your ${tier} plan ends on ${date}`;
   const { html, text } = renderEmail({
     subject,
-    preheader: `After ${date}, ${input.organisationName} moves to the free Spark plan.`,
+    preheader: `After ${date}, ${input.organisationName} moves to the Free plan.`,
     blocks: [
       { kind: 'title', text: `Your ${input.tierName} plan ends on ${date}` },
       {
         kind: 'paragraph',
-        text: `${input.organisationName}'s ${input.tierName} plan ends on ${date}. After that, your account moves to the free Spark plan and its limits.`,
+        text: `${input.organisationName}'s ${input.tierName} plan ends on ${date}. After that, your account moves to the Free plan and its limits.`,
       },
       {
         kind: 'paragraph',

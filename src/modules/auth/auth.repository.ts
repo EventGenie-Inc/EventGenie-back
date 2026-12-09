@@ -47,7 +47,7 @@ export const authRepository = {
           name: data.tenantName,
           slug,
           email,
-          subscriptionTier: 'SPARK',
+          subscriptionTier: 'FREE',
           subscriptionStatus: 'ACTIVE',
           isArchived: false,
         },

@@ -49,10 +49,12 @@ vi.mock('../../src/shared/cloudinary/cloudinary.client.js', async (importOrigina
 });
 
 // Plan, tier and pass names, upgrading, buying, subscriptions and prices.
-const PLAN_WORDING = /plan|upgrad|spark|celebrate|elevate|\bpass\b|\bbuy\b|subscri|pric|\bR\s?\d/i;
+// "free" is the Free plan's name (Ticket 14 Round 2), but not in "free trial"
+// (the launch wording) or "free up space".
+const PLAN_WORDING = /plan|upgrad|\bfree\b(?! trial| up)|spark|celebrate|elevate|\bpass\b|\bbuy\b|subscri|pric|\bR\s?\d/i;
 const LAUNCH_WORDING = /during your free trial.*admin@e-velope\.co\.za/s;
 
-const TIERS: SubscriptionTier[] = ['SPARK', 'CELEBRATE', 'ELEVATE'];
+const TIERS: SubscriptionTier[] = ['FREE', 'CELEBRATE', 'ELEVATE'];
 let savedConfigs: SubscriptionTierConfig[] = [];
 
 const BASE_CONFIG = {
@@ -99,7 +101,7 @@ const eventFor = (overrides: Partial<{ eventPass: { passTier: 'SMALL' } | null }
 
 beforeAll(async () => {
   savedConfigs = await prisma.subscriptionTierConfig.findMany();
-  tenantId = (await createTestTenant()).id; // SPARK
+  tenantId = (await createTestTenant()).id; // FREE
   const user = await createTestUserRow({ role: 'TENANT_ADMIN', tenantId });
   userId = user.id;
   realEventId = (await createTestEvent(tenantId, userId)).id;
@@ -154,10 +156,10 @@ const expectLaunchWording = async (status: number, fn: () => Promise<unknown>) =
 
 describe('payments off — every tier refusal is worded without plans, upgrades or prices', () => {
   it('events: the active-event limit, public events, paid ticketing and custom RSVP questions', async () => {
-    await setConfig('SPARK', { maxEvents: 0 });
+    await setConfig('FREE', { maxEvents: 0 });
     await expectLaunchWording(403, () => assertEventCreatable(tenantId, {}));
 
-    await setConfig('SPARK', {});
+    await setConfig('FREE', {});
     // The verb and pronoun agree with the feature's name: plural names
     // "aren't … them", singular ones "isn't … it".
     const publicEvents = await expectLaunchWording(403, () => assertEventCreatable(tenantId, { visibility: 'PUBLIC' }));
@@ -175,22 +177,22 @@ describe('payments off — every tier refusal is worded without plans, upgrades 
   }, 60000);
 
   it('the guest limit (with its counts still given)', async () => {
-    await setConfig('SPARK', { maxGuestsPerEvent: 0 });
+    await setConfig('FREE', { maxGuestsPerEvent: 0 });
     const off = await expectLaunchWording(403, () => assertGuestsCreatable(eventFor(), 3));
     expect(off.message).toMatch(/bring the event to 3 guest\(s\), 3 over its limit of 0/);
   }, 60000);
 
   it('guest list export', async () => {
-    await setConfig('SPARK', {});
+    await setConfig('FREE', {});
     await expectLaunchWording(403, () => assertGuestExportEnabled(eventFor()));
   }, 60000);
 
   it('SMS: not on the account, the monthly allowance, and an event’s bundle', async () => {
-    await setConfig('SPARK', {});
+    await setConfig('FREE', {});
     await expectLaunchWording(403, () => assertSmsSendable(eventFor(), 2, 'invite'));
     await expectLaunchWording(403, () => assertSmsSendable(eventFor(), 2, 'reminder'));
 
-    await setConfig('SPARK', { smsEnabled: true, maxSmsPerMonth: 0 });
+    await setConfig('FREE', { smsEnabled: true, maxSmsPerMonth: 0 });
     await expectLaunchWording(403, () => assertSmsSendable(eventFor(), 2, 'invite'));
     await expectLaunchWording(403, () => assertSmsSendable(eventFor(), 2, 'reminder'));
 
@@ -200,14 +202,14 @@ describe('payments off — every tier refusal is worded without plans, upgrades 
   }, 60000);
 
   it('Memory Hub: not on the account, the storage limit before upload, and an upload that would pass it', async () => {
-    await setConfig('SPARK', {});
+    await setConfig('FREE', {});
     await expectLaunchWording(403, () => assertMemoryHubAccessible(eventFor()));
 
-    await setConfig('SPARK', { memoryHubEnabled: true, maxMemoryHubBytesPerEvent: 0 });
+    await setConfig('FREE', { memoryHubEnabled: true, maxMemoryHubBytesPerEvent: 0 });
     await expectLaunchWording(403, () => assertMemoryHubQuotaAvailable(eventFor()));
 
     // The persist-time check, with a real signed upload in this event's folder.
-    await setConfig('SPARK', { memoryHubEnabled: true, maxMemoryHubBytesPerEvent: 1000 });
+    await setConfig('FREE', { memoryHubEnabled: true, maxMemoryHubBytesPerEvent: 1000 });
     const hub = await memoryHubRepository.findByEventId(realEventId);
     // A fresh upload each call: an over-quota upload is requested for
     // deletion, so it can't be offered twice.
@@ -222,26 +224,26 @@ describe('payments off — every tier refusal is worded without plans, upgrades 
   }, 60000);
 
   it('vendors: the marketplace (as a vendor, a searcher and for an event) and the vendor space limit', async () => {
-    await setConfig('SPARK', {});
+    await setConfig('FREE', {});
     await expectLaunchWording(403, () => assertVendorSpaceCreatable(tenantId));
     await expectLaunchWording(403, () => assertVendorMarketplaceAccessible(tenantId));
     await expectLaunchWording(403, () => assertEventVendorMarketplaceAccessible(eventFor()));
 
-    await setConfig('SPARK', { vendorMarketplace: true, maxVendorSpaces: 0 });
+    await setConfig('FREE', { vendorMarketplace: true, maxVendorSpaces: 0 });
     await expectLaunchWording(403, () => assertVendorSpaceCreatable(tenantId));
   }, 60000);
 
   it('paid ticketing on the payout side', async () => {
-    await setConfig('SPARK', {});
+    await setConfig('FREE', {});
     await expectLaunchWording(403, () => assertTenantReadyToSellTickets(tenantId));
     await expectLaunchWording(403, () => assertEventReadyToSellTickets(eventFor()));
   }, 60000);
 
   it('the registration cap above the guest limit keeps its status and code', async () => {
     installFirebaseMock();
-    await setConfig('SPARK', { maxGuestsPerEvent: 100 });
+    await setConfig('FREE', { maxGuestsPerEvent: 100 });
     const ev = await createPublicEvent();
-    await prisma.tenant.update({ where: { id: ev.tenantId }, data: { subscriptionTier: 'SPARK' } });
+    await prisma.tenant.update({ where: { id: ev.tenantId }, data: { subscriptionTier: 'FREE' } });
     const put = () =>
       request(app).put(`/api/events/${ev.eventId}/registration-settings`).set(headersFor(ev.organiser)).send({ cap: 101 });
 

@@ -50,6 +50,7 @@ separate clean-up.)
 
 Newest first:
 
+- 2026-12-09 · `2026-12-09-1821-ticket-14-round-2.md` · Ticket 14, Plans and subscriptions, Round 2 (the Free plan): SPARK renamed to FREE in place (D-R2), a new paid SPARK with its settings row (a copy of FREE's), sold only once its price and Paystack plans are set; every free-tier reference on FREE; the seed's steps split out, with both rows and creators · Built and tested, not committed
 - 2026-12-09 · `2026-12-09-1709-ticket-14-round-1.md` · Ticket 14, Plans and subscriptions, Round 1 (settings only): Levy's answers to the 17 decisions; `maxSeats`, `emailCredits`, `reminderRoundsPerPeriod`, `announcementsPerPeriod` on tiers and custom tiers; `Tenant.creatorUserId` and `creditPeriodAnchorAt` with backfill; the credit period helper; nothing enforced · Built and tested, not committed
 - 2026-12-09 · `2026-12-09-1642-ticket-14-plans-audit.md` · Ticket 14, Plans and subscriptions, Round 0 (audit): how plan settings, limits, team, billing, SMS and email, Event Passes and the plan enum work today; the proposal for Parts A to D (seats and active events, lockout, invitation credits, Free plan and once-off subscriptions), nine backend rounds, 17 open decisions; Levy's decisions of 8 and 9 Dec recorded · Done, not committed
 - 2026-12-08 · `2026-12-08-1850-chore-frontend-suite-green.md` · Chore: the frontend's full suite green: privacy-policy.spec expects SMSPortal, not Twilio; specs that change the time zone put it back by name (deleting `TZ` doesn't), and every spec file starts in Africa/Johannesburg (`src/test-setup.ts`); full suite: run 1 five check-in / online-days timeouts, run 2 green (open item) · Done (committed); follow-up: the check-in hang was a real network request (`TenantSelfService` unstubbed), stubbed, and `subscription.payments.spec` left sessionStorage behind; `src/test-setup.ts` now refuses real network requests and puts timers, mocks and storage back after every test; three full runs green · Done, not committed
@@ -1904,8 +1905,9 @@ tier, the free one included: `memoryHubEnabled`, `guestExportEnabled`,
 (the design editor; Elevate only at launch, switchable per standard and
 custom tier like every setting; see "Invitation designs"), and
 `publicEventsEnabled`, `paidTicketingEnabled`, `customRsvpFieldsEnabled` and
-`vendorPriorityPlacement` (`tier-capabilities.util.ts`; they were Spark-
-and Elevate-by-name until the free pilot). Their migration set every tier
+`vendorPriorityPlacement` (`tier-capabilities.util.ts`; they were tied by
+name to the free plan, then called Spark, and to Elevate until the free
+pilot). Their migration set every tier
 to what the code did before. A tier with **no config row** keeps that old
 rule for these four rather than switching them off, so a database the
 seed never reached behaves as before. A new paid-only feature is a new
@@ -1985,7 +1987,7 @@ never a plan or a price.
 **Role gates hide. Tier gates show, with an upgrade path.** A role
 mismatch (an `EVENT_ADMIN` opening User Management) is an authorization
 boundary — they will never have access, so hide it entirely. A tier
-mismatch (a Spark tenant opening Vendor Space) is a sales opportunity —
+mismatch (a Free tenant opening Vendor Space) is a sales opportunity —
 show the feature locked, badge the plan it requires, and let them act on
 it. Nobody upgrades into something they never knew existed. This applies
 to nav items, routes, and buttons alike; a tier-gated route must never
@@ -3483,8 +3485,8 @@ events); the route's `duplicate` scopes the source and calls it.
 
 ### Custom tiers
 
-Beside Spark, Celebrate and Elevate (a fixed list: the `SubscriptionTier`
-enum and `SubscriptionTierConfig`), a super admin's own tiers
+Beside Free, Spark, Celebrate and Elevate (a fixed list: the
+`SubscriptionTier` enum and `SubscriptionTierConfig`), a super admin's own tiers
 (`CustomTier`): a free trial, a group deal, an individual arrangement.
 **Invoiced outside the app: never sold, never charged through Paystack.**
 Module `src/modules/custom-tier/`.
@@ -3503,7 +3505,7 @@ they were (the seed's Celebrate values on a database with no Celebrate row).
 `customTierId` and no `customTierEndsAt`, or before it, is on its custom
 tier, whatever its billing fields say; otherwise on the standard tier its
 billing gives (`resolveEffectiveTier`). Worked out when read, never swept,
-like the grace period: **after the end date the tenant is back on Spark**
+like the grace period: **after the end date the tenant is back on Free**
 (its billing has no active subscription, since one blocks the assignment).
 `resolveTenantPlan` gives the plan's settings, `resolveEventPlan` one
 event's:
@@ -3533,7 +3535,7 @@ standard and custom tiers with `vendorPriorityPlacement`
 admin (`/api/subscription-tiers`, standard tiers only), subscription
 pricing and `TIER_RANK` in billing (paid standard tiers only), Event Pass
 ranks (`EVENT_PASS_TIER_RANK`, passes only), the pass's tier mapping, and
-sign-up (new tenants are on Spark, never a custom tier).
+sign-up (new tenants are on Free, never a custom tier).
 
 **Assigning** (super admin, audit-logged):
 
@@ -3551,10 +3553,10 @@ Paystack subscription** (a subscription code, not cancelled at period end:
 subscribe's own test) is refused, 409 `CUSTOM_TIER_ACTIVE_SUBSCRIPTION`,
 until the super admin cancels it in Paystack and sends
 `confirmSubscriptionCancelled: true`; the tenant's billing state is then
-cleared to Spark in the same write (subscription code and token, tier,
+cleared to Free in the same write (subscription code and token, tier,
 period, dates), recorded in the audit entry. The internal organisation
 can't be assigned (422 `CUSTOM_TIER_INTERNAL_TENANT`). Taking a tenant off
-puts it on what its billing gives (Spark, normally). **A paid subscription
+puts it on what its billing gives (Free, normally). **A paid subscription
 landing** (Paystack's `subscription.create`) takes the tenant off its custom
 tier: what it now pays for is its plan. **A trial converts by subscribing**:
 a tenant on a custom tier may subscribe in the app like any other
@@ -3648,7 +3650,7 @@ GET  /api/admin/event-templates/organisation → { id, name }
 GET  /api/admin/event-templates              → its events
 POST /api/admin/event-templates              → 201 the event
 POST /api/admin/event-grants  { sourceEventId, name?, firstDate?: 'YYYY-MM-DD',
-       grantedTier?: 'SPARK'|'CELEBRATE'|'ELEVATE' | grantedCustomTierId?: string,   (exactly one)
+       grantedTier?: 'FREE'|'CELEBRATE'|'ELEVATE' | grantedCustomTierId?: string,   (exactly one)
        includesInvitationDesigns?: boolean,   (left out: true when the template has a design)
        tenantIds?: string[], toAllTenants?: boolean, allTenantsUntil?: ISO date-time }
      → 201 EventGrantView
@@ -3721,7 +3723,7 @@ plan: {
                       // plan, or a standard tier's Event Pass tier ('ELEVATE')
   tenantTier,         // the tenant's standard tier; null on a custom tier
   customTier: { id, name, description, endsAt } | null,   // the tenant's, while current
-  grantedTier: 'SPARK'|'CELEBRATE'|'ELEVATE' | null,
+  grantedTier: 'FREE'|'CELEBRATE'|'ELEVATE' | null,
   grantedCustomTier: { id, name } | null,
   passTier, passActive,
   smsFrom?: 'MONTHLY_ALLOWANCE' | 'EVENT_PASS_BUNDLE',     // while sms is on
@@ -3807,7 +3809,7 @@ marker), so its own `subscription.create` is recognised.
 customer) starts the 5-day grace once; `invoice.update` paid, or the
 renewal's `charge.success`, clears it and moves the period end.
 **The hard stop** (`resolveEffectiveTier`): a paid period that ended more
-than 5 days ago with no renewal recorded is Spark, whatever we did or didn't
+than 5 days ago with no renewal recorded is Free, whatever we did or didn't
 hear, unless the tenant is waiting for the sync (`subscriptionNeedsSync`, set
 only after a successful charge).
 
@@ -3830,7 +3832,7 @@ super admin refunds from Paystack's dashboard; the app reacts to
 `DISPUTE_WON`, nothing changes; an outcome we don't know: nothing changes,
 alerted). Each is matched to the original payment by our reference or
 Paystack's transaction id. Taking back, per product:
-- **Subscription** (the tenant's latest subscription charge only): Spark at
+- **Subscription** (the tenant's latest subscription charge only): Free at
   once, every event and guest kept, the Paystack subscription disabled after
   commit (or by the sync, if that fails). A refund of an older charge is
   recorded and alerted.
@@ -3883,7 +3885,7 @@ customer can see is in their words**: "you", "your organisation", "a plan",
 never "tenant", an endpoint or route name, or a tier's code (`STANDARD`: its
 label, "Standard"). Every tier refusal passes through `tierRefusalMessage`,
 which puts any tier or pass code in its message into its display name
-(`planDisplayName`: "The Spark plan … Upgrade to Celebrate or Elevate",
+(`planDisplayName`: "The Free plan … Upgrade to Celebrate or Elevate",
 "This event's Small pass"); a custom tier's name is its own.
 `ResolvedPlan.name` itself stays the code for a standard tier (code compares
 it). A refused subscribe: "You're already subscribed. Choose a plan below to
@@ -4042,13 +4044,14 @@ attempt is pending and the customer code isn't known yet (it used to be
 `WEBHOOK_EVENT_UNHANDLED`), and its `subscription.create` activates it.
 
 **A subscription's state** (`subscription/subscription-state.util.ts`).
-**On Spark with no live subscription, nothing describes one.** A tenant
-whose effective tier is Spark, with no subscription Paystack may still
-charge, has every leftover field cleared (`settleOnSpark`): tier `SPARK`,
+**On Free with no live subscription, nothing describes one.** A tenant
+whose effective tier is Free, with no subscription Paystack may still
+charge, has every leftover field cleared (`settleOnFree`): tier `FREE`,
 no period, no period end, not cancelling, no pending downgrade, no grace,
 no subscription code or token; the customer code, saved card and any
 pending checkout stay. Each settle is one `SUBSCRIPTION_SYNC_CORRECTED`
-row (`changes: ['SETTLED_ON_SPARK']`, `reason`, `before`; not in billing
+row (`changes: ['SETTLED_ON_FREE']`, `SETTLED_ON_SPARK` in rows from
+before Ticket 14 Round 2; `reason`, `before`; not in billing
 history). It happens when a cancelled plan's period is over (the hourly
 run, `subscriptionService.settleEnded`: nothing else says so), on a
 `subscription.disable` for the current subscription once its period has
@@ -4058,14 +4061,15 @@ already clears the markers at once (`endSubscriptionNow`) and the code once
 Paystack has disabled it. **Left alone**: a live subscription (a code, not
 cancelled, a paid tier) past its grace or hard stop (Paystack may still
 renew it; the sync decides), a cancelled plan still inside its period, and
-a refund waiting to be disabled at Paystack (Spark, a code, not
+a refund waiting to be disabled at Paystack (Free, a code, not
 cancelling). The migration `20261121100000_settle_ended_subscriptions`
-repaired the rows already in that state with the same rule
-(`scripts/sql/subscription-state-check.sql` counts them, read-only).
+repaired the rows already in that state with the same rule (its one-off
+read-only check, `scripts/sql/subscription-state-check.sql`, is retired
+since Ticket 14 Round 2: its 'SPARK' meant the free plan; don't run it).
 
 **The status never says a plan "ends" without a paid tier and a date.** On
 `GET /api/subscriptions` (and verify): `period` and `currentPeriodEnd` are
-null on Spark; `cancelAtPeriodEnd` is true only on a paid tier whose
+null on Free; `cancelAtPeriodEnd` is true only on a paid tier whose
 `currentPeriodEnd` is still ahead; `pendingTierAfterPeriodEnd` only then;
 `inGrace`/`graceDeadline` only on a paid tier. `storedTier` is still the raw
 column.
@@ -4078,7 +4082,7 @@ update-card link; subscribe is 409 `SUBSCRIPTION_NOT_AVAILABLE`, `details:
 { reason }`), `CHECKOUT_PENDING` (a checkout started within 30 minutes:
 `pendingChange.authorizationUrl` continues it, and subscribe to the same
 plan hands it back), `PLAN_CHANGE_PENDING` (a plan change being confirmed).
-A tenant on Spark with only ended or cancelled subscriptions can always
+A tenant on Free with only ended or cancelled subscriptions can always
 subscribe; so can one whose cancelled plan is still in its period (it
 replaces it), and one on a custom tier (a trial converting: the paid
 plan's `subscription.create` takes it off the custom tier). The frontend
@@ -4166,13 +4170,20 @@ every status, newest first, whether or not a pass is active (a refunded or
 reversed pass's purchases included: they stay when its `EventPass` row is
 removed) and whatever the `sms` flag says.
 
-**Plans.** The four Paystack plans are named `e-velope Celebrate (Monthly)`,
-`e-velope Celebrate (Annual)`, `e-velope Elevate (Monthly)`, `e-velope
-Elevate (Annual)` (`prisma/create-subscription-plans.ts`, run once per
-Paystack mode). Ticket commission is `PLATFORM_COMMISSION_PERCENT` (2).
+**Plans.** Free (`FREE`, the default, no charge) and three paid plans:
+Spark (`SPARK`), Celebrate and Elevate (`PAID_TIERS`). The Paystack plans
+are named `e-velope <Plan> (Monthly)` and `e-velope <Plan> (Annual)`, one
+pair per paid plan that has a price (`prisma/create-subscription-plans.ts`,
+run once per Paystack mode; an unpriced plan is skipped). Celebrate and
+Elevate are always sold. Spark is sold only while it has a price above 0
+in `SUBSCRIPTION_PRICES_CENTS` and its `PAYSTACK_PLAN_SPARK_MONTHLY` /
+`_ANNUAL` is set (`isPlanOffered`); until then it isn't offered (no
+error) and its price is null. Its settings row started as a copy of
+Free's. Ticket commission is `PLATFORM_COMMISSION_PERCENT` (2).
 Elevate's seeded SMS limit is 1,000 a month (production's row is set on
 the super admin's tier screen; the seed never overwrites). The live cutover's
-SQL (a read-only check, then a reset a person runs) is in `scripts/sql/`.
+SQL (a read-only check, then a reset a person runs) is in `scripts/sql/`;
+it uses `'FREE'` and needs the Ticket 14 Round 2 migrations.
 
 ### Ticket sales
 
@@ -4387,7 +4398,7 @@ TicketSalesView = { enabled, paused, ticketsSold, canEnable, canDisable,
 ```
 
 `planMessage` is the plan's refusal, word for word what a refused Start
-answers (`paidTicketingRefusal`, display names: "The Spark plan does not
+answers (`paidTicketingRefusal`, display names: "The Free plan does not
 support paid ticketing. …"), whenever `requirements.planAllowsTicketSales` is
 false, so the organiser sees it up front; null otherwise.
 
@@ -4401,7 +4412,8 @@ false, so the organiser sees it up front; null otherwise.
   `TICKET_SALES_REGISTRATION_APPROVAL_ON`: buying is the approval). The
   `ticketing` flag is the route's (off: the global 404).
 - **The plan setting is the existing `paidTicketingEnabled`** (no new one):
-  off on Spark, on for Celebrate and Elevate, so on for every Event Pass
+  off on Free (and on paid Spark, whose settings started as Free's), on
+  for Celebrate and Elevate, so on for every Event Pass
   (passes map to Celebrate or Elevate), and settable on custom tiers. A
   custom tier with an Event Pass, or a granted event, gets the more generous.
 - **Off** is allowed freely before any sale and refused after (409
@@ -4413,7 +4425,7 @@ false, so the organiser sees it up front; null otherwise.
   something is created or switched on, never when it is used: the plan is
   checked only when ticket sales are switched on. After that the event keeps
   selling whatever happens to its organisation's plan (a downgrade, a lapse
-  to Spark): an event save re-sending `ticketing: 'PAID'` (or the stored
+  to Free): an event save re-sending `ticketing: 'PAID'` (or the stored
   `visibility: 'PUBLIC'`) passes with no plan or payout check (only a
   CHANGE to public is held to the plan; `assertEventUpdateAllowed`),
   publishing a paid draft doesn't re-check them, the public page keeps
@@ -5631,7 +5643,7 @@ WebP, for email and share previews, uploaded first). Module
 `src/modules/invitation-design/` (`canvas-*.ts`).
 
 **The plan setting `invitationDesignsEnabled`** (`SubscriptionTierConfig`
-and `CustomTier`; Elevate on, Spark and Celebrate off, custom tiers off
+and `CustomTier`; Elevate on, Free, Spark and Celebrate off, custom tiers off
 unless a super admin switches it on; off on a tier with no row), read
 from the EVENT's plan (`resolveEventPlan`), so a Large Event Pass
 (Elevate's settings) has it and a Small or Standard one (Celebrate's)
@@ -5644,7 +5656,7 @@ template. The super admin switches it per standard tier
 gate reads only the setting, never a tier's name. Saving a CANVAS design and signing its uploads need it: without
 it, **403 `INVITATION_DESIGNS_NOT_ON_PLAN`** (a plan refusal, like every
 tier refusal; see "Errors"), worded by
-`tierRefusalMessage` ("The Spark plan doesn't include invitation designs.
+`tierRefusalMessage` ("The Free plan doesn't include invitation designs.
 Upgrade your plan to design your own invitation."; a custom tier's name
 with the contact wording; the free-trial wording while `payments` is off).
 **Reading and resetting never need it.** After a downgrade the saved
@@ -6441,7 +6453,8 @@ cross-tenant flows can be clicked through, and two tenants exist
 deliberately. Nothing automated ever points at dev.
 
 The seed accounts are `superadmin@`, `tenantadmin@`, `eventadmin@` and
-`sparkadmin@evelope.test` (`prisma/seed.ts`). Addresses at `@evelope.test`
+`sparkadmin@evelope.test` (`prisma/seed.ts`; despite the name, its tenant
+is on Free). Addresses at `@evelope.test`
 cannot receive mail, so read the OTP from the `OtpRecord` table in the dev
 database.
 
@@ -6625,7 +6638,7 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
     a caller with no tenant, event program and program items across
     tenants, vendor-space membership, `TENANT_ADMIN`/`EVENT_ADMIN`
     refused without a tenant at creation, tickets and custom RSVP fields
-    across tenants and under the wrong event (plus the SPARK custom-field
+    across tenants and under the wrong event (plus the Free plan's custom-field
     gate and organiser-only ticket reads), event days under the wrong
     event, and Event Pass and SMS-bundle reconcile scoped to the URL's
     event and the caller's tenant.
@@ -6837,10 +6850,10 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
     response.
   - **Tier settings** (`tests/subscription/tier-capability-settings.test.ts`):
     public events, paid ticketing, custom RSVP questions and vendor priority
-    placement each switched on for Spark and shown to change access; no
+    placement each switched on for Free and shown to change access; no
     config row keeps the old rule; the super admin screen saves them and
     refuses a non-boolean. `/api/tenants/me`'s `planSettings`
-    (`tests/tenant/tenant-me-plan-settings.test.ts`): a SPARK setting
+    (`tests/tenant/tenant-me-plan-settings.test.ts`): a FREE setting
     changed shows in `/me`, no config row gives the enforcement fallback,
     and a switched-off feature's settings are left out.
   - **Safety limits** (`tests/safety-limits/`): venue capacity outside

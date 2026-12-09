@@ -11,7 +11,12 @@ import { type CannotSubscribeReason } from './subscription-state.util.js';
 // drift silently).
 export interface SubscriptionPricingDto {
   currency: string;
-  prices: Record<SubscriptionTier, Record<SubscriptionPeriod, number>>;
+  // Ticket 14 Round 2: null where a plan has no price yet (Spark until Levy
+  // sets it); FREE is 0.
+  prices: Record<SubscriptionTier, Record<SubscriptionPeriod, number | null>>;
+  // Which paid plans can be bought now. Celebrate and Elevate always; Spark
+  // once its price and Paystack plan code are set (isPlanOffered).
+  offered: Record<PaidSubscriptionTier, Record<SubscriptionPeriod, boolean>>;
 }
 
 export interface SubscribeDto {
@@ -34,11 +39,11 @@ export interface SubscriptionStatusDto {
   // effective-tier.util.ts, never the raw stored value.
   tier: SubscriptionTier;
   storedTier: SubscriptionTier;
-  // The paid plan's period and when it ends or renews: null on Spark.
+  // The paid plan's period and when it ends or renews: null on Free.
   period: SubscriptionPeriod | null;
   currentPeriodEnd: Date | null;
   // True only while the tenant is on a paid tier that ends at
-  // currentPeriodEnd, a date still ahead (never on Spark, never without a
+  // currentPeriodEnd, a date still ahead (never on Free, never without a
   // date); pendingTierAfterPeriodEnd only then.
   cancelAtPeriodEnd: boolean;
   pendingTierAfterPeriodEnd: SubscriptionTier | null;

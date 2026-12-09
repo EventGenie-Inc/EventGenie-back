@@ -52,7 +52,7 @@ export interface Org {
   eventAdmin: Actor;
 }
 
-export const createOrg = async (tier: 'SPARK' | 'CELEBRATE' | 'ELEVATE' = 'ELEVATE', opts: { acceptTerms?: boolean } = {}): Promise<Org> => {
+export const createOrg = async (tier: 'FREE' | 'CELEBRATE' | 'ELEVATE' = 'ELEVATE', opts: { acceptTerms?: boolean } = {}): Promise<Org> => {
   const tenant = await createTenant();
   tenantIds.push(tenant.id);
   if (tier !== 'ELEVATE') await prisma.tenant.update({ where: { id: tenant.id }, data: { subscriptionTier: tier } });

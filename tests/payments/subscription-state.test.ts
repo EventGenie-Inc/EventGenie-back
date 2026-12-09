@@ -12,7 +12,7 @@ import { clearSentEmails } from '../helpers/sent-emails.js';
 import { frontendUrl } from '../../src/shared/utils/frontend-url.util.js';
 import { paymentMaintenanceService } from '../../src/modules/payment-reconciliation/payment-maintenance.service.js';
 import { subscriptionRepository } from '../../src/modules/subscription/subscription.repository.js';
-import { needsSettlingOnSpark } from '../../src/modules/subscription/subscription-state.util.js';
+import { needsSettlingOnFree } from '../../src/modules/subscription/subscription-state.util.js';
 import { customTierService } from '../../src/modules/custom-tier/custom-tier.service.js';
 import { SUBSCRIPTION_PRICES_CENTS } from '../../src/modules/subscription/subscription-plans.config.js';
 import { createCustomTier, onCustomTier } from '../custom-tiers/custom-tier-fixtures.js';
@@ -30,7 +30,7 @@ import {
 // ─────────────────────────────────────────
 //  A SUBSCRIPTION'S STATE (fix/subscription-state; STEERING "Payments")
 //
-//  - On Spark with no live subscription, nothing describes one any more
+//  - On Free with no live subscription, nothing describes one any more
 //    (settled: the sweep, a disable, the sync, a custom tier removed, and the
 //    repair migration for rows already in that state).
 //  - The status never says a plan "ends" without a paid tier and a date, and
@@ -69,10 +69,10 @@ const subscribeAndActivate = async (t: PaymentsTenant): Promise<{ reference: str
   return { reference, sub };
 };
 
-// What the dev tenant looked like: Spark, "cancelling", no period, no
+// What the dev tenant looked like: Free, "cancelling", no period, no
 // subscription (the pre-release-1 disable handler matched it by email).
 const DEV_STATE: Prisma.TenantUpdateInput = {
-  subscriptionTier: 'SPARK',
+  subscriptionTier: 'FREE',
   subscriptionPeriod: null,
   subscriptionCurrentPeriodEnd: null,
   subscriptionCancelAtPeriodEnd: true,
@@ -80,8 +80,8 @@ const DEV_STATE: Prisma.TenantUpdateInput = {
   paystackCustomerCode: null,
 };
 
-const CLEAN_SPARK = {
-  subscriptionTier: 'SPARK',
+const CLEAN_FREE = {
+  subscriptionTier: 'FREE',
   subscriptionPeriod: null,
   subscriptionCurrentPeriodEnd: null,
   subscriptionCancelAtPeriodEnd: false,
@@ -112,7 +112,7 @@ afterEach(async () => {
   await cleanupPayments();
 }, 120000);
 
-describe('a cancelled subscription that ends leaves a clean Spark state', () => {
+describe('a cancelled subscription that ends leaves a clean Free state', () => {
   it('the hourly run settles it once its period is over: no tier, period, end, cancel marker or code; recorded; can subscribe again', async () => {
     await subscribeAndActivate(t);
     expect((await api(t).cancel()).status).toBe(200);
@@ -125,12 +125,12 @@ describe('a cancelled subscription that ends leaves a clean Spark state', () => 
     await setBilling(t, { subscriptionCurrentPeriodEnd: new Date(Date.now() - DAY) });
     await paymentMaintenanceService.runHourly({ tenantIds: [t.tenantId] });
 
-    expect(await tenantOf(t)).toMatchObject(CLEAN_SPARK);
+    expect(await tenantOf(t)).toMatchObject(CLEAN_FREE);
     const row = await prisma.paymentLedgerEntry.findFirstOrThrow({ where: { tenantId: t.tenantId, type: 'SUBSCRIPTION_SYNC_CORRECTED' } });
-    expect(row.payload).toMatchObject({ changes: ['SETTLED_ON_SPARK'], reason: 'ENDED', before: { tier: 'CELEBRATE', cancelAtPeriodEnd: true } });
+    expect(row.payload).toMatchObject({ changes: ['SETTLED_ON_FREE'], reason: 'ENDED', before: { tier: 'CELEBRATE', cancelAtPeriodEnd: true } });
 
     const status = (await api(t).status()).body.data;
-    expect(status).toMatchObject({ tier: 'SPARK', period: null, currentPeriodEnd: null, cancelAtPeriodEnd: false, canSubscribe: true, cannotSubscribeReason: null });
+    expect(status).toMatchObject({ tier: 'FREE', period: null, currentPeriodEnd: null, cancelAtPeriodEnd: false, canSubscribe: true, cannotSubscribeReason: null });
 
     // And a second run changes nothing more.
     await paymentMaintenanceService.runHourly({ tenantIds: [t.tenantId] });
@@ -145,7 +145,7 @@ describe('a cancelled subscription that ends leaves a clean Spark state', () => 
     const { sub } = await subscribeAndActivate(t);
     await setBilling(t, { subscriptionCurrentPeriodEnd: new Date(Date.now() - DAY) });
     await sendWebhook('subscription.disable', { ...fakePaystack.subscriptionCreateData(sub), status: 'cancelled' });
-    expect(await tenantOf(t)).toMatchObject(CLEAN_SPARK);
+    expect(await tenantOf(t)).toMatchObject(CLEAN_FREE);
   }, 60000);
 
   it('left alone: a live subscription past its hard stop (Paystack may still renew it), and a refund waiting to be disabled', async () => {
@@ -154,7 +154,7 @@ describe('a cancelled subscription that ends leaves a clean Spark state', () => 
     await subscriptionService_settle(t);
     expect((await tenantOf(t)).paystackSubscriptionCode).toBe(sub.subscription_code);
 
-    await setBilling(t, { subscriptionTier: 'SPARK', subscriptionPeriod: null, subscriptionCurrentPeriodEnd: null, subscriptionNeedsSync: true });
+    await setBilling(t, { subscriptionTier: 'FREE', subscriptionPeriod: null, subscriptionCurrentPeriodEnd: null, subscriptionNeedsSync: true });
     await subscriptionService_settle(t);
     expect((await tenantOf(t)).paystackSubscriptionCode).toBe(sub.subscription_code);
   }, 60000);
@@ -166,7 +166,7 @@ describe('a cancelled subscription that ends leaves a clean Spark state', () => 
     await onCustomTier(t.tenantId, tier.id);
     const superAdmin = await createSuperAdmin();
     await customTierService.unassign(t.tenantId, superAdmin.id);
-    expect(await tenantOf(t)).toMatchObject(CLEAN_SPARK);
+    expect(await tenantOf(t)).toMatchObject(CLEAN_FREE);
     await prisma.adminAuditEntry.deleteMany({ where: { actorUserId: superAdmin.id } });
   }, 60000);
 });
@@ -177,12 +177,12 @@ const subscriptionService_settle = async (t: PaymentsTenant) => {
   return subscriptionService.settleEnded({ tenantIds: [t.tenantId] });
 };
 
-describe('a Spark tenant with old cancelled subscriptions can subscribe', () => {
+describe('a Free tenant with old cancelled subscriptions can subscribe', () => {
   it('the dev tenant state: canSubscribe true, no "ends", and subscribe starts a checkout', async () => {
     await setBilling(t, DEV_STATE);
     const status = (await api(t).status()).body.data;
     expect(status).toMatchObject({
-      tier: 'SPARK',
+      tier: 'FREE',
       period: null,
       currentPeriodEnd: null,
       cancelAtPeriodEnd: false,
@@ -198,16 +198,16 @@ describe('a Spark tenant with old cancelled subscriptions can subscribe', () => 
   it('the sweep repairs that state', async () => {
     await setBilling(t, DEV_STATE);
     await subscriptionService_settle(t);
-    expect(await tenantOf(t)).toMatchObject(CLEAN_SPARK);
+    expect(await tenantOf(t)).toMatchObject(CLEAN_FREE);
   }, 60000);
 });
 
 describe('the status never says a plan ends without a paid tier and a date', () => {
   const cases: { name: string; data: Prisma.TenantUpdateInput; ends: boolean }[] = [
-    { name: 'Spark, cancelling, no date (the dev tenant)', data: DEV_STATE, ends: false },
+    { name: 'Free, cancelling, no date (the dev tenant)', data: DEV_STATE, ends: false },
     { name: 'a paid tier, cancelling, no date', data: { subscriptionTier: 'CELEBRATE', subscriptionPeriod: 'MONTHLY', subscriptionCancelAtPeriodEnd: true, subscriptionCurrentPeriodEnd: null }, ends: false },
     { name: 'a paid tier, cancelled, its date passed', data: { subscriptionTier: 'CELEBRATE', subscriptionPeriod: 'MONTHLY', subscriptionCancelAtPeriodEnd: true, subscriptionCurrentPeriodEnd: new Date(Date.now() - DAY), subscriptionPendingTierAfterPeriodEnd: 'CELEBRATE' }, ends: false },
-    { name: 'Spark, a pending downgrade left behind', data: { subscriptionTier: 'SPARK', subscriptionPendingTierAfterPeriodEnd: 'CELEBRATE', subscriptionCancelAtPeriodEnd: true }, ends: false },
+    { name: 'Free, a pending downgrade left behind', data: { subscriptionTier: 'FREE', subscriptionPendingTierAfterPeriodEnd: 'CELEBRATE', subscriptionCancelAtPeriodEnd: true }, ends: false },
     { name: 'a paid tier, cancelled, ending in 10 days', data: { subscriptionTier: 'ELEVATE', subscriptionPeriod: 'MONTHLY', subscriptionCancelAtPeriodEnd: true, subscriptionCurrentPeriodEnd: new Date(Date.now() + 10 * DAY), subscriptionPendingTierAfterPeriodEnd: 'CELEBRATE' }, ends: true },
   ];
 
@@ -216,11 +216,11 @@ describe('the status never says a plan ends without a paid tier and a date', () 
     const s = (await api(t).status()).body.data;
     expect(s.cancelAtPeriodEnd).toBe(ends);
     if (ends) {
-      expect(s.tier).not.toBe('SPARK');
+      expect(s.tier).not.toBe('FREE');
       expect(new Date(s.currentPeriodEnd).getTime()).toBeGreaterThan(Date.now());
       expect(s.pendingTierAfterPeriodEnd).toBe('CELEBRATE');
     } else {
-      expect(s).toMatchObject({ tier: 'SPARK', period: null, currentPeriodEnd: null, pendingTierAfterPeriodEnd: null, inGrace: false, graceDeadline: null });
+      expect(s).toMatchObject({ tier: 'FREE', period: null, currentPeriodEnd: null, pendingTierAfterPeriodEnd: null, inGrace: false, graceDeadline: null });
     }
   }, 60000);
 });
@@ -392,25 +392,30 @@ describe('latestPayment is the latest paid charge', () => {
 });
 
 describe('the repair migration (scoped to these tenants)', () => {
-  it('repairs exactly the rows needsSettlingOnSpark would, with a ledger row each', async () => {
+  it('repairs exactly the rows needsSettlingOnFree would, with a ledger row each', async () => {
     const others = await Promise.all([createPaymentsTenant(), createPaymentsTenant(), createPaymentsTenant(), createPaymentsTenant()]);
     const [live, ending, refundWaiting, pastHardStop] = others as [PaymentsTenant, PaymentsTenant, PaymentsTenant, PaymentsTenant];
     await setBilling(t, DEV_STATE);
     await setBilling(live, { subscriptionTier: 'CELEBRATE', subscriptionPeriod: 'MONTHLY', subscriptionCurrentPeriodEnd: new Date(Date.now() - 20 * DAY), paystackSubscriptionCode: `SUB_${randomUUID()}` });
     await setBilling(ending, { subscriptionTier: 'CELEBRATE', subscriptionPeriod: 'MONTHLY', subscriptionCurrentPeriodEnd: new Date(Date.now() + 5 * DAY), subscriptionCancelAtPeriodEnd: true, paystackSubscriptionCode: `SUB_${randomUUID()}` });
-    await setBilling(refundWaiting, { subscriptionTier: 'SPARK', paystackSubscriptionCode: `SUB_${randomUUID()}`, subscriptionNeedsSync: true });
+    await setBilling(refundWaiting, { subscriptionTier: 'FREE', paystackSubscriptionCode: `SUB_${randomUUID()}`, subscriptionNeedsSync: true });
     await setBilling(pastHardStop, { subscriptionTier: 'ELEVATE', subscriptionPeriod: 'ANNUAL', subscriptionCurrentPeriodEnd: new Date(Date.now() - 20 * DAY), paystackSubscriptionCode: null });
 
     const all = [t, live, ending, refundWaiting, pastHardStop];
     const ids = all.map((x) => x.tenantId);
     const expected = new Map<string, boolean>();
-    for (const x of all) expected.set(x.tenantId, needsSettlingOnSpark((await subscriptionRepository.findBillingStateByTenantId(x.tenantId))!));
+    for (const x of all) expected.set(x.tenantId, needsSettlingOnFree((await subscriptionRepository.findBillingStateByTenantId(x.tenantId))!));
     expect([...expected.values()]).toEqual([true, false, false, false, true]);
 
     // The migration's one statement, scoped to these tenants (STEERING §6:
     // never over whole tables in a test).
     // Line endings normalised: a Windows checkout (core.autocrlf) has CRLF.
-    const sql = fs.readFileSync(path.resolve('prisma/migrations/20261121100000_settle_ended_subscriptions/migration.sql'), 'utf8').replace(/\r\n/g, '\n');
+    // Written before Ticket 14 Round 2, when the free plan's value was SPARK;
+    // it is FREE now (renamed in place), and SPARK is the paid plan.
+    const sql = fs
+      .readFileSync(path.resolve('prisma/migrations/20261121100000_settle_ended_subscriptions/migration.sql'), 'utf8')
+      .replace(/\r\n/g, '\n')
+      .replace(/'SPARK'/g, "'FREE'");
     const anchor = '  FROM "Tenant"\n  WHERE ';
     expect(sql.split(anchor)).toHaveLength(2);
     const scoped = sql.replace(anchor, `  FROM "Tenant"\n  WHERE "id" IN (${ids.map((id) => `'${id}'`).join(', ')}) AND `);
@@ -420,7 +425,7 @@ describe('the repair migration (scoped to these tenants)', () => {
       const row = await tenantOf(x);
       const rows = await prisma.paymentLedgerEntry.count({ where: { tenantId: x.tenantId, type: 'SUBSCRIPTION_SYNC_CORRECTED' } });
       if (expected.get(x.tenantId)) {
-        expect(row).toMatchObject(CLEAN_SPARK);
+        expect(row).toMatchObject(CLEAN_FREE);
         expect(rows).toBe(1);
       } else {
         expect(row.paystackSubscriptionCode).not.toBeNull();

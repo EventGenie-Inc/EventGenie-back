@@ -2,7 +2,7 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 // ═══════════════════════════════════════════════════════════
-//  ONE-TIME SETUP — create the four Paystack Plans this
+//  ONE-TIME SETUP — create the Paystack Plans this
 //  environment's subscription billing runs on, and print the
 //  environment variables to set from the result.
 //
@@ -28,7 +28,7 @@ dotenv.config();
 //    npx tsx prisma/create-subscription-plans.ts
 // ═══════════════════════════════════════════════════════════
 
-import { SUBSCRIPTION_PRICES_CENTS } from '../src/modules/subscription/subscription-plans.config.js';
+import { SUBSCRIPTION_PRICES_CENTS, PAID_TIERS, planEnvVar } from '../src/modules/subscription/subscription-plans.config.js';
 
 interface PlanToCreate {
   envVar: string;
@@ -37,15 +37,26 @@ interface PlanToCreate {
   interval: 'monthly' | 'annually';
 }
 
-const PLANS: PlanToCreate[] = [
-  { envVar: 'PAYSTACK_PLAN_CELEBRATE_MONTHLY', name: 'e-velope Celebrate (Monthly)', amountCents: SUBSCRIPTION_PRICES_CENTS.CELEBRATE.MONTHLY, interval: 'monthly' },
-  { envVar: 'PAYSTACK_PLAN_CELEBRATE_ANNUAL', name: 'e-velope Celebrate (Annual)', amountCents: SUBSCRIPTION_PRICES_CENTS.CELEBRATE.ANNUAL, interval: 'annually' },
-  { envVar: 'PAYSTACK_PLAN_ELEVATE_MONTHLY', name: 'e-velope Elevate (Monthly)', amountCents: SUBSCRIPTION_PRICES_CENTS.ELEVATE.MONTHLY, interval: 'monthly' },
-  { envVar: 'PAYSTACK_PLAN_ELEVATE_ANNUAL', name: 'e-velope Elevate (Annual)', amountCents: SUBSCRIPTION_PRICES_CENTS.ELEVATE.ANNUAL, interval: 'annually' },
-];
+// Every paid tier and period with a price (Ticket 14 Round 2: Spark joins
+// Celebrate and Elevate). A plan with no price yet (Spark until Levy sets
+// it) is skipped and said so: no plan is created at an invented amount.
+const TIER_NAME = { SPARK: 'Spark', CELEBRATE: 'Celebrate', ELEVATE: 'Elevate' } as const;
+const PERIOD_NAME = { MONTHLY: 'Monthly', ANNUAL: 'Annual' } as const;
+const PLANS: PlanToCreate[] = [];
+const UNPRICED: string[] = [];
+for (const tier of PAID_TIERS) {
+  for (const period of ['MONTHLY', 'ANNUAL'] as const) {
+    const amountCents = SUBSCRIPTION_PRICES_CENTS[tier][period];
+    const name = `e-velope ${TIER_NAME[tier]} (${PERIOD_NAME[period]})`;
+    if (amountCents === null) { UNPRICED.push(name); continue; }
+    PLANS.push({ envVar: planEnvVar(tier, period), name, amountCents, interval: period === 'MONTHLY' ? 'monthly' : 'annually' });
+  }
+}
 
 const main = async (): Promise<void> => {
   const { listPlans, createPlan } = await import('../src/shared/payments/paystack.client.js');
+
+  for (const name of UNPRICED) console.log(`skipped (no price in SUBSCRIPTION_PRICES_CENTS yet): "${name}"`);
 
   const existing = await listPlans();
   const results: { envVar: string; planCode: string }[] = [];

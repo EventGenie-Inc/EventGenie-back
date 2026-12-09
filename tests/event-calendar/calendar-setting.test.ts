@@ -8,12 +8,13 @@ import { createActor, installFirebaseMock, headersFor, deleteTenantsDeep, type A
 import { saveTierConfigs, writeTierConfig } from '../helpers/tier-config.js';
 import { createCustomTier, onCustomTier, deleteCustomTierFixtures } from '../custom-tiers/custom-tier-fixtures.js';
 import { planValuesFromConfig } from '../../src/modules/subscription-tier-config/effective-plan.util.js';
+import { TIER_CONFIGS } from '../../prisma/seed-steps.js';
 import { createOrganisation, createCalendarEvent, calendar, prisma } from './helpers.js';
 
 // ─────────────────────────────────────────
 //  eventCalendarEnabled, the events calendar's plan setting
 //
-//  Starts on for Celebrate and Elevate, off for Spark (and existing custom
+//  Starts on for Celebrate and Elevate, off for Free (and existing custom
 //  tiers on); the super admin switches it per standard tier and per custom
 //  tier, audit-logged; the organisation's plan decides (a custom tier its
 //  own), and an Event Pass never unlocks it. /me carries it; an event's own
@@ -27,8 +28,8 @@ let restoreTiers: () => Promise<void>;
 const asSuper = () => headersFor(superAdmin);
 
 beforeAll(async () => {
-  restoreTiers = await saveTierConfigs(['SPARK', 'CELEBRATE', 'ELEVATE']);
-  await writeTierConfig('SPARK', { eventCalendarEnabled: false });
+  restoreTiers = await saveTierConfigs(['FREE', 'CELEBRATE', 'ELEVATE']);
+  await writeTierConfig('FREE', { eventCalendarEnabled: false });
   await writeTierConfig('CELEBRATE', { eventCalendarEnabled: true });
   await writeTierConfig('ELEVATE', { eventCalendarEnabled: true });
   superAdmin = await createActor('SUPER_ADMIN', null);
@@ -50,11 +51,13 @@ beforeEach(() => {
 const status = async (actor: Actor) => (await calendar(actor, '2027-03-01', '2027-03-31')).status;
 
 describe('the starting values', () => {
-  it('the migration: Celebrate and Elevate on, Spark off, every existing custom tier on; a new column defaults off', () => {
+  it('the migration: Celebrate and Elevate on, Free off, every existing custom tier on; a new column defaults off', () => {
     const sql = readFileSync(join(process.cwd(), 'prisma/migrations/20261207090000_event_calendar_setting/migration.sql'), 'utf8')
       .replace(/--.*$/gm, '');
     const tierValue = (tier: SubscriptionTier) =>
       new RegExp(`UPDATE "SubscriptionTierConfig" SET "eventCalendarEnabled" = (true|false) WHERE "tier" = '${tier}';`).exec(sql)?.[1];
+    // That migration predates Ticket 14 Round 2: its 'SPARK' is the free plan,
+    // now FREE (the value was renamed in place).
     expect(tierValue('SPARK')).toBe('false');
     expect(tierValue('CELEBRATE')).toBe('true');
     expect(tierValue('ELEVATE')).toBe('true');
@@ -64,25 +67,26 @@ describe('the starting values', () => {
     expect(sql).not.toMatch(/\b(DROP|DELETE|RENAME|ALTER COLUMN)\b/i);
   });
 
-  it('a standard tier with no config row: on except Spark (the same rule)', () => {
-    expect(planValuesFromConfig(null, 'SPARK').eventCalendarEnabled).toBe(false);
+  it('a standard tier with no config row: on except Free (the same rule)', () => {
+    expect(planValuesFromConfig(null, 'FREE').eventCalendarEnabled).toBe(false);
     expect(planValuesFromConfig(null, 'CELEBRATE').eventCalendarEnabled).toBe(true);
     expect(planValuesFromConfig(null, 'ELEVATE').eventCalendarEnabled).toBe(true);
   });
 
-  it('the seed: Celebrate and Elevate on, Spark off', () => {
-    const seed = readFileSync(join(process.cwd(), 'prisma/seed.ts'), 'utf8');
-    const block = (tier: SubscriptionTier) => seed.slice(seed.indexOf(`tier: '${tier}' as const`)).split(/\n  \},/)[0]!;
-    expect(block('SPARK')).toMatch(/eventCalendarEnabled: false,/);
-    expect(block('CELEBRATE')).toMatch(/eventCalendarEnabled: true,/);
-    expect(block('ELEVATE')).toMatch(/eventCalendarEnabled: true,/);
+  it('the seed: Celebrate and Elevate on, Free (and Spark, its copy) off', () => {
+    // The seed's values (prisma/seed-steps.ts since Ticket 14 Round 2).
+    const value = (tier: SubscriptionTier) => TIER_CONFIGS.find((c) => c.tier === tier)?.eventCalendarEnabled;
+    expect(value('FREE')).toBe(false);
+    expect(value('SPARK')).toBe(false);
+    expect(value('CELEBRATE')).toBe(true);
+    expect(value('ELEVATE')).toBe(true);
   });
 
-  it('organisations on each plan, as configured: Spark refused, Celebrate and Elevate allowed', async () => {
-    const spark = await createOrganisation(tenantIds, 'SPARK');
+  it('organisations on each plan, as configured: Free refused, Celebrate and Elevate allowed', async () => {
+    const free = await createOrganisation(tenantIds, 'FREE');
     const celebrate = await createOrganisation(tenantIds, 'CELEBRATE');
     const elevate = await createOrganisation(tenantIds, 'ELEVATE');
-    expect(await status(spark.admin)).toBe(403);
+    expect(await status(free.admin)).toBe(403);
     expect(await status(celebrate.admin)).toBe(200);
     expect(await status(elevate.admin)).toBe(200);
   }, 60_000);
@@ -94,9 +98,9 @@ describe('the organisation\'s plan decides', () => {
     const off = await createCustomTier({ eventCalendarEnabled: false });
     customTierIds.push(on.id, off.id);
 
-    const sparkOnCustom = await createOrganisation(tenantIds, 'SPARK');
-    await onCustomTier(sparkOnCustom.tenantId, on.id);
-    expect(await status(sparkOnCustom.admin)).toBe(200);
+    const freeOnCustom = await createOrganisation(tenantIds, 'FREE');
+    await onCustomTier(freeOnCustom.tenantId, on.id);
+    expect(await status(freeOnCustom.admin)).toBe(200);
 
     const elevateOnCustom = await createOrganisation(tenantIds, 'ELEVATE');
     await onCustomTier(elevateOnCustom.tenantId, off.id);
@@ -107,12 +111,12 @@ describe('the organisation\'s plan decides', () => {
     expect(refused.body.message).toContain(off.name);
 
     // After its end date, the billing tier again.
-    await onCustomTier(sparkOnCustom.tenantId, on.id, new Date(Date.now() - 60_000));
-    expect(await status(sparkOnCustom.admin)).toBe(403);
+    await onCustomTier(freeOnCustom.tenantId, on.id, new Date(Date.now() - 60_000));
+    expect(await status(freeOnCustom.admin)).toBe(403);
   }, 60_000);
 
   it('an Event Pass never unlocks it, not even a Large one, and an event\'s plan settings leave it out', async () => {
-    const { tenantId, admin } = await createOrganisation(tenantIds, 'SPARK');
+    const { tenantId, admin } = await createOrganisation(tenantIds, 'FREE');
     const event = await createCalendarEvent(tenantId, admin.id, [{ date: '2027-03-10' }]);
     await prisma.eventPass.create({ data: { eventId: event.id, tenantId, passTier: 'LARGE' } });
     expect(await status(admin)).toBe(403);
@@ -124,10 +128,10 @@ describe('the organisation\'s plan decides', () => {
   }, 60_000);
 
   it('/me carries it from the organisation\'s plan, and leaves it out while the feature is off', async () => {
-    const spark = await createOrganisation(tenantIds, 'SPARK');
+    const free = await createOrganisation(tenantIds, 'FREE');
     const elevate = await createOrganisation(tenantIds, 'ELEVATE');
     const me = async (actor: Actor) => (await request(app).get('/api/tenants/me').set(headersFor(actor))).body.data.planSettings;
-    expect((await me(spark.admin)).eventCalendarEnabled).toBe(false);
+    expect((await me(free.admin)).eventCalendarEnabled).toBe(false);
     expect((await me(elevate.admin)).eventCalendarEnabled).toBe(true);
     vi.stubEnv('FEATURES_DISABLED', 'eventCalendar');
     try {
@@ -140,10 +144,10 @@ describe('the organisation\'s plan decides', () => {
 
 describe('the super admin switches it', () => {
   it('per standard tier: PUT /api/subscription-tiers/:tier, audit-logged, and the calendar follows at once', async () => {
-    const { admin } = await createOrganisation(tenantIds, 'SPARK');
+    const { admin } = await createOrganisation(tenantIds, 'FREE');
     expect(await status(admin)).toBe(403);
 
-    const on = await request(app).put('/api/subscription-tiers/SPARK').set(asSuper()).send({ eventCalendarEnabled: true });
+    const on = await request(app).put('/api/subscription-tiers/FREE').set(asSuper()).send({ eventCalendarEnabled: true });
     expect(on.status, JSON.stringify(on.body)).toBe(200);
     expect(on.body.data.eventCalendarEnabled).toBe(true);
     expect(await status(admin)).toBe(200);
@@ -152,13 +156,13 @@ describe('the super admin switches it', () => {
       orderBy: { createdAt: 'desc' },
     });
     expect(entry.tenantId).toBeNull();
-    expect(entry.details).toMatchObject({ tier: 'SPARK', before: { eventCalendarEnabled: false }, after: { eventCalendarEnabled: true } });
+    expect(entry.details).toMatchObject({ tier: 'FREE', before: { eventCalendarEnabled: false }, after: { eventCalendarEnabled: true } });
 
-    const off = await request(app).put('/api/subscription-tiers/SPARK').set(asSuper()).send({ eventCalendarEnabled: false });
+    const off = await request(app).put('/api/subscription-tiers/FREE').set(asSuper()).send({ eventCalendarEnabled: false });
     expect(off.body.data.eventCalendarEnabled).toBe(false);
     expect(await status(admin)).toBe(403);
 
-    expect((await request(app).put('/api/subscription-tiers/SPARK').set(asSuper()).send({ eventCalendarEnabled: 'yes' })).status).toBe(422);
+    expect((await request(app).put('/api/subscription-tiers/FREE').set(asSuper()).send({ eventCalendarEnabled: 'yes' })).status).toBe(422);
   }, 60_000);
 
   it('per custom tier: PUT /api/admin/custom-tiers/:id, audit-logged, and on create', async () => {

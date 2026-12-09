@@ -137,11 +137,11 @@ describe('organiser paths, on a plan left unlimited', () => {
   it("the plan's own limit comes first: on a 50-guest plan the refusal is the plan's 403, not the ceiling", async () => {
     installFirebaseMock();
     const tenant = await prisma.tenant.findUniqueOrThrow({ where: { id: organiser.tenantId! } });
-    await prisma.tenant.update({ where: { id: tenant.id }, data: { subscriptionTier: 'SPARK' } });
-    const restoreSpark = await saveTierConfigs(['SPARK']);
+    await prisma.tenant.update({ where: { id: tenant.id }, data: { subscriptionTier: 'FREE' } });
+    const restoreFree = await saveTierConfigs(['FREE']);
     await prisma.subscriptionTierConfig.upsert({
-      where: { tier: 'SPARK' },
-      create: { tier: 'SPARK', maxGuestsPerEvent: 50 },
+      where: { tier: 'FREE' },
+      create: { tier: 'FREE', maxGuestsPerEvent: 50 },
       update: { maxGuestsPerEvent: 50 },
     });
     try {
@@ -151,7 +151,7 @@ describe('organiser paths, on a plan left unlimited', () => {
       expect(res.body.message).toMatch(/50 guest\(s\)/);
     } finally {
       await prisma.tenant.update({ where: { id: tenant.id }, data: { subscriptionTier: tenant.subscriptionTier } });
-      await restoreSpark();
+      await restoreFree();
     }
   }, 60000);
 });

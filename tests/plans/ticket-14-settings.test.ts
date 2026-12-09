@@ -36,8 +36,8 @@ let restoreTiers: () => Promise<void>;
 const asSuper = () => headersFor(superAdmin);
 
 beforeAll(async () => {
-  restoreTiers = await saveTierConfigs(['SPARK', 'CELEBRATE', 'ELEVATE']);
-  await writeTierConfig('SPARK');
+  restoreTiers = await saveTierConfigs(['FREE', 'CELEBRATE', 'ELEVATE']);
+  await writeTierConfig('FREE');
   await writeTierConfig('CELEBRATE', { maxSeats: 3, emailCredits: 0, reminderRoundsPerPeriod: 2, announcementsPerPeriod: 4 });
   await writeTierConfig('ELEVATE', { maxSeats: 10, emailCredits: 500, reminderRoundsPerPeriod: null, announcementsPerPeriod: 1 });
   superAdmin = await createActor('SUPER_ADMIN', null);
@@ -56,7 +56,7 @@ beforeEach(() => {
   installFirebaseMock();
 });
 
-const stateOn = (tier: 'SPARK' | 'CELEBRATE' | 'ELEVATE', customTierId: string | null = null): TenantPlanState => ({
+const stateOn = (tier: 'FREE' | 'CELEBRATE' | 'ELEVATE', customTierId: string | null = null): TenantPlanState => ({
   subscriptionTier: tier,
   subscriptionCancelAtPeriodEnd: false,
   subscriptionCurrentPeriodEnd: null,
@@ -104,7 +104,7 @@ describe('the migration and the settings list', () => {
   });
 
   it('a tier with no row, and a new custom tier: unlimited (null)', async () => {
-    expect(pick(planValuesFromConfig(null, 'SPARK'))).toEqual({ maxSeats: null, emailCredits: null, reminderRoundsPerPeriod: null, announcementsPerPeriod: null });
+    expect(pick(planValuesFromConfig(null, 'FREE'))).toEqual({ maxSeats: null, emailCredits: null, reminderRoundsPerPeriod: null, announcementsPerPeriod: null });
     const res = await request(app).post('/api/admin/custom-tiers').set(asSuper()).send({ name: `T14 plain ${Date.now()}` });
     expect(res.status, JSON.stringify(res.body)).toBe(201);
     customTierIds.push(res.body.data.id);
@@ -114,17 +114,17 @@ describe('the migration and the settings list', () => {
 
 describe('the super admin saves them, audit-logged', () => {
   it('a standard tier: numbers, 0 kept as 0, blank and null as unlimited, before/after in the audit', async () => {
-    const restore = await saveTierConfigs(['SPARK']);
+    const restore = await saveTierConfigs(['FREE']);
     try {
-      await writeTierConfig('SPARK');
+      await writeTierConfig('FREE');
       const res = await request(app)
-        .put('/api/subscription-tiers/SPARK')
+        .put('/api/subscription-tiers/FREE')
         .set(asSuper())
         .send({ maxSeats: 0, emailCredits: 250, reminderRoundsPerPeriod: '', announcementsPerPeriod: null });
       expect(res.status, JSON.stringify(res.body)).toBe(200);
       expect(pick(res.body.data)).toEqual({ maxSeats: 0, emailCredits: 250, reminderRoundsPerPeriod: null, announcementsPerPeriod: null });
 
-      const row = await prisma.subscriptionTierConfig.findUniqueOrThrow({ where: { tier: 'SPARK' } });
+      const row = await prisma.subscriptionTierConfig.findUniqueOrThrow({ where: { tier: 'FREE' } });
       expect(pick(row)).toEqual({ maxSeats: 0, emailCredits: 250, reminderRoundsPerPeriod: null, announcementsPerPeriod: null });
 
       const entry = await prisma.adminAuditEntry.findFirstOrThrow({
@@ -132,13 +132,13 @@ describe('the super admin saves them, audit-logged', () => {
         orderBy: { createdAt: 'desc' },
       });
       expect(entry.details).toMatchObject({
-        tier: 'SPARK',
+        tier: 'FREE',
         before: { maxSeats: null, emailCredits: null },
         after: { maxSeats: 0, emailCredits: 250, reminderRoundsPerPeriod: null, announcementsPerPeriod: null },
       });
 
       // Left out: unchanged.
-      const other = await request(app).put('/api/subscription-tiers/SPARK').set(asSuper()).send({ maxEvents: 4 });
+      const other = await request(app).put('/api/subscription-tiers/FREE').set(asSuper()).send({ maxEvents: 4 });
       expect(pick(other.body.data)).toEqual({ maxSeats: 0, emailCredits: 250, reminderRoundsPerPeriod: null, announcementsPerPeriod: null });
     } finally {
       await restore();
@@ -146,16 +146,16 @@ describe('the super admin saves them, audit-logged', () => {
   }, 60_000);
 
   it('refuses what isn\'t a whole number of 0 or more (422, never a 500), for each setting', async () => {
-    const restore = await saveTierConfigs(['SPARK']);
+    const restore = await saveTierConfigs(['FREE']);
     try {
-      await writeTierConfig('SPARK');
+      await writeTierConfig('FREE');
       for (const key of NEW_KEYS) {
         for (const bad of [-1, 1.5, 'ten', 2_147_483_648, true]) {
-          const res = await request(app).put('/api/subscription-tiers/SPARK').set(asSuper()).send({ [key]: bad });
+          const res = await request(app).put('/api/subscription-tiers/FREE').set(asSuper()).send({ [key]: bad });
           expect(res.status, `${key}=${String(bad)}: ${JSON.stringify(res.body)}`).toBe(422);
         }
       }
-      const max = await request(app).put('/api/subscription-tiers/SPARK').set(asSuper()).send({ emailCredits: 2_147_483_647 });
+      const max = await request(app).put('/api/subscription-tiers/FREE').set(asSuper()).send({ emailCredits: 2_147_483_647 });
       expect(max.status).toBe(200);
       expect(max.body.data.emailCredits).toBe(2_147_483_647);
     } finally {
@@ -220,7 +220,7 @@ describe('resolved like every other limit', () => {
   it('a custom tier with a pass: per setting, the more generous (a larger number, and unlimited beats any)', async () => {
     const tier = await createCustomTier({ maxSeats: 2, emailCredits: null, reminderRoundsPerPeriod: 0, announcementsPerPeriod: 6 });
     customTierIds.push(tier.id);
-    const plan = await resolveEventPlan(stateOn('SPARK', tier.id), eventWith({ eventPass: { passTier: 'LARGE' } }));
+    const plan = await resolveEventPlan(stateOn('FREE', tier.id), eventWith({ eventPass: { passTier: 'LARGE' } }));
     expect(pick(plan.values)).toEqual({ maxSeats: 10, emailCredits: null, reminderRoundsPerPeriod: null, announcementsPerPeriod: 6 });
   }, 60_000);
 

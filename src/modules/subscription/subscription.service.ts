@@ -34,7 +34,7 @@ import { type WebhookContext, type HandlerResult } from '../payment-webhook/paym
 import { subscriptionRepository } from './subscription.repository.js';
 import { resolveEffectiveTier } from './effective-tier.util.js';
 import { resolveLatestSubscriptionPayment, pickLatestSubscriptionPaymentRow } from './latest-subscription-payment.util.js';
-import { needsSettlingOnSpark, subscribeAvailability } from './subscription-state.util.js';
+import { needsSettlingOnFree, subscribeAvailability } from './subscription-state.util.js';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { isCustomTierCurrent, resolveTenantPlan } from '../subscription-tier-config/effective-plan.util.js';
 import {
@@ -42,6 +42,10 @@ import {
   resolveTierAndPeriodFromPlanCode,
   SUBSCRIPTION_PRICES_CENTS,
   isPaidTier,
+  isPlanOffered,
+  isTierOffered,
+  paidPriceCents,
+  PAID_TIERS,
   type PaidSubscriptionTier,
 } from './subscription-plans.config.js';
 import {
@@ -60,13 +64,15 @@ const generateSubscribeReference = (): string => `sub_${crypto.randomBytes(16).t
 const generateUpgradeMarker = (): string => `upg_${crypto.randomBytes(16).toString('hex')}`;
 const isUpgradeMarker = (reference: string | null): boolean => reference?.startsWith('upg_') ?? false;
 
-const TIER_RANK: Record<SubscriptionTier, number> = { SPARK: 0, CELEBRATE: 1, ELEVATE: 2 };
+const TIER_RANK: Record<SubscriptionTier, number> = { FREE: 0, SPARK: 1, CELEBRATE: 2, ELEVATE: 3 };
 const PERIOD_RANK: Record<SubscriptionPeriod, number> = { MONTHLY: 0, ANNUAL: 1 };
-const TIER_LABEL: Record<SubscriptionTier, string> = { SPARK: 'Spark', CELEBRATE: 'Celebrate', ELEVATE: 'Elevate' };
+const TIER_LABEL: Record<SubscriptionTier, string> = { FREE: 'Free', SPARK: 'Spark', CELEBRATE: 'Celebrate', ELEVATE: 'Elevate' };
 const PERIOD_LABEL: Record<SubscriptionPeriod, string> = { MONTHLY: 'monthly', ANNUAL: 'annual' };
 
-// Only a paid standard tier can be bought: Celebrate or Elevate, monthly or
-// annual. Anything else (Spark, a custom tier's id or name, a typo) is 422
+// Only an offered paid standard tier can be bought: Spark (once its price and
+// Paystack plans are set, subscription-plans.config.ts's isPlanOffered),
+// Celebrate or Elevate, monthly or annual. Anything else (Free, Spark while
+// not offered, a custom tier's id or name, a typo) is 422
 // SUBSCRIPTION_PLAN_UNKNOWN before anything is saved or Paystack is called:
 // custom tiers are invoiced outside the app and never sold here.
 export const SUBSCRIPTION_PLAN_UNKNOWN = 'SUBSCRIPTION_PLAN_UNKNOWN';
@@ -79,8 +85,15 @@ export const parsePlanChoice = (body: unknown): SubscribeDto => {
   const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
   const tier = b['tier'];
   const period = b['period'];
-  if (typeof tier !== 'string' || !isPaidTier(tier as SubscriptionTier) || typeof period !== 'string' || !PAID_PERIODS.includes(period as SubscriptionPeriod)) {
-    throw new HttpError(422, 'Choose Celebrate or Elevate, monthly or annual.', SUBSCRIPTION_PLAN_UNKNOWN);
+  if (
+    typeof tier !== 'string' ||
+    !isPaidTier(tier as SubscriptionTier) ||
+    typeof period !== 'string' ||
+    !PAID_PERIODS.includes(period as SubscriptionPeriod) ||
+    !isPlanOffered(tier as PaidSubscriptionTier, period as SubscriptionPeriod)
+  ) {
+    const choices = isTierOffered('SPARK') ? 'Spark, Celebrate or Elevate' : 'Celebrate or Elevate';
+    throw new HttpError(422, `Choose ${choices}, monthly or annual.`, SUBSCRIPTION_PLAN_UNKNOWN);
   }
   return { tier: tier as PaidSubscriptionTier, period: period as SubscriptionPeriod };
 };
@@ -176,8 +189,8 @@ export type SettleReason = 'ENDED' | 'SUBSCRIPTION_DISABLED' | 'SYNC' | 'CUSTOM_
 const settleWithin = async (tx: Prisma.TransactionClient, tenantId: string, reason: SettleReason, now: Date): Promise<boolean> => {
   await subscriptionRepository.lockTenant(tenantId, tx);
   const tenant = await subscriptionRepository.findBillingStateByTenantId(tenantId, tx);
-  if (!tenant || !needsSettlingOnSpark(tenant, now)) return false;
-  await subscriptionRepository.settleOnSpark(tenantId, tx);
+  if (!tenant || !needsSettlingOnFree(tenant, now)) return false;
+  await subscriptionRepository.settleOnFree(tenantId, tx);
   await paymentLedgerService.record(
     {
       type: 'SUBSCRIPTION_SYNC_CORRECTED',
@@ -187,7 +200,7 @@ const settleWithin = async (tx: Prisma.TransactionClient, tenantId: string, reas
       paystackReference: tenant.paystackSubscriptionCode,
       relatedType: 'Tenant',
       relatedId: tenantId,
-      payload: { changes: ['SETTLED_ON_SPARK'], reason, before: billingSnapshot(tenant) } as unknown as Prisma.InputJsonValue,
+      payload: { changes: ['SETTLED_ON_FREE'], reason, before: billingSnapshot(tenant) } as unknown as Prisma.InputJsonValue,
     },
     tx
   );
@@ -195,10 +208,10 @@ const settleWithin = async (tx: Prisma.TransactionClient, tenantId: string, reas
 };
 
 export const subscriptionService = {
-  // ── SETTLE ON SPARK — a tenant on Spark with no live subscription whose
+  // ── SETTLE ON FREE — a tenant on Free with no live subscription whose
   // billing fields still describe one (a cancelled plan past its end, one
   // disabled, a custom tier taken off over stale fields) has them cleared,
-  // once, with a SUBSCRIPTION_SYNC_CORRECTED row (SETTLED_ON_SPARK, the
+  // once, with a SUBSCRIPTION_SYNC_CORRECTED row (SETTLED_ON_FREE, the
   // reason, before). subscription-state.util.ts decides. In `tx` when the
   // caller has one (a webhook, a custom tier's removal), else its own.
   settleIfEnded: async (tenantId: string, reason: SettleReason, now: Date = new Date(), tx?: Prisma.TransactionClient): Promise<boolean> =>
@@ -209,17 +222,22 @@ export const subscriptionService = {
   settleEnded: async ({ now = new Date(), tenantIds }: { now?: Date; tenantIds?: string[] } = {}): Promise<{ settled: number }> => {
     let settled = 0;
     for (const tenant of await subscriptionRepository.findSettleCandidates(now, 500, tenantIds)) {
-      if (!needsSettlingOnSpark(tenant, now)) continue;
+      if (!needsSettlingOnFree(tenant, now)) continue;
       if (await subscriptionService.settleIfEnded(tenant.id, 'ENDED', now)) settled++;
     }
     return { settled };
   },
 
   // Read-only mirror of SUBSCRIPTION_PRICES_CENTS (the frontend reads the
-  // four prices from here, never its own copy).
+  // prices from here, never its own copy), with which paid plans can be
+  // bought now (Ticket 14 Round 2: Spark only once its prices and Paystack
+  // plans are set; a null price is a plan not sold).
   getPricing: (): SubscriptionPricingDto => ({
     currency: 'ZAR',
     prices: SUBSCRIPTION_PRICES_CENTS,
+    offered: Object.fromEntries(
+      PAID_TIERS.map((tier) => [tier, { MONTHLY: isPlanOffered(tier, 'MONTHLY'), ANNUAL: isPlanOffered(tier, 'ANNUAL') }])
+    ) as SubscriptionPricingDto['offered'],
   }),
 
   getStatus: async (tenantId: string, now: Date = new Date()): Promise<SubscriptionStatusDto> => {
@@ -227,7 +245,7 @@ export const subscriptionService = {
     if (!tenant) throw new HttpError(404, ORGANISATION_NOT_FOUND_MESSAGE);
 
     const effectiveTier = resolveEffectiveTier(tenant, now);
-    const onPaidPlan = effectiveTier !== 'SPARK';
+    const onPaidPlan = effectiveTier !== 'FREE';
     const graceDeadline = onPaidPlan && tenant.subscriptionGraceStartedAt
       ? new Date(tenant.subscriptionGraceStartedAt.getTime() + 5 * 24 * 60 * 60 * 1000)
       : null;
@@ -249,7 +267,7 @@ export const subscriptionService = {
         : [];
 
     // A plan "ends" only while the tenant is on a paid tier with a date it
-    // ends on, still ahead. On Spark (a plan already over, however the
+    // ends on, still ahead. On Free (a plan already over, however the
     // stored fields read until the sweep settles them) there is no period,
     // no end and nothing pending after it.
     const ending = onPaidPlan && tenant.subscriptionCancelAtPeriodEnd && tenant.subscriptionCurrentPeriodEnd !== null && tenant.subscriptionCurrentPeriodEnd > now;
@@ -322,7 +340,7 @@ export const subscriptionService = {
       );
     }
 
-    const amountCents = SUBSCRIPTION_PRICES_CENTS[dto.tier][dto.period];
+    const amountCents = paidPriceCents(dto.tier, dto.period);
     const reference = generateSubscribeReference();
     const claimed = await subscriptionRepository.claimPendingAttempt(tenantId, { reference, tier: dto.tier, period: dto.period }, reuseCutoff());
     if (!claimed) {
@@ -452,7 +470,7 @@ export const subscriptionService = {
         throw toPaymentHttpError(failure, 'Could not update the existing subscription.');
       }
 
-      const amountCents = SUBSCRIPTION_PRICES_CENTS[dto.tier][dto.period];
+      const amountCents = paidPriceCents(dto.tier, dto.period);
       try {
         const created = await paystackClient.createSubscription({
           customerCode: tenant.paystackCustomerCode,
@@ -710,7 +728,7 @@ export const subscriptionService = {
     return { claimed: true };
   },
 
-  // ── CANCEL — same mechanism as a downgrade, target tier SPARK.
+  // ── CANCEL — same mechanism as a downgrade, target tier FREE.
   cancel: async (tenantId: string): Promise<{ effectiveAt: Date | null }> => {
     const tenant = await subscriptionRepository.findBillingStateByTenantId(tenantId);
     if (!tenant) throw new HttpError(404, ORGANISATION_NOT_FOUND_MESSAGE);
@@ -905,7 +923,7 @@ export const subscriptionService = {
         // is granted, grace and the period end are left alone; recorded and
         // alerted for a refund. (A checkout whose subscription.create came
         // before its charge has no payment recorded after it: not this.)
-        if (reference && tenant.paystackSubscriptionCode && tenant.subscriptionTier !== 'SPARK') {
+        if (reference && tenant.paystackSubscriptionCode && tenant.subscriptionTier !== 'FREE') {
           const initiated = await paymentLedgerRepository.findSubscribeInitiated(reference, tx);
           const newer = initiated ? await paymentLedgerRepository.findSubscriptionSuccessSince(tenant.id, initiated.createdAt, tx) : null;
           if (initiated && newer) {
@@ -1088,7 +1106,7 @@ export const subscriptionService = {
     const planAmount = plan && typeof plan === 'object' ? (plan as Record<string, unknown>)['amount'] : undefined;
     if (typeof planAmount === 'number') {
       const planData = { amount: planAmount, currency: (plan as Record<string, unknown>)['currency'] ?? 'ZAR' };
-      const check = checkAmount(planData, SUBSCRIPTION_PRICES_CENTS[resolved.tier][resolved.period]);
+      const check = checkAmount(planData, paidPriceCents(resolved.tier, resolved.period));
       if (!check.ok) {
         await recordAmountMismatch(ctx, {
           product: 'SUBSCRIPTION',
@@ -1107,7 +1125,7 @@ export const subscriptionService = {
     const liveOther =
       tenant.paystackSubscriptionCode !== null &&
       !tenant.subscriptionCancelAtPeriodEnd &&
-      tenant.subscriptionTier !== 'SPARK';
+      tenant.subscriptionTier !== 'FREE';
     const expected =
       tenant.subscriptionPendingTier === resolved.tier && tenant.subscriptionPendingPeriod === resolved.period;
 
@@ -1115,7 +1133,7 @@ export const subscriptionService = {
       await paymentLedgerService.record(
         {
           type: 'SUBSCRIPTION_DUPLICATE_DETECTED',
-          amountCents: SUBSCRIPTION_PRICES_CENTS[resolved.tier][resolved.period],
+          amountCents: paidPriceCents(resolved.tier, resolved.period),
           currency: 'ZAR',
           tenantId: tenant.id,
           paystackReference: subscriptionCode,
@@ -1155,7 +1173,7 @@ export const subscriptionService = {
     // A refunded subscription still waiting to be disabled: disable it now
     // that a new one replaces it.
     const refundedLeftover =
-      tenant.subscriptionTier === 'SPARK' && tenant.paystackSubscriptionCode && tenant.paystackSubscriptionEmailToken
+      tenant.subscriptionTier === 'FREE' && tenant.paystackSubscriptionCode && tenant.paystackSubscriptionEmailToken
         ? { code: tenant.paystackSubscriptionCode, token: tenant.paystackSubscriptionEmailToken }
         : null;
 
@@ -1266,7 +1284,7 @@ export const subscriptionService = {
       return { claimed: true };
     }
 
-    if (tenant.subscriptionTier === 'SPARK') {
+    if (tenant.subscriptionTier === 'FREE') {
       // Refunded (or otherwise ended): Paystack has now disabled it.
       await subscriptionRepository.clearSubscriptionCodes(tenant.id, tenant.paystackSubscriptionCode as string, tx);
     } else if (!tenant.subscriptionCancelAtPeriodEnd) {

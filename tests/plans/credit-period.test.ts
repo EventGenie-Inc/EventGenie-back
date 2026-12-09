@@ -26,7 +26,7 @@ const period = (anchor: string, at: string) => {
 const span = (start: string, end: string) => ({ start: sast(start).toISOString(), end: sast(end).toISOString() });
 
 const tenant = (over: Partial<CreditPeriodTenant> = {}): CreditPeriodTenant => ({
-  subscriptionTier: 'SPARK',
+  subscriptionTier: 'FREE',
   subscriptionCancelAtPeriodEnd: false,
   subscriptionCurrentPeriodEnd: null,
   subscriptionGraceStartedAt: null,

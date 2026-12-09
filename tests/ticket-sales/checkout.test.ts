@@ -176,9 +176,9 @@ describe('refusals', () => {
     expect(await refusal(s, [{ ticketTypeId: s.general, quantity: 1 }])).toMatchObject({ status: 409, code: 'TICKET_ORDER_PAYMENTS_UNAVAILABLE' });
   }, 60000);
 
-  it('no plan check: a paid event on an organisation since moved to Spark still sells', async () => {
+  it('no plan check: a paid event on an organisation since moved to Free still sells', async () => {
     const s = await sellingEvent();
-    await prisma.tenant.update({ where: { id: s.org.tenantId }, data: { subscriptionTier: 'SPARK' } });
+    await prisma.tenant.update({ where: { id: s.org.tenantId }, data: { subscriptionTier: 'FREE' } });
     expect((await checkout(s, [{ ticketTypeId: s.general, quantity: 1 }])).status).toBe(201);
   }, 60000);
 });

@@ -33,9 +33,9 @@ const tenantIds: string[] = [];
 let restoreTiers: () => Promise<void>;
 
 beforeAll(async () => {
-  restoreTiers = await saveTierConfigs(['SPARK', 'CELEBRATE', 'ELEVATE']);
-  // The starting values: on for Celebrate and Elevate, off for Spark.
-  await writeTierConfig('SPARK', { eventCalendarEnabled: false });
+  restoreTiers = await saveTierConfigs(['FREE', 'CELEBRATE', 'ELEVATE']);
+  // The starting values: on for Celebrate and Elevate, off for Free.
+  await writeTierConfig('FREE', { eventCalendarEnabled: false });
   await writeTierConfig('CELEBRATE', { eventCalendarEnabled: true });
   await writeTierConfig('ELEVATE', { eventCalendarEnabled: true });
 }, 60_000);
@@ -246,7 +246,7 @@ describe('who sees what', () => {
 
 describe('refusals', () => {
   it('without the plan setting: 403 EVENT_CALENDAR_NOT_ON_PLAN, for the admin and a team member alike', async () => {
-    const { tenantId, admin } = await createOrganisation(tenantIds, 'SPARK');
+    const { tenantId, admin } = await createOrganisation(tenantIds, 'FREE');
     const member = await createActor('EVENT_ADMIN', tenantId);
     for (const actor of [admin, member]) {
       const res = await calendar(actor, '2027-03-01', '2027-03-31');

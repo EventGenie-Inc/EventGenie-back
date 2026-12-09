@@ -43,9 +43,9 @@ afterEach(async () => {
 // Tier names, billing language, and the product's internal name that
 // must never reach a guest response — "Memory Hub" is organiser/support
 // vocabulary; a guest only ever sees "photo album".
-const FORBIDDEN_IN_GUEST_MESSAGE = /plan|upgrade|SPARK|CELEBRATE|ELEVATE|Memory Hub/i;
+const FORBIDDEN_IN_GUEST_MESSAGE = /plan|upgrade|FREE|CELEBRATE|ELEVATE|Memory Hub/i;
 
-const upsertTierConfig = async (tier: 'SPARK' | 'CELEBRATE', memoryHubEnabled: boolean, maxMemoryHubBytesPerEvent: number | null = null) => {
+const upsertTierConfig = async (tier: 'FREE' | 'CELEBRATE', memoryHubEnabled: boolean, maxMemoryHubBytesPerEvent: number | null = null) => {
   if (!tierRestores.has(tier)) tierRestores.set(tier, await saveTierConfigs([tier]));
   return prisma.subscriptionTierConfig.upsert({
     where: { tier },
@@ -68,8 +68,8 @@ const upsertTierConfig = async (tier: 'SPARK' | 'CELEBRATE', memoryHubEnabled: b
 
 describe('Contract C — guest-safe messages (guest-upload-signature, guest-items)', () => {
   it('requestGuestUploadSignature — tier without Memory Hub: guest-safe message, no plan/tier/upgrade wording', async () => {
-    await upsertTierConfig('SPARK', false);
-    const tenant = await createTestTenant(); // SPARK by construction
+    await upsertTierConfig('FREE', false);
+    const tenant = await createTestTenant(); // FREE by construction
     const user = await createTestUserRow({ role: 'TENANT_ADMIN', tenantId: tenant.id });
     const event = await createTestEvent(tenant.id, user.id);
     const { guest, invite } = await createTestGuestWithInvite(event.id, user.id, []);
@@ -240,7 +240,7 @@ describe('Contract C — guest-safe messages (guest-upload-signature, guest-item
   });
 
   it('regression guard — organiser routes keep their plan-naming messages unchanged', async () => {
-    await upsertTierConfig('SPARK', false);
+    await upsertTierConfig('FREE', false);
     const tenant = await createTestTenant();
     const user = await createTestUserRow({ role: 'TENANT_ADMIN', tenantId: tenant.id });
     const event = await createTestEvent(tenant.id, user.id);
@@ -256,8 +256,8 @@ describe('Contract C — guest-safe messages (guest-upload-signature, guest-item
     const err = await memoryHubService.getByEventId(event.id, user.role, user.tenantId).catch((e) => e);
     expect(err).toMatchObject({ statusCode: 403 });
     // Named as customers read it (tierRefusalMessage), never the code.
-    expect(err.message).toContain('Spark');
-    expect(err.message).not.toContain('SPARK');
+    expect(err.message).toContain('Free');
+    expect(err.message).not.toContain('FREE');
     expect(err.message).toContain('Upgrade');
   });
 });

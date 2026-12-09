@@ -65,7 +65,7 @@ import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
 //
 //  The plan is checked ONLY when sales are switched on. Once paid, an event
 //  keeps selling whatever happens to its organisation's plan (a downgrade,
-//  a lapse to Spark): event saves re-sending PAID pass, publishing doesn't
+//  a lapse to Free): event saves re-sending PAID pass, publishing doesn't
 //  re-check it, resuming after a pause doesn't either (it still needs an
 //  active payout account and an active ticket type), and Round B's checkout
 //  must not re-check it.
@@ -198,7 +198,7 @@ const requirementsFor = async (
     hasHostingConfirmation: hosting !== null,
   };
 
-  // The plan's refusal wording (display names: "The Spark plan …"), the
+  // The plan's refusal wording (display names: "The Free plan …"), the
   // same text a refused Start answers with.
   const planMessage = requirements.planAllowsTicketSales ? null : paidTicketingRefusal(plan, true);
 

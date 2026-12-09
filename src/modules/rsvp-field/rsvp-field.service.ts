@@ -29,9 +29,9 @@ export const rsvpFieldService = {
   getById: (id: string, eventId: string, requestingRole: PlatformRole, tenantId: string | null) =>
     fieldInScope(id, eventId, requestingRole, tenantId),
 
-  // Adding a custom question is the tier-gated capability (SPARK has none —
+  // Adding a custom question is the tier-gated capability (FREE has none —
   // event-tier-enforcement.util.ts). It was enforced only in the wizard's
-  // materialize, so a SPARK organiser could add questions here directly.
+  // materialize, so a FREE organiser could add questions here directly.
   // Event-scoped, like every check on an existing event: the tenant's
   // effective tier OR an Event Pass on this event unlocks it. Editing or
   // archiving a question that already exists adds no capability, so those

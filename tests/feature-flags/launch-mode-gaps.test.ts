@@ -37,7 +37,7 @@ afterEach(async () => {
 });
 
 const setup = async () => {
-  const tenant = await createTestTenant(); // SPARK: no paid tickets, no public events on its plan
+  const tenant = await createTestTenant(); // FREE: no paid tickets, no public events on its plan
   const organiser = await createTestUserRow({ role: 'TENANT_ADMIN', tenantId: tenant.id });
   cleanup.push(
     async () => {

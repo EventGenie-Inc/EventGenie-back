@@ -204,7 +204,7 @@ describe('the payout account says when the organisation is restricted', () => {
 });
 
 describe('the public ticket commission rates', () => {
-  const STANDARD: SubscriptionTier[] = ['SPARK', 'CELEBRATE', 'ELEVATE'];
+  const STANDARD: SubscriptionTier[] = ['FREE', 'CELEBRATE', 'ELEVATE'];
   let restoreTiers: () => Promise<void>;
   let savedPasses: { passTier: EventPassTier; ticketCommissionBps: number }[] = [];
   const customTierIds: string[] = [];
@@ -229,7 +229,7 @@ describe('the public ticket commission rates', () => {
   });
 
   it('no sign-in; each standard plan and Event Pass rate (a missing row is 200), the lowest, and never a custom tier', async () => {
-    await setTierRate('SPARK', 300);
+    await setTierRate('FREE', 300);
     await setTierRate('CELEBRATE', 250);
     await setTierRate('ELEVATE', 150);
     await setPassRate('SMALL', 220);
@@ -244,7 +244,7 @@ describe('the public ticket commission rates', () => {
     expect(res.body.data).toEqual({
       defaultBps: 200,
       plans: [
-        { tier: 'SPARK', ticketCommissionBps: 300 },
+        { tier: 'FREE', ticketCommissionBps: 300 },
         { tier: 'CELEBRATE', ticketCommissionBps: 250 },
         { tier: 'ELEVATE', ticketCommissionBps: 150 },
       ],

@@ -7,7 +7,7 @@ import { launchLimitMessage, launchUnavailableMessage, tierRefusalMessage } from
 
 // Called before issuing an upload signature (organiser AND guest paths)
 // and before viewing/managing a hub in ways that assume the tier
-// permits it at all. Spark has no Memory Hub — this is the
+// permits it at all. Free has no Memory Hub — this is the
 // all-or-nothing gate, read at runtime, never hardcoded, so a Super
 // Admin toggling memoryHubEnabled takes effect immediately.
 //
@@ -21,14 +21,14 @@ import { launchLimitMessage, launchUnavailableMessage, tierRefusalMessage } from
 // requestGuestUploadSignature) the way ticket purchases were exempted
 // for an already-published paid event. The two look similar but
 // aren't: every Event gets a MemoryHub row unconditionally at creation
-// regardless of tier (event.repository.ts's create()), so a SPARK
+// regardless of tier (event.repository.ts's create()), so a FREE
 // tenant who NEVER had Memory Hub access still has a hub row sitting
 // there. There is no stored fact distinguishing "this hub was actually
 // enabled and used while paying, then lapsed" from "this tenant never
 // had access at all" — TicketPurchase has no such ambiguity, since a
 // PAID event can only exist if it passed this exact gate at creation
 // or publish time. Bypassing this check for guests would therefore
-// hand SPARK tenants who never paid for Memory Hub a working guest
+// hand FREE tenants who never paid for Memory Hub a working guest
 // upload flow, which is a different and wrong outcome, not a
 // conservative one. Left gated on effective entitlement like every
 // other capability check; flagged here rather than fixed, since a

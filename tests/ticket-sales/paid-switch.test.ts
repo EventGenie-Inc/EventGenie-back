@@ -44,7 +44,7 @@ afterEach(async () => {
 });
 
 // Everything switching on needs.
-const ready = async (tier: 'SPARK' | 'CELEBRATE' | 'ELEVATE' = 'ELEVATE') => {
+const ready = async (tier: 'FREE' | 'CELEBRATE' | 'ELEVATE' = 'ELEVATE') => {
   const org = await createOrg(tier);
   await givePayoutAccount(org.tenantId);
   const ev = await createTicketedEvent(org);
@@ -142,25 +142,25 @@ describe('switching on refuses without each requirement', () => {
 });
 
 describe('the plan setting (paidTicketingEnabled, on the event\'s effective plan)', () => {
-  it('Spark is refused, with the plan named', async () => {
-    const { org, ev } = await ready('SPARK');
+  it('Free is refused, with the plan named', async () => {
+    const { org, ev } = await ready('FREE');
     const res = await switchOn(org, ev);
     expect(res.status).toBe(403);
     expect(res.body.code).toBe('TICKET_SALES_NOT_ON_PLAN');
     // The plan's display name, never its code (tierRefusalMessage).
-    expect(res.body.message).toContain('Spark');
-    expect(res.body.message).not.toContain('SPARK');
-    expect(res.body.message).toBe('The Spark plan does not support paid ticketing. Upgrade your plan, or buy an Event Pass for this event, to sell tickets.');
+    expect(res.body.message).toContain('Free');
+    expect(res.body.message).not.toContain('FREE');
+    expect(res.body.message).toBe('The Free plan does not support paid ticketing. Upgrade your plan, or buy an Event Pass for this event, to sell tickets.');
     expect(await ticketingOf(ev)).toBe('FREE');
   }, 60000);
 
-  it("the status says the plan's refusal up front (planMessage): Spark's names Spark, before any Start", async () => {
-    const { org, ev } = await ready('SPARK');
+  it("the status says the plan's refusal up front (planMessage): Free's names Free, before any Start", async () => {
+    const { org, ev } = await ready('FREE');
     const status = await request(app).get(salesUrl(ev.eventId)).set(headersFor(org.admin));
     expect(status.status).toBe(200);
     expect(status.body.data.requirements.planAllowsTicketSales).toBe(false);
-    expect(status.body.data.planMessage).toContain('Spark');
-    expect(status.body.data.planMessage).not.toContain('SPARK');
+    expect(status.body.data.planMessage).toContain('Free');
+    expect(status.body.data.planMessage).not.toContain('FREE');
     // The same wording a refused Start answers with.
     const refused = await switchOn(org, ev);
     expect(status.body.data.planMessage).toBe(refused.body.message);
@@ -181,8 +181,8 @@ describe('the plan setting (paidTicketingEnabled, on the event\'s effective plan
     }
   }, 60000);
 
-  it('a Spark event with an Event Pass is allowed', async () => {
-    const { org, ev } = await ready('SPARK');
+  it('a Free event with an Event Pass is allowed', async () => {
+    const { org, ev } = await ready('FREE');
     await prisma.eventPass.create({ data: { eventId: ev.eventId, tenantId: org.tenantId, passTier: 'SMALL' } });
     expect((await switchOn(org, ev)).status).toBe(200);
   }, 60000);
@@ -192,7 +192,7 @@ describe('the plan setting (paidTicketingEnabled, on the event\'s effective plan
     const off = await createCustomTier({ paidTicketingEnabled: false });
     customTierIds.push(on.id, off.id);
 
-    const a = await ready('SPARK');
+    const a = await ready('FREE');
     await prisma.tenant.update({ where: { id: a.org.tenantId }, data: { customTierId: on.id, customTierAssignedAt: new Date() } });
     expect((await switchOn(a.org, a.ev)).status).toBe(200);
 
@@ -323,18 +323,18 @@ describe('while paid', () => {
 });
 
 describe('a downgrade never breaks a paid event', () => {
-  // Paid while on Elevate, then the organisation lands on Spark (a lapse,
+  // Paid while on Elevate, then the organisation lands on Free (a lapse,
   // a downgrade): the plan was checked when sales were switched on, never
   // again.
-  const paidThenSpark = async () => {
+  const paidThenFree = async () => {
     const r = await ready('ELEVATE');
     expect((await switchOn(r.org, r.ev)).status).toBe(200);
-    await prisma.tenant.update({ where: { id: r.org.tenantId }, data: { subscriptionTier: 'SPARK' } });
+    await prisma.tenant.update({ where: { id: r.org.tenantId }, data: { subscriptionTier: 'FREE' } });
     return r;
   };
 
   it('the paid event can still be edited, the full form re-sending PUBLIC and PAID, and stays on sale', async () => {
-    const { org, ev } = await paidThenSpark();
+    const { org, ev } = await paidThenFree();
     const h = headersFor(org.admin);
     const save = await request(app).put(`/api/events/${ev.eventId}`).set(h).send({ name: 'Renamed after the downgrade', visibility: 'PUBLIC', ticketing: 'PAID' });
     expect(save.status).toBe(200);
@@ -354,8 +354,8 @@ describe('a downgrade never breaks a paid event', () => {
     expect((await request(app).get(salesUrl(ev.eventId)).set(h)).body.data).toMatchObject({ enabled: true, paused: false });
   }, 60000);
 
-  it('switching sales on for a new event on Spark is still refused', async () => {
-    const { org } = await paidThenSpark();
+  it('switching sales on for a new event on Free is still refused', async () => {
+    const { org } = await paidThenFree();
     const fresh = await createTicketedEvent(org);
     expect((await createType(org.admin, fresh.eventId)).status).toBe(201);
     const res = await switchOn(org, fresh);
@@ -363,11 +363,11 @@ describe('a downgrade never breaks a paid event', () => {
     expect(res.body.code).toBe('TICKET_SALES_NOT_ON_PLAN');
   }, 60000);
 
-  it('resuming after a pause works on Spark; it still needs an active payout account and an active type', async () => {
+  it('resuming after a pause works on Free; it still needs an active payout account and an active type', async () => {
     const { org, ev, ticketId } = await ready('ELEVATE');
     await switchOn(org, ev);
     expect((await setSales(org.admin, ev.eventId, { paused: true })).status).toBe(200);
-    await prisma.tenant.update({ where: { id: org.tenantId }, data: { subscriptionTier: 'SPARK' } });
+    await prisma.tenant.update({ where: { id: org.tenantId }, data: { subscriptionTier: 'FREE' } });
 
     await prisma.tenant.update({ where: { id: org.tenantId }, data: { paystackSubaccountStatus: 'PENDING' } });
     const noPayout = await setSales(org.admin, ev.eventId, { paused: false });
@@ -387,7 +387,7 @@ describe('a downgrade never breaks a paid event', () => {
   }, 60000);
 
   it('publishing a paid draft re-checks neither the plan nor the payout account', async () => {
-    const org = await createOrg('SPARK');
+    const org = await createOrg('FREE');
     const draft = await createTicketedEvent(org, { status: 'DRAFT', ticketing: 'PAID' });
     const res = await request(app).post(`/api/events/${draft.eventId}/publish`).set(headersFor(org.admin));
     expect(res.status).toBe(200);
