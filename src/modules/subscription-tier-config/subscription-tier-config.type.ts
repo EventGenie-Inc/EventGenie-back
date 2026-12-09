@@ -16,6 +16,11 @@ export interface CreateSubscriptionTierConfigDto {
   // bytes (null = unlimited; one document: the route's fixed ceiling).
   maxDocumentBytesPerEvent?: number | null;
   maxDocumentBytesPerFile?: number | null;
+  // Ticket 14 (Round 1: settings only). null = unlimited, 0 = none.
+  maxSeats?: number | null;
+  emailCredits?: number | null;
+  reminderRoundsPerPeriod?: number | null;
+  announcementsPerPeriod?: number | null;
   emailEnabled: boolean;
   smsEnabled: boolean;
   vendorMarketplace: boolean;
@@ -46,6 +51,11 @@ export interface UpdateSubscriptionTierConfigDto {
   maxMemoryHubBytesPerEvent?: number | null;
   maxDocumentBytesPerEvent?: number | null;
   maxDocumentBytesPerFile?: number | null;
+  // Ticket 14 (Round 1: settings only). null = unlimited, 0 = none.
+  maxSeats?: number | null;
+  emailCredits?: number | null;
+  reminderRoundsPerPeriod?: number | null;
+  announcementsPerPeriod?: number | null;
   emailEnabled?: boolean;
   smsEnabled?: boolean;
   vendorMarketplace?: boolean;

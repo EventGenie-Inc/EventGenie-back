@@ -22,14 +22,27 @@ export const TIER_LIMIT_LABELS = {
   maxMemoryHubBytesPerEvent: 'Memory Hub storage per event (bytes)',
   maxDocumentBytesPerEvent: 'Document storage per event (bytes)',
   maxDocumentBytesPerFile: 'Size per document (bytes)',
+  // Ticket 14 (Round 1: settings only). 0 = none.
+  maxSeats: 'Seats',
+  emailCredits: 'Email credits / period',
+  reminderRoundsPerPeriod: 'Reminder rounds / period',
+  announcementsPerPeriod: 'Announcements / period',
 } as const;
 
 export type TierLimitField = keyof typeof TIER_LIMIT_LABELS;
+
+// Ticket 14's settings are INTEGER columns: a figure past the column's range
+// is a 422 here, never Prisma's 500.
+const INT_COLUMN_MAX = 2_147_483_647;
+const INT_FIELDS: ReadonlySet<TierLimitField> = new Set(['maxSeats', 'emailCredits', 'reminderRoundsPerPeriod', 'announcementsPerPeriod']);
 
 export const normalizeTierLimit = (value: unknown, field: TierLimitField): number | null => {
   const message = `Enter a whole number of 0 or more for ${TIER_LIMIT_LABELS[field]}, or leave it blank for unlimited.`;
   const limit = optionalWholeNumber(value, message);
   if (limit !== null && !Number.isSafeInteger(limit)) throw new HttpError(422, message);
+  if (limit !== null && INT_FIELDS.has(field) && limit > INT_COLUMN_MAX) {
+    throw new HttpError(422, `Enter a whole number from 0 to ${INT_COLUMN_MAX} for ${TIER_LIMIT_LABELS[field]}, or leave it blank for unlimited.`);
+  }
   if (field === 'maxDocumentBytesPerFile' && limit !== null && (limit < 1 || limit > GUEST_DOCUMENT_CEILING_BYTES)) {
     throw new HttpError(
       422,

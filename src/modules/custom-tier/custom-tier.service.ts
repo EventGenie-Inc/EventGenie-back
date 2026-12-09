@@ -225,7 +225,12 @@ export const customTierService = {
       }
 
       const previous = { customTierId: tenant.customTierId, endsAt: tenant.customTierEndsAt, current: isCustomTierCurrent(tenant, now) };
-      const updated = await customTierRepository.assign(tenantId, { customTierId: tier.id, endsAt, now, resetBilling: activeSubscription }, tx);
+      const newAssignment = !previous.current || previous.customTierId !== tier.id;
+      const updated = await customTierRepository.assign(
+        tenantId,
+        { customTierId: tier.id, endsAt, now, resetBilling: activeSubscription, newAssignment },
+        tx
+      );
 
       await adminAuditService.record(
         {

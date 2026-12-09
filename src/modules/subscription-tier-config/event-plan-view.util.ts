@@ -25,8 +25,19 @@ import { type GuestLimitInfo } from './guest-tier-enforcement.util.js';
 //    come from the event's own bundle, never the monthly allowance (smsFrom
 //    says which; the bundle's credits are on the pass's own routes).
 //  maxEvents and eventCalendarEnabled are left out: they are the tenant's,
-//  not an event's (on /me); a pass never unlocks the calendar.
+//  not an event's (on /me); a pass never unlocks the calendar. So are
+//  Ticket 14's maxSeats, emailCredits, reminderRoundsPerPeriod and
+//  announcementsPerPeriod: the organisation's team and its credit period.
 // ─────────────────────────────────────────
+
+// The organisation's own settings, never an event's (see above).
+type OrganisationSetting =
+  | 'maxEvents'
+  | 'eventCalendarEnabled'
+  | 'maxSeats'
+  | 'emailCredits'
+  | 'reminderRoundsPerPeriod'
+  | 'announcementsPerPeriod';
 
 export interface EventPlanView {
   // The plan the settings come from, for display: the tenant's plan (a
@@ -44,7 +55,7 @@ export interface EventPlanView {
   passActive: boolean;
   // Where this event's SMS come from (present while sms is on).
   smsFrom?: 'MONTHLY_ALLOWANCE' | 'EVENT_PASS_BUNDLE';
-  settings: Omit<PlanSettings, 'maxEvents' | 'eventCalendarEnabled'>;
+  settings: Omit<PlanSettings, OrganisationSetting>;
 }
 
 export const resolveEventPlanView = async (
@@ -61,7 +72,15 @@ export const resolveEventPlanView = async (
   const passActive = isEventPassActive(event, now);
   const grantedCustom = event.grantedCustomTierId ? await customTierRepository.findById(event.grantedCustomTierId) : null;
 
-  const { maxEvents: _maxEvents, eventCalendarEnabled: _calendar, ...settings } = planSettingsFromValues(plan.values);
+  const {
+    maxEvents: _maxEvents,
+    eventCalendarEnabled: _calendar,
+    maxSeats: _seats,
+    emailCredits: _emailCredits,
+    reminderRoundsPerPeriod: _reminderRounds,
+    announcementsPerPeriod: _announcements,
+    ...settings
+  } = planSettingsFromValues(plan.values);
   settings.maxGuestsPerEvent = guestLimit.limit;
   if (passActive) delete settings.maxSmsPerMonth;
 

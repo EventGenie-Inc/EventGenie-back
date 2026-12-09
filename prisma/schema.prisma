@@ -468,7 +468,24 @@ model Tenant {
   // templates. Never a grant's recipient, never on a custom tier.
   isInternal                   Boolean             @default(false)
 
-  users                   User[]
+  // ── Ticket 14, Round 1 ──
+  // The account's creator: the person who signed the organisation up (set
+  // at sign-up). Existing organisations were backfilled by
+  // 20261209170000_ticket_14_round_1 (the tenant admin with the
+  // organisation's sign-up email, else the earliest tenant admin, else
+  // none). Nothing reads it for a decision yet: from Ticket 14's later
+  // rounds the creator never takes a seat and is never locked out. Null for
+  // the internal organisation and for any the super admin still has to set.
+  creatorUserId                String?             @unique
+  creator                      User?               @relation("TenantCreator", fields: [creatorUserId], references: [id], onDelete: SetNull)
+  // The date whose day of the month (and time, in South African time) the
+  // organisation's credit periods turn on: a paid plan's billing date, or
+  // the custom tier's assignment date. On Free (no paid plan, no custom
+  // tier) the periods count from sign-up (createdAt) whatever this says.
+  // Read only through credit-period.util.ts; nothing sends against it yet.
+  creditPeriodAnchorAt         DateTime?
+
+  users                   User[]              @relation("TenantUsers")
   events                  Event[]
   vendorSpaces            VendorSpace[]
   eventDrafts             EventDraft[]
@@ -507,7 +524,9 @@ model User {
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
 
-  tenant           Tenant?           @relation(fields: [tenantId], references: [id])
+  tenant           Tenant?           @relation("TenantUsers", fields: [tenantId], references: [id])
+  // The organisation this user created (Tenant.creatorUserId), if any.
+  createdTenant    Tenant?           @relation("TenantCreator")
   // Many-to-many — replaces the old single vendorSpaceId FK (Vendor Space
   // Follow-up batch). A person may legitimately manage more than one
   // vendor business; the join table also allows several users on one
@@ -2064,6 +2083,15 @@ model SubscriptionTierConfig {
   // safety ceiling). null = unlimited (one document: the ceiling).
   maxDocumentBytesPerEvent  BigInt?
   maxDocumentBytesPerFile   Int?
+  // Ticket 14 (Round 1: settings only, nothing enforces them yet). null =
+  // unlimited, 0 = none (CHECK >= 0). Seats: tenant and event admins plus
+  // open team invitations, never super admins or the creator. Email credits
+  // and SMS credits (maxSmsPerMonth above, the SMS share) per credit period
+  // (credit-period.util.ts); reminder rounds and announcements per period.
+  maxSeats                  Int?
+  emailCredits              Int?
+  reminderRoundsPerPeriod   Int?
+  announcementsPerPeriod    Int?
   emailEnabled              Boolean          @default(true)
   smsEnabled                Boolean          @default(false)
   vendorMarketplace         Boolean          @default(false)
@@ -2141,6 +2169,11 @@ model CustomTier {
   maxMemoryHubBytesPerEvent BigInt?
   maxDocumentBytesPerEvent  BigInt?
   maxDocumentBytesPerFile   Int?
+  // Ticket 14: the same four settings as SubscriptionTierConfig.
+  maxSeats                  Int?
+  emailCredits              Int?
+  reminderRoundsPerPeriod   Int?
+  announcementsPerPeriod    Int?
   emailEnabled              Boolean  @default(true)
   smsEnabled                Boolean  @default(false)
   vendorMarketplace         Boolean  @default(false)

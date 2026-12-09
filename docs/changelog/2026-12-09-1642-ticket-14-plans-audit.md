@@ -848,3 +848,5 @@ Decisions still needed from Levy:
     period?
 17. **`maxGuestsPerEvent` to "no limit".** Set by the release migration, or
     by Levy in the super admin?
+
+Answered by Levy on 9 Dec: see `2026-12-09-1709-ticket-14-round-1.md`, Decisions.

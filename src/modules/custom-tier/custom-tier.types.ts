@@ -26,6 +26,11 @@ export interface CustomTierInput {
   maxMemoryHubBytesPerEvent?: unknown;
   maxDocumentBytesPerEvent?: unknown;
   maxDocumentBytesPerFile?: unknown;
+  // Ticket 14 (Round 1: settings only). null or blank = unlimited, 0 = none.
+  maxSeats?: unknown;
+  emailCredits?: unknown;
+  reminderRoundsPerPeriod?: unknown;
+  announcementsPerPeriod?: unknown;
   emailEnabled?: unknown;
   smsEnabled?: unknown;
   vendorMarketplace?: unknown;

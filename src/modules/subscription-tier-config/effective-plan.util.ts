@@ -68,6 +68,14 @@ export const PLAN_LIMIT_KEYS = [
   'maxMemoryHubBytesPerEvent',
   'maxDocumentBytesPerEvent',
   'maxDocumentBytesPerFile',
+  // Ticket 14 (Round 1: settings only; nothing enforces them yet). null =
+  // unlimited, 0 = none. SMS credits are maxSmsPerMonth above (the SMS
+  // share), never a second setting. Through this list they reach custom
+  // tiers, grants and passes ("more generous wins") like every limit.
+  'maxSeats',
+  'emailCredits',
+  'reminderRoundsPerPeriod',
+  'announcementsPerPeriod',
 ] as const;
 
 export const PLAN_SWITCH_KEYS = [

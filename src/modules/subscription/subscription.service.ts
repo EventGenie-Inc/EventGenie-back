@@ -36,7 +36,7 @@ import { resolveEffectiveTier } from './effective-tier.util.js';
 import { resolveLatestSubscriptionPayment, pickLatestSubscriptionPaymentRow } from './latest-subscription-payment.util.js';
 import { needsSettlingOnSpark, subscribeAvailability } from './subscription-state.util.js';
 import prisma from '../../shared/prisma/prisma.client.js';
-import { resolveTenantPlan } from '../subscription-tier-config/effective-plan.util.js';
+import { isCustomTierCurrent, resolveTenantPlan } from '../subscription-tier-config/effective-plan.util.js';
 import {
   getPlanCode,
   resolveTierAndPeriodFromPlanCode,
@@ -1166,6 +1166,14 @@ export const subscriptionService = {
     const fromTier = tenant.subscriptionTier;
     const fromPeriod = tenant.subscriptionPeriod;
 
+    // Ticket 14: a subscription that STARTS a paid plan (the tenant was on
+    // Free, or on a custom tier) sets the credit periods' anchor to its
+    // billing date, Paystack's next_payment_date, whose day of the month is
+    // the billing day. A change between paid plans (an upgrade's new
+    // subscription, a resubscribe within a paid period) keeps the anchor:
+    // decision 9, the period date doesn't move.
+    const startsPaidPlan = isCustomTierCurrent(tenant) || !isPaidTier(resolveEffectiveTier(tenant));
+
     await subscriptionRepository.activateSubscription(
       tenant.id,
       {
@@ -1175,6 +1183,7 @@ export const subscriptionService = {
         subscriptionCode,
         emailToken,
         currentPeriodEnd: new Date(nextPaymentDate),
+        ...(startsPaidPlan && { creditPeriodAnchorAt: new Date(nextPaymentDate) }),
         ...(authorization?.authorization_code !== undefined && { authorizationCode: authorization.authorization_code }),
         ...(authorization?.card_type !== undefined && { cardBrand: authorization.card_type }),
         ...(authorization?.last4 !== undefined && { cardLast4: authorization.last4 }),
