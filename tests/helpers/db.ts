@@ -37,7 +37,7 @@ export const createTestTenantAndUser = async (
       name: `Auth Harness Tenant ${suffix}`,
       slug: `auth-harness-${suffix}`,
       email: `auth-harness-${suffix}@test.invalid`,
-      subscriptionTier: 'SPARK',
+      subscriptionTier: 'FREE',
       subscriptionStatus: 'ACTIVE',
       isArchived: false,
     },

@@ -19,12 +19,12 @@ import {
 //  /api/events/:eventId/tickets and /rsvp-fields did no scoping at all:
 //  any EVENT_ADMIN could read, edit or archive any event's tickets and
 //  custom questions by id, both ticket reads were unauthenticated, a
-//  missing id was a bare-Error 500, and the SPARK "no custom RSVP fields"
+//  missing id was a bare-Error 500, and the FREE "no custom RSVP fields"
 //  gate could be skipped by adding a field here instead of through the
 //  wizard. Asserts: another tenant's records are a 404 on every read and
 //  write (and nothing changes); a record reached under the wrong :eventId
 //  of the SAME tenant is a 404 too; ticket reads need an organiser; a
-//  missing id is a 404, not a 500; SPARK cannot add a custom field here.
+//  missing id is a 404, not a 500; FREE cannot add a custom field here.
 // ─────────────────────────────────────────
 
 type Actor = { id: string; firebaseUid: string; email: string; role: 'TENANT_ADMIN' | 'EVENT_ADMIN'; tenantId: string };
@@ -84,7 +84,7 @@ afterAll(async () => {
   }
   await deleteTestUserRow(owner.id);
   await deleteTestUserRow(outsider.id);
-  await prisma.tenant.update({ where: { id: owner.tenantId }, data: { subscriptionTier: 'SPARK' } });
+  await prisma.tenant.update({ where: { id: owner.tenantId }, data: { subscriptionTier: 'FREE' } });
   await deleteTestTenant(owner.tenantId);
   await deleteTestTenant(outsider.tenantId);
   await prisma.$disconnect();
@@ -151,7 +151,7 @@ describe('custom RSVP fields — scoped through the event, tier gate enforced', 
     expect((await request(app).get(`${fieldsUrl(eventId)}/does-not-exist`).set(h)).status).toBe(404);
   }, 60000);
 
-  it('SPARK cannot add a custom field here (403, nothing created); CELEBRATE can', async () => {
+  it('FREE cannot add a custom field here (403, nothing created); CELEBRATE can', async () => {
     const h = headersFor(owner);
     const body = { label: 'Song request', fieldType: 'TEXT', order: 1 };
     const refused = await request(app).post(fieldsUrl(eventId)).set(h).send(body);

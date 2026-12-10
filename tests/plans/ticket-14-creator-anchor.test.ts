@@ -69,7 +69,7 @@ const organisation = async (data: Record<string, unknown> = {}) => {
       name: `T14 ${suffix.slice(0, 8)}`,
       slug: `t14-${suffix}`,
       email: `owner-${suffix}@test.invalid`,
-      subscriptionTier: 'SPARK',
+      subscriptionTier: 'FREE',
       subscriptionStatus: 'ACTIVE',
       ...data,
     },

@@ -505,6 +505,8 @@ describe('the document allowance', () => {
   it("the migration set every tier's allowance: 500 MB per event, 5 MB per document", async () => {
     const statements = backfillStatements(/"SubscriptionTierConfig"/);
     expect(statements).toHaveLength(3);
+    // The migration's text predates Ticket 14 Round 2: its 'SPARK' is the free
+    // plan, now FREE (renamed in place).
     for (const tier of ['SPARK', 'CELEBRATE', 'ELEVATE']) {
       expect(statements.find((s) => s.includes(`'${tier}'`))).toMatch(/"maxDocumentBytesPerEvent" = 524288000, "maxDocumentBytesPerFile" = 5242880/);
     }

@@ -21,10 +21,10 @@ import { saveTierConfigs, writeTierConfig } from '../helpers/tier-config.js';
 //  The standard tier rows are shared: each is saved first and put back
 //  whole (with updatedAt) afterwards, or removed if this file made it; only
 //  invitationDesignsEnabled is set here, to the migration's values (Elevate
-//  on, Spark and Celebrate off).
+//  on, Free and Celebrate off).
 // ─────────────────────────────────────────
 
-const TIERS: SubscriptionTier[] = ['SPARK', 'CELEBRATE', 'ELEVATE'];
+const TIERS: SubscriptionTier[] = ['FREE', 'CELEBRATE', 'ELEVATE'];
 let restoreTiers: () => Promise<void> = async () => undefined;
 const tenantIds: string[] = [];
 const customTierIds: string[] = [];
@@ -105,8 +105,8 @@ const guestDesign = async (o: Organiser) => {
 
 beforeAll(async () => {
   restoreTiers = await saveTierConfigs(TIERS);
-  // Spark and Celebrate off (a missing row already reads off).
-  await prisma.subscriptionTierConfig.updateMany({ where: { tier: { in: ['SPARK', 'CELEBRATE'] } }, data: { invitationDesignsEnabled: false } });
+  // Free and Celebrate off (a missing row already reads off).
+  await prisma.subscriptionTierConfig.updateMany({ where: { tier: { in: ['FREE', 'CELEBRATE'] } }, data: { invitationDesignsEnabled: false } });
   // Elevate on. With no row (a fresh test database) an update changes
   // nothing and designs would read off: write one as the no-row fallback
   // reads, with designs on.
@@ -154,8 +154,8 @@ describe('the plan gate', () => {
     expect(await prisma.storedFile.count({ where: { eventId: o.eventId } })).toBe(filesBefore);
   };
 
-  it('Spark is refused, by its display name', async () => {
-    await expectNotOnPlan(await organiserOn({ tier: 'SPARK' }), /^The Spark plan doesn't include invitation designs\. Upgrade your plan/);
+  it('Free is refused, by its display name', async () => {
+    await expectNotOnPlan(await organiserOn({ tier: 'FREE' }), /^The Free plan doesn't include invitation designs\. Upgrade your plan/);
   }, 60_000);
 
   it('Celebrate is refused, by its display name', async () => {
@@ -168,7 +168,7 @@ describe('the plan gate', () => {
   }, 60_000);
 
   it('a Small Event Pass (Celebrate\'s settings) is refused', async () => {
-    await expectNotOnPlan(await organiserOn({ tier: 'SPARK', pass: 'SMALL' }), /^The Celebrate plan doesn't include invitation designs/);
+    await expectNotOnPlan(await organiserOn({ tier: 'FREE', pass: 'SMALL' }), /^The Celebrate plan doesn't include invitation designs/);
   }, 60_000);
 
   const expectAllowed = async (o: Organiser) => {
@@ -191,8 +191,8 @@ describe('the plan gate', () => {
     await expectAllowed(await organiserOn({ tier: 'ELEVATE' }));
   }, 60_000);
 
-  it('a Large Event Pass (Elevate\'s settings) on Spark is allowed', async () => {
-    await expectAllowed(await organiserOn({ tier: 'SPARK', pass: 'LARGE' }));
+  it('a Large Event Pass (Elevate\'s settings) on Free is allowed', async () => {
+    await expectAllowed(await organiserOn({ tier: 'FREE', pass: 'LARGE' }));
   }, 60_000);
 
   it('a custom tier with the setting on is allowed', async () => {
@@ -424,14 +424,14 @@ describe('after a downgrade', () => {
     const { image, render, body } = await validSave(o);
     expect((await put(o, body)).status).toBe(200);
 
-    await prisma.tenant.update({ where: { id: o.tenantId }, data: { subscriptionTier: 'SPARK' } });
+    await prisma.tenant.update({ where: { id: o.tenantId }, data: { subscriptionTier: 'FREE' } });
 
     expect(await guestDesign(o)).toMatchObject({ kind: 'CANVAS', format: '4:5', hasRsvpButton: true });
 
     const got = await request(app).get(url(o.eventId)).set(headersFor(o.admin));
     expect(got.status).toBe(200);
     expect(got.body.data).toMatchObject({ kind: 'CANVAS', document: body.document, editable: false });
-    expect(got.body.data.notEditableReason).toMatch(/^The Spark plan doesn't include invitation designs/);
+    expect(got.body.data.notEditableReason).toMatch(/^The Free plan doesn't include invitation designs/);
 
     const image2 = await designImage(o);
     const resave = await put(o, canvasBody(image2.url, render.publicId));
@@ -494,7 +494,7 @@ describe('a retired kind (TEMPLATE)', () => {
   const OLD_TEMPLATE_BODY = { kind: 'TEMPLATE', templateId: 'wedding', templateVersion: 1, overrides: { elements: {} } };
 
   it('saving one is 422 DESIGN_KIND_RETIRED on every plan, and writes nothing', async () => {
-    for (const tier of ['ELEVATE', 'SPARK'] as const) {
+    for (const tier of ['ELEVATE', 'FREE'] as const) {
       const o = await organiserOn({ tier });
       for (const body of [OLD_TEMPLATE_BODY, { kind: 'TEMPLATE' }]) {
         const res = await put(o, body);
@@ -522,7 +522,7 @@ describe('a retired kind (TEMPLATE)', () => {
   }, 60_000);
 
   it('saving an upload or a CANVAS design over a leftover row archives it and writes the new design', async () => {
-    const forUpload = await organiserOn({ tier: 'SPARK' });
+    const forUpload = await organiserOn({ tier: 'FREE' });
     const leftUnderUpload = await addLeftoverTemplateDesign(forUpload.eventId, forUpload.admin.id);
     const up = await signedUpload({ kind: 'INVITATION_DESIGN', tenantId: forUpload.tenantId, eventId: forUpload.eventId, uploadedBy: { userId: forUpload.admin.id }, format: 'png' });
     const upload = await put(forUpload, { kind: 'UPLOAD', imageUrl: up.url, cloudinaryPublicId: up.publicId, width: 1080, height: 1350, altText: 'Card' });

@@ -17,6 +17,9 @@ datasource db {
 // ─────────────────────────────────────────
 
 enum SubscriptionTier {
+  // FREE: the free plan (was SPARK until Ticket 14 Round 2, renamed in place).
+  // SPARK: the paid Spark plan, sold like Celebrate and Elevate.
+  FREE
   SPARK
   CELEBRATE
   ELEVATE
@@ -31,7 +34,7 @@ enum SubscriptionStatus {
 // Billing period for a PAID subscription — orthogonal to
 // SubscriptionStatus above (platform-level lockout by a Super Admin;
 // see STEERING.md's terminology table) and to SubscriptionTier (which
-// plan). Null/meaningless for SPARK, which is free and unmetered.
+// plan). Null/meaningless for FREE, which is free and unmetered.
 enum SubscriptionPeriod {
   MONTHLY
   ANNUAL
@@ -337,7 +340,7 @@ model Tenant {
   name               String
   slug               String             @unique
   email              String             @unique
-  subscriptionTier   SubscriptionTier   @default(SPARK)
+  subscriptionTier   SubscriptionTier   @default(FREE)
   subscriptionStatus SubscriptionStatus @default(ACTIVE)
   isArchived         Boolean            @default(false)
   createdAt          DateTime           @default(now())
@@ -376,7 +379,7 @@ model Tenant {
   // sent us, or is our own derivation of what that implies.
   subscriptionPeriod                    SubscriptionPeriod?
   // When the CURRENT paid period ends — the next scheduled renewal date
-  // while active, or the date access reverts to SPARK once cancelled.
+  // while active, or the date access reverts to FREE once cancelled.
   // Sourced from Paystack's own `next_payment_date` at subscription
   // create/renewal time, never computed by adding an interval ourselves
   // (a card can be charged a day late; trust what Paystack reports).
@@ -393,13 +396,13 @@ model Tenant {
   // subscription at the boundary, and Paystack has no documented
   // future-dated subscription start — see the batch report's proration
   // section. Surfaced back to the tenant so they know what to
-  // resubscribe to; effective tier still falls to SPARK at period end
+  // resubscribe to; effective tier still falls to FREE at period end
   // regardless of this value.
   subscriptionPendingTierAfterPeriodEnd SubscriptionTier?
   // Set the moment a renewal charge fails (webhook charge.failed for
   // this subscription); cleared the moment a charge succeeds again.
   // Non-null AND older than 5 days is what resolveEffectiveTier reads as
-  // "grace has lapsed, fall to SPARK" — derived at read time, never
+  // "grace has lapsed, fall to FREE" — derived at read time, never
   // swept by a job (this codebase has none — same reasoning as
   // event-status.util.ts's COMPLETED derivation and the ticketing
   // batch's hold-expiry sweep).

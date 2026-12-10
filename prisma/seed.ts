@@ -1,23 +1,30 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
+// The tier configs, tenants and accounts, and the database steps that write
+// them, live in seed-steps.ts (Ticket 14, Round 2), so a test can run them
+// against the test database. It opens no database or Firebase client and
+// runs nothing on load: the steps run in main(), after the guards below.
+import { ACCOUNTS, TENANTS, differencesFrom, seedCreators, seedTenants, seedTierConfigs } from './seed-steps.js';
+
 // ═══════════════════════════════════════════════════════════
 //  FLAGS
 //
-//  --reset-tier-configs   Overwrite the three SubscriptionTierConfig rows
-//                         with the values in TIER_CONFIGS below, replacing
+//  --reset-tier-configs   Overwrite the SubscriptionTierConfig rows (FREE,
+//                         SPARK, CELEBRATE, ELEVATE) with the values in
+//                         seed-steps.ts's TIER_CONFIGS, replacing
 //                         anything a SUPER_ADMIN has edited. Without it the
 //                         seed only ever CREATES a missing tier config and
 //                         leaves an existing one untouched.
 //
-//  --reset-tenants        Same, for the seed tenants (TENANTS below): put
+//  --reset-tenants        Same, for the seed tenants (seed-steps.ts's TENANTS): put
 //                         name, email, subscriptionTier and
 //                         subscriptionStatus back to the seed values.
 //                         Without it an existing tenant is left alone — a
 //                         tenant deliberately moved to Celebrate for a test
 //                         stays there.
 //
-//  --reset-users          Same, for the seed accounts (ACCOUNTS below):
+//  --reset-users          Same, for the seed accounts (seed-steps.ts's ACCOUNTS):
 //                         put email, username, role, tenantId, isActive and
 //                         isArchived back to the seed values. Without it an
 //                         existing user is left alone.
@@ -121,146 +128,10 @@ assertSafeToRun();
 
 const SEED_TEST_PASSWORD = process.env.SEED_TEST_PASSWORD ?? 'EvelopeDev#2026';
 
-// ── ADDING A TIER COLUMN? THE MIGRATION NEEDS A PER-TIER UPDATE. ─────────
-// `null` on a numeric limit means UNLIMITED (see STEERING.md "Tier
-// enforcement"). A migration that only does ADD COLUMN therefore leaves every
-// existing row unlimited — it fails OPEN. This file cannot fix that for you:
-// the seed never runs against a database it isn't pointed at, and it no
-// longer overwrites existing tier configs. maxVendorSpaces and
-// maxMemoryHubBytesPerEvent were both added exactly that way: correct here,
-// but on any database the seed never touched they are null, i.e. unlimited.
-// So the migration itself must also carry, per tier, something like:
-//   UPDATE "SubscriptionTierConfig" SET "newLimit" = <value> WHERE "tier" = 'CELEBRATE';
-// and this array must be updated to match. To push new seed values onto an
-// existing dev database afterwards, use --reset-tier-configs.
-const TIER_CONFIGS = [
-  {
-    tier: 'SPARK' as const,
-    maxEvents: 1,
-    maxGuestsPerEvent: 50,
-    maxSmsPerMonth: null,
-    // Unreachable in practice — vendorMarketplace:false below blocks SPARK
-    // from the marketplace entirely, before this count is ever checked.
-    // Set explicitly (0) rather than left null/unlimited, for clarity.
-    maxVendorSpaces: 0,
-    // Unreachable too — memoryHubEnabled:false below blocks SPARK from
-    // Memory Hub entirely, before this is ever checked.
-    maxMemoryHubBytesPerEvent: 0,
-    // Guests' documents have their own allowance (20261106090000_storage_rules),
-    // the same on every tier at launch.
-    maxDocumentBytesPerEvent: 500 * 1024 * 1024,
-    maxDocumentBytesPerFile: 5 * 1024 * 1024,
-    emailEnabled: true,
-    smsEnabled: false,
-    vendorMarketplace: false,
-    memoryHubEnabled: false,
-    guestExportEnabled: false,
-    publicEventsEnabled: false,
-    paidTicketingEnabled: false,
-    customRsvpFieldsEnabled: false,
-    vendorPriorityPlacement: false,
-    qrCheckInEnabled: true,
-    invitationDesignsEnabled: false,
-    eventCalendarEnabled: false,
-    isAvailable: true,
-  },
-  {
-    tier: 'CELEBRATE' as const,
-    maxEvents: 5,
-    maxGuestsPerEvent: 300,
-    maxSmsPerMonth: 100,
-    maxVendorSpaces: 2,
-    // 500MB per event — generous for a real gallery of phone photos plus
-    // a handful of short video clips (see upload-constants.ts for the
-    // per-file reasoning), while keeping storage cost per event bounded
-    // on the mid tier. ELEVATE is unlimited below.
-    maxMemoryHubBytesPerEvent: 500 * 1024 * 1024,
-    maxDocumentBytesPerEvent: 500 * 1024 * 1024,
-    maxDocumentBytesPerFile: 5 * 1024 * 1024,
-    emailEnabled: true,
-    smsEnabled: true,
-    vendorMarketplace: true,
-    memoryHubEnabled: true,
-    guestExportEnabled: true,
-    publicEventsEnabled: true,
-    paidTicketingEnabled: true,
-    customRsvpFieldsEnabled: true,
-    vendorPriorityPlacement: false,
-    qrCheckInEnabled: true,
-    invitationDesignsEnabled: false,
-    // The events calendar: Celebrate and above (20261207090000_event_calendar_setting).
-    eventCalendarEnabled: true,
-    isAvailable: true,
-  },
-  {
-    tier: 'ELEVATE' as const,
-    maxEvents: null,
-    maxGuestsPerEvent: null,
-    // 1,000 texts a month (payments release 1; was unlimited). The seed
-    // never overwrites an existing row: production's is set on the super
-    // admin's tier screen.
-    maxSmsPerMonth: 1000,
-    maxVendorSpaces: null,
-    maxMemoryHubBytesPerEvent: null,
-    maxDocumentBytesPerEvent: 500 * 1024 * 1024,
-    maxDocumentBytesPerFile: 5 * 1024 * 1024,
-    emailEnabled: true,
-    smsEnabled: true,
-    vendorMarketplace: true,
-    memoryHubEnabled: true,
-    guestExportEnabled: true,
-    publicEventsEnabled: true,
-    paidTicketingEnabled: true,
-    customRsvpFieldsEnabled: true,
-    vendorPriorityPlacement: true,
-    qrCheckInEnabled: true,
-    // The invitation design editor: Elevate only (20261126090000_canvas_designs).
-    invitationDesignsEnabled: true,
-    eventCalendarEnabled: true,
-    isAvailable: true,
-  },
-];
-
-const TENANTS = {
-  testEventsCo: {
-    name: 'Test Events Co',
-    slug: 'test-events-co',
-    email: 'test-events-co@evelope.test',
-    subscriptionTier: 'CELEBRATE' as const,
-  },
-  sparkTenant: {
-    name: 'Spark Tenant',
-    slug: 'spark-tenant',
-    email: 'spark-tenant@evelope.test',
-    subscriptionTier: 'SPARK' as const,
-  },
-};
-
-interface SeedAccount {
-  email: string;
-  username: string;
-  role: 'SUPER_ADMIN' | 'TENANT_ADMIN' | 'EVENT_ADMIN';
-  tenantSlug: keyof typeof TENANTS | null;
-}
-
-const ACCOUNTS: SeedAccount[] = [
-  { email: 'superadmin@evelope.test', username: 'Super Admin', role: 'SUPER_ADMIN', tenantSlug: null },
-  { email: 'tenantadmin@evelope.test', username: 'Tenant Admin', role: 'TENANT_ADMIN', tenantSlug: 'testEventsCo' },
-  { email: 'eventadmin@evelope.test', username: 'Event Admin', role: 'EVENT_ADMIN', tenantSlug: 'testEventsCo' },
-  { email: 'sparkadmin@evelope.test', username: 'Spark Admin', role: 'TENANT_ADMIN', tenantSlug: 'sparkTenant' },
-];
 
 // ═══════════════════════════════════════════════════════════
 //  MAIN
 // ═══════════════════════════════════════════════════════════
-
-// Field-by-field "key: old → new" for every seed value the existing row does
-// not already hold — so a reset is never silent and a leftover difference is
-// always visible. Shared by the tier configs, tenants and users.
-const differencesFrom = (existing: object, seed: Record<string, unknown>): string[] =>
-  Object.keys(seed)
-    .filter((key) => (existing as Record<string, unknown>)[key] !== seed[key])
-    .map((key) => `${key}: ${JSON.stringify((existing as Record<string, unknown>)[key])} → ${JSON.stringify(seed[key])}`);
 
 async function main() {
   // Loaded here, after the guards above have already passed —
@@ -268,93 +139,12 @@ async function main() {
   const { default: prisma } = await import('../src/shared/prisma/prisma.client.js');
   const { firebaseAdmin } = await import('../src/shared/firebase/firebase.admin.js');
   const { getAuth } = await import('firebase-admin/auth');
-  const { normalizeEmail } = await import('../src/shared/utils/email.util.js');
 
   const auth = getAuth(firebaseAdmin);
 
   try {
-    // ── SubscriptionTierConfig ──────────────────────────────
-    // Create when absent, leave alone when present — a SUPER_ADMIN's edits
-    // through the UI must survive a re-seed. A tier config is live pricing
-    // policy, not fixture data. See --reset-tier-configs above for the one
-    // deliberate way to overwrite, e.g. to populate a column added since.
-    console.log('── Subscription Tier Configs ──');
-    for (const config of TIER_CONFIGS) {
-      const existing = await prisma.subscriptionTierConfig.findUnique({ where: { tier: config.tier } });
-
-      if (!existing) {
-        await prisma.subscriptionTierConfig.create({ data: config });
-        console.log(`  ✔ created ${config.tier}`);
-        continue;
-      }
-
-      const differences = differencesFrom(existing, config);
-
-      if (RESET_TIER_CONFIGS) {
-        await prisma.subscriptionTierConfig.update({ where: { tier: config.tier }, data: config });
-        console.log(
-          differences.length
-            ? `  ↻ reset ${config.tier} — ${differences.join('; ')}`
-            : `  ↻ reset ${config.tier} — already matched the seed values`
-        );
-      } else if (differences.length) {
-        console.log(`  ↷ already exists ${config.tier} — differs from the seed values, left as is (${differences.join('; ')})`);
-      } else {
-        console.log(`  ↷ already exists ${config.tier}`);
-      }
-    }
-    if (!RESET_TIER_CONFIGS) {
-      console.log('  (existing tier configs are never modified — pass --reset-tier-configs to overwrite them with the seed values)');
-    }
-
-    // ── Tenants ──────────────────────────────────────────────
-    // Create when absent, leave alone when present — same rule as the tier
-    // configs above. This used to be an upsert whose update branch reset
-    // name, email, subscriptionTier and subscriptionStatus on every run, so
-    // a tenant put on Celebrate (or SUSPENDED) for a test quietly went back
-    // to its seed values the next time anyone seeded. See --reset-tenants.
-    console.log('\n── Tenants ──');
-    type TenantRow = NonNullable<Awaited<ReturnType<typeof prisma.tenant.findUnique>>>;
-    const tenantRows = {} as Record<keyof typeof TENANTS, TenantRow>;
-    for (const key of Object.keys(TENANTS) as (keyof typeof TENANTS)[]) {
-      const t = TENANTS[key];
-      const seedValues = {
-        name: t.name,
-        // Stored lowercase and trimmed, like every email (shared/utils/email.util.ts).
-        email: normalizeEmail(t.email),
-        subscriptionTier: t.subscriptionTier,
-        subscriptionStatus: 'ACTIVE' as const,
-      };
-      const existing = await prisma.tenant.findUnique({ where: { slug: t.slug } });
-
-      if (!existing) {
-        tenantRows[key] = await prisma.tenant.create({
-          data: { ...seedValues, slug: t.slug, isArchived: false },
-        });
-        console.log(`  ✔ created "${t.name}" (${t.slug}) — ${tenantRows[key].id}`);
-        continue;
-      }
-
-      const differences = differencesFrom(existing, seedValues);
-      if (RESET_TENANTS) {
-        tenantRows[key] = await prisma.tenant.update({ where: { slug: t.slug }, data: seedValues });
-        console.log(
-          differences.length
-            ? `  ↻ reset "${t.name}" (${t.slug}) — ${differences.join('; ')}`
-            : `  ↻ reset "${t.name}" (${t.slug}) — already matched the seed values`
-        );
-      } else {
-        tenantRows[key] = existing;
-        console.log(
-          differences.length
-            ? `  ↷ already exists "${t.name}" (${t.slug}) — differs from the seed values, left as is (${differences.join('; ')})`
-            : `  ↷ already exists "${t.name}" (${t.slug}) — ${existing.id}`
-        );
-      }
-    }
-    if (!RESET_TENANTS) {
-      console.log('  (existing tenants are never modified — pass --reset-tenants to overwrite them with the seed values)');
-    }
+    await seedTierConfigs(prisma, { reset: RESET_TIER_CONFIGS, log: (line) => console.log(line) });
+    const tenantRows = await seedTenants(prisma, { reset: RESET_TENANTS, log: (line) => console.log(line) });
 
     // ── Firebase Auth users + matching Postgres User rows ────
     console.log('\n── Test Accounts ──');
@@ -416,6 +206,9 @@ async function main() {
     if (!RESET_USERS) {
       console.log('  (existing users are never modified — pass --reset-users to overwrite them with the seed values)');
     }
+
+    // Ticket 14: each seeded organisation's creator, now its admins exist.
+    await seedCreators(prisma, tenantRows, { log: (line) => console.log(line) });
 
     // ── Sample event under "Test Events Co" ──────────────────
     console.log('\n── Sample Event ──');

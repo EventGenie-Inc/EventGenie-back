@@ -25,17 +25,22 @@ export type TierCapability =
   | 'qrCheckInEnabled'
   | 'eventCalendarEnabled';
 
+// Ticket 14 Round 2: FREE is the free plan (was SPARK). The paid SPARK plan
+// starts as a copy of FREE's settings, so without a row it defaults as FREE
+// does too.
+const startsAsFree = (tier: SubscriptionTier): boolean => tier === 'FREE' || tier === 'SPARK';
+
 const DEFAULT_WITHOUT_CONFIG: Record<TierCapability, (tier: SubscriptionTier) => boolean> = {
-  publicEventsEnabled: (tier) => tier !== 'SPARK',
-  paidTicketingEnabled: (tier) => tier !== 'SPARK',
-  customRsvpFieldsEnabled: (tier) => tier !== 'SPARK',
+  publicEventsEnabled: (tier) => !startsAsFree(tier),
+  paidTicketingEnabled: (tier) => !startsAsFree(tier),
+  customRsvpFieldsEnabled: (tier) => !startsAsFree(tier),
   vendorPriorityPlacement: (tier) => tier === 'ELEVATE',
   // QR check-in: on for every tier from the start (20261121120000_check_in_passes),
   // so a tier with no config row has it too.
   qrCheckInEnabled: () => true,
   // The events calendar: Celebrate and above from the start
   // (20261207090000_event_calendar_setting), so a tier with no row too.
-  eventCalendarEnabled: (tier) => tier !== 'SPARK',
+  eventCalendarEnabled: (tier) => !startsAsFree(tier),
 };
 
 export const resolveTierCapability = (

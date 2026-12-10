@@ -196,7 +196,7 @@ export const customTierService = {
   // A tenant with an active Paystack subscription is refused, 409
   // CUSTOM_TIER_ACTIVE_SUBSCRIPTION, until the super admin has cancelled it
   // and says so (confirmSubscriptionCancelled: true): its billing state is
-  // then cleared to Spark in the same write, so it's back on Spark when the
+  // then cleared to Free in the same write, so it's back on Free when the
   // custom tier ends or is taken off.
   assign: async (tenantId: string, body: AssignCustomTierInput, actorUserId: string, now: Date = new Date()) => {
     const b = body ?? {};
@@ -260,7 +260,7 @@ export const customTierService = {
   },
 
   // DELETE /api/admin/tenants/:tenantId/custom-tier: back off the custom tier,
-  // onto whatever their billing gives them (Spark, normally). Taking off a
+  // onto whatever their billing gives them (Free, normally). Taking off a
   // tenant with none is a no-op that still answers 200.
   unassign: async (tenantId: string, actorUserId: string, now: Date = new Date()) =>
     prisma.$transaction(async (tx) => {
@@ -270,7 +270,7 @@ export const customTierService = {
       if (!tenant.customTierId) return { tenantId, customTier: null };
 
       await customTierRepository.unassign(tenantId, tx);
-      // Back on what its billing gives: Spark, normally. Billing fields left
+      // Back on what its billing gives: Free, normally. Billing fields left
       // over from a subscription that has ended are cleared, so nothing
       // claims a plan "ends" (subscription-state.util.ts).
       await subscriptionService.settleIfEnded(tenantId, 'CUSTOM_TIER_REMOVED', now, tx);

@@ -16,7 +16,7 @@ import { type LedgerEntryType, type SubscriptionTier, type SubscriptionPeriod } 
 //  Pure and synchronous, same shape as effective-tier.util.ts.
 // ─────────────────────────────────────────
 
-const TIER_LABEL: Record<SubscriptionTier, string> = { SPARK: 'Spark', CELEBRATE: 'Celebrate', ELEVATE: 'Elevate' };
+const TIER_LABEL: Record<SubscriptionTier, string> = { FREE: 'Free', SPARK: 'Spark', CELEBRATE: 'Celebrate', ELEVATE: 'Elevate' };
 const PERIOD_LABEL: Record<SubscriptionPeriod, string> = { MONTHLY: 'Monthly', ANNUAL: 'Annual' };
 
 const isTier = (value: unknown): value is SubscriptionTier => typeof value === 'string' && value in TIER_LABEL;

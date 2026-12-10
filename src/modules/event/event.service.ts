@@ -155,7 +155,7 @@ export const assertEventUpdateAllowed = async (
   // Limits are checked when something is created or switched on, never
   // when it is used: only a CHANGE to public is held to the plan. The stored
   // value re-sent by a full-form save passes, so an organisation whose plan
-  // lapsed (to Spark, say) can still edit its public or paid event, and a
+  // lapsed (to Free, say) can still edit its public or paid event, and a
   // paid event keeps selling. (A change to PAID never gets here: it is the
   // ticket sales switch's, which checks the plan and the payout account when
   // sales are switched on; ticket-sales.service.ts.)
@@ -358,7 +358,7 @@ export const eventService = {
   update: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: UpdateEventDto) => {
     assertEventFieldsValid(data);
     // Tier rules are evaluated against the EVENT's owning tenant, not the
-    // requester's — a SUPER_ADMIN editing a SPARK tenant's event must still
+    // requester's — a SUPER_ADMIN editing a FREE tenant's event must still
     // be bound by that tenant's plan, and a SUPER_ADMIN has no tenantId of
     // their own to fall back on.
     const event = await eventService.getById(id, requestingRole, tenantId);

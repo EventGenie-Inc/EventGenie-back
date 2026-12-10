@@ -251,14 +251,14 @@ export const subscriptionRepository = {
     db.tenant.update({ where: { id: tenantId }, data: { subscriptionCancelAtPeriodEnd: true } }),
 
   // A refunded (or charged-back) subscription: access ends now. The tenant
-  // is on Spark at once; everything it made is kept. Its Paystack codes are
+  // is on Free at once; everything it made is kept. Its Paystack codes are
   // kept until the subscription is disabled at Paystack (post-commit, or
   // the sync: subscriptionNeedsSync), then cleared by clearSubscriptionCodes.
   endSubscriptionNow: (tenantId: string, db: Db = prisma) =>
     db.tenant.update({
       where: { id: tenantId },
       data: {
-        subscriptionTier: 'SPARK',
+        subscriptionTier: 'FREE',
         subscriptionPeriod: null,
         subscriptionCurrentPeriodEnd: null,
         subscriptionCancelAtPeriodEnd: false,
@@ -273,17 +273,17 @@ export const subscriptionRepository = {
   lockTenant: (tenantId: string, tx: Prisma.TransactionClient) =>
     tx.$queryRaw`SELECT id FROM "Tenant" WHERE id = ${tenantId} FOR UPDATE`,
 
-  // On Spark with no live subscription (subscription-state.util.ts's
-  // needsSettlingOnSpark decides): every field that described one cleared,
+  // On Free with no live subscription (subscription-state.util.ts's
+  // needsSettlingOnFree decides): every field that described one cleared,
   // the cancelling and pending-downgrade markers and the stale subscription
   // code included. The customer code and saved card stay (a later charge is
   // still matched by them); a pending checkout stays (the tenant's own next
   // purchase).
-  settleOnSpark: (tenantId: string, db: Db = prisma) =>
+  settleOnFree: (tenantId: string, db: Db = prisma) =>
     db.tenant.update({
       where: { id: tenantId },
       data: {
-        subscriptionTier: 'SPARK',
+        subscriptionTier: 'FREE',
         subscriptionPeriod: null,
         subscriptionCurrentPeriodEnd: null,
         subscriptionCancelAtPeriodEnd: false,
@@ -295,7 +295,7 @@ export const subscriptionRepository = {
     }),
 
   // Tenants that may need settling (the hourly sweep): anything but a clean
-  // Spark row or a paid one inside its period. needsSettlingOnSpark makes
+  // Free row or a paid one inside its period. needsSettlingOnFree makes
   // the decision; this only narrows the list.
   findSettleCandidates: (now: Date, limit: number, tenantIds?: string[]) =>
     prisma.tenant.findMany({
@@ -306,9 +306,9 @@ export const subscriptionRepository = {
           { subscriptionPendingTierAfterPeriodEnd: { not: null } },
           { subscriptionGraceStartedAt: { not: null } },
           { subscriptionCurrentPeriodEnd: { lte: now } },
-          { subscriptionTier: { not: 'SPARK' }, paystackSubscriptionCode: null },
+          { subscriptionTier: { not: 'FREE' }, paystackSubscriptionCode: null },
           {
-            subscriptionTier: 'SPARK',
+            subscriptionTier: 'FREE',
             OR: [{ subscriptionPeriod: { not: null } }, { subscriptionCurrentPeriodEnd: { not: null } }, { paystackSubscriptionCode: { not: null } }],
           },
         ],
@@ -375,7 +375,7 @@ export const subscriptionRepository = {
   // exact mechanism — see effective-tier.util.ts's own comment on why a
   // downgrade cannot safely auto-create the new paid subscription at
   // the period boundary. pendingTier is null for a full cancel (falls
-  // to SPARK), or the target tier for display purposes on a downgrade.
+  // to FREE), or the target tier for display purposes on a downgrade.
   scheduleEndOfPeriodChange: (tenantId: string, pendingTier: SubscriptionTier | null, db: Db = prisma) =>
     db.tenant.update({
       where: { id: tenantId },

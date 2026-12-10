@@ -53,7 +53,7 @@ afterEach(async () => {
   tierRestores.clear();
 });
 
-const upsertTierConfig = async (tier: 'SPARK' | 'CELEBRATE', memoryHubEnabled: boolean) => {
+const upsertTierConfig = async (tier: 'FREE' | 'CELEBRATE', memoryHubEnabled: boolean) => {
   if (!tierRestores.has(tier)) tierRestores.set(tier, await saveTierConfigs([tier]));
   return prisma.subscriptionTierConfig.upsert({
     where: { tier },
@@ -140,8 +140,8 @@ describe('POST /api/memory-hub/guest-view — memoryHubService.getGuestView (Con
   });
 
   it('tier without Memory Hub: { available: false }', async () => {
-    await upsertTierConfig('SPARK', false);
-    const tenant = await createTestTenant(); // subscriptionTier: SPARK by construction
+    await upsertTierConfig('FREE', false);
+    const tenant = await createTestTenant(); // subscriptionTier: FREE by construction
     const user = await createTestUserRow({ role: 'TENANT_ADMIN', tenantId: tenant.id });
     const event = await createTestEvent(tenant.id, user.id);
     const { guest, invite } = await createTestGuestWithInvite(event.id, user.id, []);

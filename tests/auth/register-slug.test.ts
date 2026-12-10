@@ -47,7 +47,7 @@ const register = async (body: Record<string, unknown>) => {
 // Somebody else's tenant already holding an address.
 const takeSlug = async (slug: string) => {
   const tenant = await prisma.tenant.create({
-    data: { name: 'Already here', slug, email: `taken-${randomUUID()}@test.invalid`, subscriptionTier: 'SPARK', subscriptionStatus: 'ACTIVE' },
+    data: { name: 'Already here', slug, email: `taken-${randomUUID()}@test.invalid`, subscriptionTier: 'FREE', subscriptionStatus: 'ACTIVE' },
   });
   createdTenantIds.push(tenant.id);
 };

@@ -13,10 +13,10 @@ import prisma from '../../src/shared/prisma/prisma.client.js';
 //  is left out.
 //
 //  The test database holds no tier configs unless a test writes them; this
-//  file puts SPARK and ELEVATE back as it found them.
+//  file puts FREE and ELEVATE back as it found them.
 // ─────────────────────────────────────────
 
-const TIERS: SubscriptionTier[] = ['SPARK', 'ELEVATE'];
+const TIERS: SubscriptionTier[] = ['FREE', 'ELEVATE'];
 let saved: SubscriptionTierConfig[] = [];
 let tenantId: string;
 let admin: Actor;
@@ -33,7 +33,7 @@ beforeAll(async () => {
   saved = await prisma.subscriptionTierConfig.findMany({ where: { tier: { in: TIERS } } });
   tenantId = (await createTenant()).id;
   admin = await createActor('TENANT_ADMIN', tenantId);
-  await onTier('SPARK');
+  await onTier('FREE');
 }, 60000);
 
 afterAll(async () => {
@@ -54,10 +54,10 @@ afterEach(() => {
 });
 
 describe('GET /api/tenants/me — planSettings', () => {
-  it('changing a setting for SPARK changes what /me returns', async () => {
+  it('changing a setting for FREE changes what /me returns', async () => {
     installFirebaseMock();
-    await onTier('SPARK');
-    const sparkRow = {
+    await onTier('FREE');
+    const freeRow = {
       maxEvents: 1,
       maxGuestsPerEvent: 50,
       maxSmsPerMonth: 0,
@@ -82,8 +82,8 @@ describe('GET /api/tenants/me — planSettings', () => {
       invitationDesignsEnabled: false,
       eventCalendarEnabled: false,
     };
-    await prisma.subscriptionTierConfig.upsert({ where: { tier: 'SPARK' }, create: { tier: 'SPARK', ...sparkRow }, update: sparkRow });
-    expect(await me()).toEqual(sparkRow);
+    await prisma.subscriptionTierConfig.upsert({ where: { tier: 'FREE' }, create: { tier: 'FREE', ...freeRow }, update: freeRow });
+    expect(await me()).toEqual(freeRow);
 
     const switchedOn = {
       maxGuestsPerEvent: 300,
@@ -104,15 +104,15 @@ describe('GET /api/tenants/me — planSettings', () => {
       // Celebrate and above at launch; a super admin can switch it on for any tier.
       eventCalendarEnabled: true,
     };
-    await prisma.subscriptionTierConfig.update({ where: { tier: 'SPARK' }, data: switchedOn });
-    expect(await me()).toEqual({ ...sparkRow, ...switchedOn });
+    await prisma.subscriptionTierConfig.update({ where: { tier: 'FREE' }, data: switchedOn });
+    expect(await me()).toEqual({ ...freeRow, ...switchedOn });
   }, 60000);
 
   it('with no config row, the same fallback the server enforces with', async () => {
     installFirebaseMock();
     await prisma.subscriptionTierConfig.deleteMany({ where: { tier: { in: TIERS } } });
 
-    await onTier('SPARK');
+    await onTier('FREE');
     expect(await me()).toEqual({
       maxEvents: null,
       maxGuestsPerEvent: null,
@@ -138,7 +138,7 @@ describe('GET /api/tenants/me — planSettings', () => {
       qrCheckInEnabled: true,
       // Invitation designs: off without a row, like every newer switch.
       invitationDesignsEnabled: false,
-      // The events calendar: without a row, on except Spark (its starting values).
+      // The events calendar: without a row, on except Free (its starting values).
       eventCalendarEnabled: false,
     });
 
@@ -150,15 +150,15 @@ describe('GET /api/tenants/me — planSettings', () => {
       vendorPriorityPlacement: true,
       // No tier is named in code: without its row, Elevate doesn't have it either.
       invitationDesignsEnabled: false,
-      // The calendar has a no-row starting value: on except Spark.
+      // The calendar has a no-row starting value: on except Free.
       eventCalendarEnabled: true,
     });
-    await onTier('SPARK');
+    await onTier('FREE');
   }, 60000);
 
   it('a switched-off feature’s settings are left out', async () => {
     installFirebaseMock();
-    await onTier('SPARK');
+    await onTier('FREE');
     vi.stubEnv('FEATURES_DISABLED', 'vendors,sms,ticketing,publicEvents,documentFields,qrCheckIn,invitationDesigns,eventCalendar');
     const settings = await me();
     for (const key of ['maxVendorSpaces', 'vendorMarketplace', 'vendorPriorityPlacement', 'maxSmsPerMonth', 'smsEnabled', 'paidTicketingEnabled', 'publicEventsEnabled', 'maxDocumentBytesPerEvent', 'maxDocumentBytesPerFile', 'qrCheckInEnabled', 'invitationDesignsEnabled', 'eventCalendarEnabled']) {

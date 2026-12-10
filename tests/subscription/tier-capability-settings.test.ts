@@ -23,7 +23,7 @@ import {
 //  SubscriptionTierConfig settings a SUPER_ADMIN can switch on for any
 //  tier, the free one included: public events, paid ticketing, custom RSVP
 //  questions, and vendor priority placement. Each one is switched here on
-//  SPARK and shown to change access. A tier with no config row keeps the
+//  FREE and shown to change access. A tier with no config row keeps the
 //  old in-code rule.
 //
 //  The tier rows are shared by every suite. This file never deletes one it
@@ -32,14 +32,14 @@ import {
 //  included (a row it created where there was none is removed).
 // ─────────────────────────────────────────
 
-const TIERS: SubscriptionTier[] = ['SPARK', 'CELEBRATE', 'ELEVATE'];
+const TIERS: SubscriptionTier[] = ['FREE', 'CELEBRATE', 'ELEVATE'];
 let savedConfigs: SubscriptionTierConfig[] = [];
 
-const setSpark = (values: Partial<Record<'publicEventsEnabled' | 'paidTicketingEnabled' | 'customRsvpFieldsEnabled' | 'vendorPriorityPlacement', boolean>>) =>
+const setFree = (values: Partial<Record<'publicEventsEnabled' | 'paidTicketingEnabled' | 'customRsvpFieldsEnabled' | 'vendorPriorityPlacement', boolean>>) =>
   prisma.subscriptionTierConfig.upsert({
-    where: { tier: 'SPARK' },
+    where: { tier: 'FREE' },
     create: {
-      tier: 'SPARK',
+      tier: 'FREE',
       publicEventsEnabled: false,
       paidTicketingEnabled: false,
       customRsvpFieldsEnabled: false,
@@ -55,7 +55,7 @@ const setSpark = (values: Partial<Record<'publicEventsEnabled' | 'paidTicketingE
     },
   });
 
-let tenantId: string; // SPARK
+let tenantId: string; // FREE
 let userId: string;
 
 const event = () => ({ id: randomUUID(), tenantId, eventPass: null, eventDays: [], grantedTier: null, grantedCustomTierId: null, grantedInvitationDesigns: false });
@@ -101,41 +101,41 @@ afterEach(() => {
 });
 
 describe('each new tier setting changes access', () => {
-  it('publicEventsEnabled: off refuses a public event on SPARK, on allows it', async () => {
-    await setSpark({ publicEventsEnabled: false });
+  it('publicEventsEnabled: off refuses a public event on FREE, on allows it', async () => {
+    await setFree({ publicEventsEnabled: false });
     expect(await statusOf(() => assertEventCreatable(tenantId, { visibility: 'PUBLIC' }))).toBe(403);
-    await setSpark({ publicEventsEnabled: true });
+    await setFree({ publicEventsEnabled: true });
     expect(await statusOf(() => assertEventCreatable(tenantId, { visibility: 'PUBLIC' }))).toBe('ok');
   }, 30000);
 
-  it('paidTicketingEnabled: off refuses paid ticketing on SPARK, on allows it (event and payout checks)', async () => {
-    await setSpark({ paidTicketingEnabled: false });
+  it('paidTicketingEnabled: off refuses paid ticketing on FREE, on allows it (event and payout checks)', async () => {
+    await setFree({ paidTicketingEnabled: false });
     expect(await statusOf(() => assertEventCreatable(tenantId, { ticketing: 'PAID' }))).toBe(403);
     expect(await statusOf(() => assertTenantReadyToSellTickets(tenantId))).toBe(403);
 
-    await setSpark({ paidTicketingEnabled: true });
+    await setFree({ paidTicketingEnabled: true });
     expect(await statusOf(() => assertEventCreatable(tenantId, { ticketing: 'PAID' }))).toBe('ok');
     // Past the tier check, the next refusal is the missing payout account.
     expect(await statusOf(() => assertTenantReadyToSellTickets(tenantId))).toBe(422);
   }, 30000);
 
-  it('customRsvpFieldsEnabled: off refuses custom RSVP questions on SPARK, on allows them', async () => {
-    await setSpark({ customRsvpFieldsEnabled: false });
+  it('customRsvpFieldsEnabled: off refuses custom RSVP questions on FREE, on allows them', async () => {
+    await setFree({ customRsvpFieldsEnabled: false });
     expect(await statusOf(() => assertEventUpdatable(event(), { hasCustomRsvpFields: true }))).toBe(403);
-    await setSpark({ customRsvpFieldsEnabled: true });
+    await setFree({ customRsvpFieldsEnabled: true });
     expect(await statusOf(() => assertEventUpdatable(event(), { hasCustomRsvpFields: true }))).toBe('ok');
   }, 30000);
 
-  it('vendorPriorityPlacement: a SPARK tenant’s vendor space ranks as priority only while SPARK has it', async () => {
+  it('vendorPriorityPlacement: a FREE tenant’s vendor space ranks as priority only while FREE has it', async () => {
     const space = await createTestVendorSpace(tenantId, userId);
     try {
       const isPriority = async () => {
         const spaces = await vendorService.getBrowseVendors(null);
         return spaces.find((s) => s.id === space.id)?.isPriority;
       };
-      await setSpark({ vendorPriorityPlacement: false });
+      await setFree({ vendorPriorityPlacement: false });
       expect(await isPriority()).toBe(false);
-      await setSpark({ vendorPriorityPlacement: true });
+      await setFree({ vendorPriorityPlacement: true });
       expect(await isPriority()).toBe(true);
     } finally {
       await deleteTestVendorSpace(space.id);
@@ -161,13 +161,13 @@ describe('each new tier setting changes access', () => {
 });
 
 describe('the super admin tier screen reads and writes the settings', () => {
-  it('PUT /api/subscription-tiers/SPARK switches one on, and a non-boolean is 422', async () => {
+  it('PUT /api/subscription-tiers/FREE switches one on, and a non-boolean is 422', async () => {
     installFirebaseMock();
     const superAdmin = await createActor('SUPER_ADMIN', null);
-    await setSpark({});
+    await setFree({});
     try {
       const res = await request(app)
-        .put('/api/subscription-tiers/SPARK')
+        .put('/api/subscription-tiers/FREE')
         .set(headersFor(superAdmin))
         .send({ customRsvpFieldsEnabled: true });
       expect(res.status).toBe(200);
@@ -179,11 +179,11 @@ describe('the super admin tier screen reads and writes the settings', () => {
       });
 
       const bad = await request(app)
-        .put('/api/subscription-tiers/SPARK')
+        .put('/api/subscription-tiers/FREE')
         .set(headersFor(superAdmin))
         .send({ publicEventsEnabled: 'yes' });
       expect(bad.status).toBe(422);
-      expect((await prisma.subscriptionTierConfig.findUniqueOrThrow({ where: { tier: 'SPARK' } })).publicEventsEnabled).toBe(false);
+      expect((await prisma.subscriptionTierConfig.findUniqueOrThrow({ where: { tier: 'FREE' } })).publicEventsEnabled).toBe(false);
     } finally {
       await prisma.user.delete({ where: { id: superAdmin.id } });
     }

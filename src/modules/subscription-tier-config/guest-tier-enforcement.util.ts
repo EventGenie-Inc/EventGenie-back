@@ -84,7 +84,7 @@ export const resolveGuestLimit = async (
 // strings, so a missed call site fails to compile rather than falling
 // back to tenant-only resolution. Evaluated against the EVENT's owning
 // tenant, not the requester's, mirroring assertEventUpdatable's existing
-// reasoning: a SUPER_ADMIN acting on a SPARK tenant's event must still be
+// reasoning: a SUPER_ADMIN acting on a FREE tenant's event must still be
 // bound by that tenant's plan (or its event's pass), and has no tenantId
 // of their own to fall back on.
 //

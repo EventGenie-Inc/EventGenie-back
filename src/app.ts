@@ -247,6 +247,7 @@ app.get('/health', (_req: Request, res: Response) => {
 //  /api/payments/webhook (public — Paystack calls this)
 //  /api/config/features (public — which optional features are on)
 //  /api/config/ticket-commission (public — the public plans' ticket commission)
+//  /api/config/plans (public — the standard plans' prices and which are sold)
 //
 //  A switched-off feature's routes 404 through requireFeature
 //  (shared/middleware/feature.middleware.ts), applied inside each

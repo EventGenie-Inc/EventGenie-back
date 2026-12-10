@@ -165,7 +165,7 @@ describe('a genuine refund of the subscription', () => {
 
     await sendWebhook('refund.processed', { id: 'rf_genuine', transaction_reference: reference, amount: ELEVATE_M, currency: 'ZAR' });
     const tenant = await tenantOf(t);
-    expect(tenant.subscriptionTier).toBe('SPARK');
+    expect(tenant.subscriptionTier).toBe('FREE');
     expect(fakePaystack.subscriptions.get(sub.subscription_code)?.status).toBe('cancelled');
     const issued = await prisma.paymentLedgerEntry.findFirstOrThrow({ where: { tenantId: t.tenantId, type: 'REFUND_ISSUED' } });
     expect(issued.payload).toMatchObject({ product: 'SUBSCRIPTION', effect: 'SUBSCRIPTION_ENDED' });

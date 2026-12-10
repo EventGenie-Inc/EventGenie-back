@@ -19,7 +19,7 @@ export interface DaySpec {
   archived?: boolean;
 }
 
-export const createOrganisation = async (tenantIds: string[], tier: 'SPARK' | 'CELEBRATE' | 'ELEVATE' = 'ELEVATE') => {
+export const createOrganisation = async (tenantIds: string[], tier: 'FREE' | 'CELEBRATE' | 'ELEVATE' = 'ELEVATE') => {
   const tenant = await createTenant(`Calendar ${randomUUID().slice(0, 8)}`);
   tenantIds.push(tenant.id);
   if (tier !== 'ELEVATE') await prisma.tenant.update({ where: { id: tenant.id }, data: { subscriptionTier: tier } });

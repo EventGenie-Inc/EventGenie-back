@@ -2,6 +2,7 @@ import { EventPassTier, SubscriptionTier } from '@prisma/client';
 import { DEFAULT_TICKET_COMMISSION_BPS } from '../../shared/payments/ticket-commission.util.js';
 import { resolveStandardPlan } from '../subscription-tier-config/effective-plan.util.js';
 import { eventPassTierConfigRepository } from '../event-pass/event-pass-tier-config.repository.js';
+import { isTierOffered } from '../subscription/subscription-plans.config.js';
 
 // ─────────────────────────────────────────
 //  THE PUBLIC TICKET COMMISSION RATES (Ticket 9, Round C)
@@ -23,12 +24,20 @@ export interface PublicTicketCommissionDto {
   lowestBps: number;
 }
 
-const PLAN_ORDER: SubscriptionTier[] = [SubscriptionTier.SPARK, SubscriptionTier.CELEBRATE, SubscriptionTier.ELEVATE];
+// Ticket 14 Round 2: FREE is the free plan (was SPARK). The paid SPARK plan is
+// listed only while it's offered for sale (isTierOffered), so an unsold Spark
+// shows nowhere.
+const planOrder = (): SubscriptionTier[] => [
+  SubscriptionTier.FREE,
+  ...(isTierOffered('SPARK') ? [SubscriptionTier.SPARK] : []),
+  SubscriptionTier.CELEBRATE,
+  SubscriptionTier.ELEVATE,
+];
 const PASS_ORDER: EventPassTier[] = [EventPassTier.SMALL, EventPassTier.STANDARD, EventPassTier.LARGE];
 
 export const getPublicTicketCommission = async (): Promise<PublicTicketCommissionDto> => {
   const [plans, passRows] = await Promise.all([
-    Promise.all(PLAN_ORDER.map(async (tier) => ({ tier, ticketCommissionBps: (await resolveStandardPlan(tier)).ticketCommissionBps }))),
+    Promise.all(planOrder().map(async (tier) => ({ tier, ticketCommissionBps: (await resolveStandardPlan(tier)).ticketCommissionBps }))),
     eventPassTierConfigRepository.findAll(),
   ]);
   const eventPasses = PASS_ORDER.map((passTier) => ({

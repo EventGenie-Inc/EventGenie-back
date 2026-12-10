@@ -117,7 +117,7 @@ export const vendorService = {
   // ─────────────────────────────────────────
   findNearbyVendors: async (latitude: number, longitude: number, requestingTenantId: string | null, radiusKm?: number) => {
     // Gate on the SEARCHING tenant's plan, not a target being created —
-    // a SPARK tenant is blocked from the marketplace both as a vendor
+    // a FREE tenant is blocked from the marketplace both as a vendor
     // (assertVendorSpaceCreatable) and as a searcher (here).
     await assertVendorMarketplaceAccessible(requestingTenantId);
     return vendorRepository.findSpacesNearLocation(latitude, longitude, await priorityPlans(), radiusKm);

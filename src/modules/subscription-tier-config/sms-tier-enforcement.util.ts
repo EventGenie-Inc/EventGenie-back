@@ -57,10 +57,10 @@ export const assertSmsSendable = async (
   if (!tenant) throw new HttpError(404, 'Tenant not found');
 
   // Rule A is gated on smsEnabled, NOT on tier name or maxSmsPerMonth.
-  // This is necessary, not stylistic: seeded SPARK config has
+  // This is necessary, not stylistic: seeded FREE config has
   // maxSmsPerMonth: null (which the codebase's own "null = unlimited"
   // convention, used below for Rule B, would misread as permissive) but
-  // smsEnabled: false. Reading smsEnabled first is what makes Spark
+  // smsEnabled: false. Reading smsEnabled first is what makes Free
   // correctly blocked despite the null limit, and is what lets a
   // SUPER_ADMIN's live tier-config edits take effect immediately with no
   // hardcoded tier check anywhere. ACTION-time (dispatching NEW sms): an

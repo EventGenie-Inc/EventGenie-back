@@ -17,14 +17,14 @@ import { DEFAULT_TICKET_COMMISSION_BPS } from '../../shared/payments/ticket-comm
 //  THE EFFECTIVE PLAN — the one resolution every tier check goes through
 //  (STEERING "Tier enforcement", "Custom tiers").
 //
-//  A tenant's plan is either a standard tier (Spark, Celebrate, Elevate:
+//  A tenant's plan is either a standard tier (Free, Spark, Celebrate, Elevate:
 //  SubscriptionTierConfig) or a custom tier (CustomTier), and every check
 //  reads the plan's SETTINGS (PlanValues) from here, never a tier's name:
 //
 //  - resolvePlanIdentity (pure): which plan. A custom tier while assigned
 //    and before its end date; otherwise the standard tier the billing state
 //    gives (resolveEffectiveTier: grace, cancel-at-period-end), which is
-//    Spark for a tenant whose custom tier has ended, since an active Paystack
+//    Free for a tenant whose custom tier has ended, since an active Paystack
 //    subscription blocks the assignment.
 //  - resolveTenantPlan: that plan's settings. Tenant-scoped checks (the
 //    event limit, the vendor marketplace, /me's planSettings).
