@@ -16,10 +16,12 @@ checkout was left on `dev`, clean. Not committed.
 
 ## Status
 
-Done: built and tested, full suite green twice. Not committed. Synced to the
+Done: built and tested, full suite green. Not committed. Synced to the
 backend branch `feat/ticket-14-round-2-free-plan` (this file and its index line).
-That branch had an uncommitted Round 2b by then (new prices, a public price
-endpoint), which this work doesn't follow: see Open items.
+
+Follow-up 1 (prices from the backend, 10 Dec, after the backend's Round 2b was
+committed as f401924): done, see "Follow-ups" at the end. Every plan price now
+comes from the public `GET /api/config/plans`; the frontend keeps none.
 
 ## Brief
 
@@ -343,30 +345,180 @@ controls panel, whose fixture the harness left empty; not from this change.)
 
 ## Open items / next
 
-- **Levy, prices: the backend's Round 2b doesn't match this frontend.** At
-  sync time the backend branch had an uncommitted Round 2b (decision D-R2b,
-  10 Dec; see `2026-12-09-1821-ticket-14-round-2.md`). It sets Celebrate to
-  R499 / R4,990 (was R299 / R2,990) and Spark to R199 / R1,990. This frontend
-  was built to the brief ("no change to Celebrate or Elevate") and still shows
-  Celebrate at R299 / R2,990 from its own constants
-  (`SUBSCRIPTION_PRICES_CENTS`), on the Pricing page and the organiser's
-  Subscription page. If both ship as they are, the pages show R299 while
-  Paystack charges R499. Needs a frontend follow-up before shipping, or Round
-  2b held back.
-- **Next: the public price endpoint** (follow-up to F-pricing-source). Round 2b
-  also adds `GET /api/config/plans`: public, cached 5 minutes, returning
-  `{ currency, plans: [{ tier, pricesCents, offered }] }` for every standard
-  plan. Reading every price from it (not only Spark's, and not only for a
-  signed-in tenant admin) would let signed-out visitors see a Spark card once
-  it's for sale. It would also fix the Celebrate mismatch above and remove
-  the frontend's own price constants. Its shape differs from
-  `/api/subscriptions/plans`, so this is a small change plus specs, not only a
-  new URL. Not done here: Round 2b came after the brief and isn't committed.
-- **Levy:** confirm the decisions above, the Spark card's wording, and
-  whether the Terms wording change needs a new terms version
-  (`TERMS_VERSION`, backend).
+- ~~Prices: the backend's Round 2b doesn't match this frontend~~ and ~~the
+  public price endpoint~~: done in Follow-up 1. Every price now comes from
+  `GET /api/config/plans`, and F-pricing-source no longer applies.
+- **Levy:** confirm the decisions above (and Follow-up 1's), and whether the
+  Terms wording change needs a new terms version (`TERMS_VERSION`, backend).
 - **Ship together** with the backend's `feat/ticket-14-round-2-free-plan`:
   this frontend sends and expects FREE.
 - **Later:** once Spark is given its own settings, its Pricing card lines and
   the upgrade wording ("Upgrade to Celebrate or Elevate") need Spark; the
   four allowances are shown to organisers when they're enforced (Round 3 on).
+
+## Follow-ups
+
+### Follow-up 1: prices from the backend (10 Dec)
+
+**Brief.** After the backend's Round 2b was committed (f401924; decision D-R2b:
+Spark R199 / R1,990, Celebrate R499 / R4,990, Elevate R999 / R9,990), copy
+STEERING.md and docs/changelog/ again. Remove the frontend's own plan prices and
+read every plan's prices and `offered` from the public `GET /api/config/plans`
+on the Pricing page, the Subscription page and the Event Pass screens.
+Signed-out visitors see Spark once it's offered. No price while loading or on
+failure. Spark's card: "For one organiser running regular events." Fix the stale
+R299 comment in pass-purchase.ts; the Event Pass gate's "from" price stays on
+Celebrate (passes are replaced in Round 8). Free always shows its card on the
+Pricing and Subscription pages, though the answer says `offered: false`;
+`offered` only decides whether a paid plan can be bought.
+
+**Sync in.** Round 2b's commit already carried this file and its index line.
+Only `2026-12-09-1821-ticket-14-round-2.md` differed (its committed text); all
+14 changelog files and STEERING.md were copied from the backend branch and
+matched by cmp and SHA-256.
+
+#### Decisions
+
+- **FU1-a. One shared answer.** A new root `PublicPlansService` asks
+  `GET /api/config/plans` once and shares the answer with every screen. It asks
+  again after five minutes (the backend's own `max-age=300`) or after a failure.
+  A failed refresh keeps the last answer. Supersedes F-pricing-source: the
+  endpoint is public, so it's asked for signed in or out, and
+  `/api/subscriptions/plans` is no longer called by the frontend
+  (`SubscriptionService.getPlans` removed).
+- **FU1-b. No price, never a guess.** While loading or after a failure, a paid
+  card has no price, no "/month", no year line, and no "2 months free" anywhere.
+  On the Subscription page its button is disabled and nothing paid can be
+  chosen. A plan's price that isn't a whole number of 0 or more counts as no
+  price. On failure, one line says so: on the Pricing page "We couldn't load the
+  plan prices. Refresh the page to try again."; on the Subscription page "We
+  couldn't load the plan prices, so a paid plan can't be chosen right now." with
+  "Try again".
+- **FU1-c. Free is R0 by definition.** Free's card shows "Free" (Pricing page)
+  and R0.00 (Subscription page) even before the answer comes: it costs nothing,
+  so that isn't a guess. It's never "offered", even if an answer said so;
+  switching down to it ("Downgrade") never depends on the answer.
+- **FU1-d. `offered` applies to every paid plan.** Spark's card shows only while
+  offered (or while it's the plan being paid for). Celebrate's and Elevate's
+  cards always show (the backend always offers them), but a period's price and
+  its button show only while it's offered.
+- **FU1-e. "2 months free" only where true.** The Pricing intro's "Pay yearly
+  and get 2 months free." and the Subscription page's Annual badge show only
+  while every paid plan sold yearly is priced at exactly 10 months; each
+  Pricing card's year line says it per plan.
+- **FU1-f. Event Pass screens.** The gate asks for the prices only once it
+  opens with payments on (it sits closed on many pages). Its "Subscribe from
+  …/month" stays on Celebrate's monthly price and is left out until the
+  price is known. The purchase screen's repeat-buyer line ("Two passes cost
+  more than a month of Celebrate (R499.00).") is shown only with the price
+  known and only while it's true (two Small passes, R798, cost more than
+  Celebrate's month). Pass prices themselves are unchanged constants.
+
+#### Changes
+
+- `core/models/subscription.model.ts`: `SubscriptionPricing` replaced by
+  `PublicPlan` and `PublicPlans` (the endpoint's shape).
+- `core/services/public-plans.service.ts` (new): `PublicPlansService`
+  (`plans()`, `loading()`, `failed()`, `load()`).
+- `core/models/subscription-plans.config.ts`: `SUBSCRIPTION_PRICES_CENTS`,
+  `isSparkOffered` and `isSparkOfferedAtAll` removed. New `planPriceCents`,
+  `isPlanOffered`, `isPlanOfferedAtAll`, `hasMonthsFree` and
+  `yearlyMonthsFreeHolds`, all reading the answer.
+- `core/services/subscription.service.ts`: `getPlans` removed.
+- Pricing page (`pricing-page.ts`/`.html`): prices from the service for
+  everyone; `planCard(tier, plans)` per FU1-c/d; `FREE_PLAN_LINE`; the failure
+  line; the "2 months free" intro only when true; Spark's blurb "For one
+  organiser running regular events."; the tenant-admin check and
+  `AuthService`/`Role` use removed. A Spark card sold only by the year no
+  longer shows Free's "Free for as long as you like" under its price (the
+  template's old fallback).
+- Subscription page (`subscription.ts`/`.html`/`.css`): prices and `forSale`
+  from the service; a paid button disabled while it can't be bought; no
+  "/ mo" without a price; the failure line with "Try again"; the Annual badge
+  only when true.
+- `shared/components/event-pass-gate/event-pass-gate.ts`/`.html`: per FU1-f.
+- `features/events/event-pass/pass-purchase/pass-purchase.ts`: per FU1-f; the
+  stale "R299" comment now says R499 and why the line is checked.
+- `core/models/event-pass-plans.config.ts`: comment only.
+- `core/models/subscription-pricing.testing.ts`: `PLANS_URL` is now
+  `/api/config/plans`; `pricingFixture(sparkOffered)` answers as the backend
+  does after Round 2b; `withPlan`, `SPARK_OFFERED`, `ok`.
+
+#### Tests
+
+- New: `public-plans.service.spec.ts` (4), `event-pass-gate.prices.spec.ts` (5),
+  `pass-purchase.prices.spec.ts` (4).
+- Rewritten for the endpoint: `subscription-plans.config.spec.ts` (9),
+  `pricing-page.ticket-14.spec.ts` (12), `subscription.ticket-14.spec.ts` (16,
+  5 more).
+- Updated: `marketing-pages.spec.ts` (R499 / R4,990 on the page, no price
+  constant kept), `pricing-page.ticket-commission.spec.ts` and
+  `tier-gates.spec.ts` (answer the prices request),
+  `subscription.payments.spec.ts` (the second visit reuses the answer),
+  `pass-purchase.payments.spec.ts` and `organiser-forms.validation.spec.ts`
+  (an HTTP test backend, or a stub, for the prices request).
+- What the specs pin: Celebrate R499 / R4,990, Spark R199 / R1,990 and Elevate
+  R999 / R9,990 from the endpoint, on both pages; Spark shown to signed-out
+  visitors when offered and hidden when not; Free always shown at R0 ("Free" on
+  the Pricing page); no price shown, and nothing paid can be chosen, while
+  loading or on failure; the gate's and the purchase screen's Celebrate price
+  from the endpoint.
+
+**Revert and fail: 32 of 32 fail.** Each change was undone or broken one at a
+time, the specs run, and the file restored byte for byte (SHA-256 checked); git
+status was the same before and after.
+
+| # | Mutation | Tests failing |
+|---|---|---|
+| 1 | Celebrate from a kept copy (R299 / R2,990) | 20 |
+| 2 | Spark from a kept copy | 8 |
+| 3 | Elevate's year shown at its month's price | 7 |
+| 4 | A malformed price accepted | 1 |
+| 5 | `offered` ignored (a priced plan is for sale) | 12 |
+| 6 | Free offered when an answer says so | 1 |
+| 7 | "Months free" always claimed | 3 |
+| 8 | Service: no retry after a failure | 2 |
+| 9 | Service: never asks again | 2 |
+| 10 | Service: a failed refresh drops the last answer | 1 |
+| 11 | Pricing: prices not asked for | 11 |
+| 12 | Pricing: Spark never shown | 3 |
+| 13 | Pricing: Spark shown when not offered | 4 |
+| 14 | Pricing: Free hidden when not offered | 17 |
+| 15 | Pricing: a guessed price while loading | 3 |
+| 16 | Pricing: no failure line | 1 |
+| 17 | Pricing: "2 months free" intro always | 3 |
+| 18 | Pricing: Spark card's old wording | 1 |
+| 19 | Subscription: Free hidden when not offered | 10 |
+| 20 | Subscription: Free's price from the answer only | 2 |
+| 21 | Subscription: a guessed price while loading | 2 |
+| 22 | Subscription: paid plans for sale without an answer | 4 |
+| 23 | Subscription: a not-offered plan still for sale | 2 |
+| 24 | Subscription: Spark shown when not offered | 6 |
+| 25 | Subscription: no failure line | 1 |
+| 26 | Subscription: "Try again" does nothing | 1 |
+| 27 | Subscription: "2 months free" badge always | 2 |
+| 28 | Gate: Celebrate from a kept copy | 4 |
+| 29 | Gate: a guessed price while loading | 2 |
+| 30 | Gate: asks while closed | 1 |
+| 31 | Pass purchase: Celebrate from a kept copy | 3 |
+| 32 | Pass purchase: comparison not checked | 1 |
+
+**Full suite and checks.**
+- tsc (app and specs): clean. `ng build` (production): exit 0, no warnings.
+- `ng test --watch=false`: the first run had 5 failures. Four were the new
+  prices request left open or reaching the network in `tier-gates.spec.ts` and
+  `organiser-forms.validation.spec.ts` (fixed above). The fifth was in
+  `auth.team-invite.spec.ts`, which doesn't touch prices and passes on its own:
+  the known flake under load. After the fixes, twice in a row (ending 19:16 and
+  19:17): **285 files, 3003 tests, 0 failures**.
+- Not re-run: the 360px / 390px / 1280px layout check. The new failure lines
+  wrap (`flex-wrap`, the text at `flex: 1 1 220px`), and a card with no price
+  keeps its layout; worth a look in the browser.
+
+#### Open items
+
+- **Levy:** confirm FU1-a to FU1-f. In particular FU1-c (Free shown at R0 before
+  the answer) and FU1-d (Celebrate and Elevate cards stay when not offered,
+  without a price or a button that works).
+- The backend's `GET /api/subscriptions/plans` (tenant admins only) has no
+  frontend caller now.
