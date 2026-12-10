@@ -11,11 +11,11 @@ import { type CannotSubscribeReason } from './subscription-state.util.js';
 // drift silently).
 export interface SubscriptionPricingDto {
   currency: string;
-  // Ticket 14 Round 2: null where a plan has no price yet (Spark until Levy
-  // sets it); FREE is 0.
-  prices: Record<SubscriptionTier, Record<SubscriptionPeriod, number | null>>;
+  // FREE is 0. Every plan has a price (Ticket 14 Round 2b); whether it can
+  // be bought is `offered`.
+  prices: Record<SubscriptionTier, Record<SubscriptionPeriod, number>>;
   // Which paid plans can be bought now. Celebrate and Elevate always; Spark
-  // once its price and Paystack plan code are set (isPlanOffered).
+  // once its Paystack plan code is set (isPlanOffered).
   offered: Record<PaidSubscriptionTier, Record<SubscriptionPeriod, boolean>>;
 }
 

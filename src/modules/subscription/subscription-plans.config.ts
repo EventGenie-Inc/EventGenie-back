@@ -30,20 +30,22 @@ import { type SubscriptionTier, type SubscriptionPeriod } from '@prisma/client';
 // ─────────────────────────────────────────
 
 
-// ZAR, integer cents — the prices stated in the task prompt, fixed
-// (unlike ticket commission, these are not derived from anything and
-// need no gross-up: EventGenie IS the seller here).
+// ZAR, integer cents, fixed (unlike ticket commission, these are not
+// derived from anything and need no gross-up: EventGenie IS the seller
+// here).
 //
-// Ticket 14, Round 2: FREE is the free plan (it was SPARK, renamed). SPARK
-// is the paid Spark plan; its prices are null until Levy gives the numbers
-// (decision 14: prices stay in code, matching Paystack). A null price means
-// that tier and period isn't sold.
-export const SUBSCRIPTION_PRICES_CENTS = {
+// Ticket 14, Round 2: FREE is the free plan (it was SPARK, renamed); SPARK
+// is the paid Spark plan. Round 2b (Levy, 10 Dec): Spark R199 / R1,990,
+// Celebrate R499 / R4,990 (was R299 / R2,990), Elevate R999 / R9,990.
+// Decision 14: prices stay in code, matching the Paystack plans, whose
+// amounts are fixed: a changed price needs new plans
+// (prisma/create-subscription-plans.ts) and the new codes set.
+export const SUBSCRIPTION_PRICES_CENTS: Record<SubscriptionTier, Record<SubscriptionPeriod, number>> = {
   FREE: { MONTHLY: 0, ANNUAL: 0 },
-  SPARK: { MONTHLY: null as number | null, ANNUAL: null as number | null },
-  CELEBRATE: { MONTHLY: 29_900, ANNUAL: 299_000 },
+  SPARK: { MONTHLY: 19_900, ANNUAL: 199_000 },
+  CELEBRATE: { MONTHLY: 49_900, ANNUAL: 499_000 },
   ELEVATE: { MONTHLY: 99_900, ANNUAL: 999_000 },
-} satisfies Record<SubscriptionTier, Record<SubscriptionPeriod, number | null>>;
+};
 
 export const PAID_TIERS = ['SPARK', 'CELEBRATE', 'ELEVATE'] as const;
 export type PaidSubscriptionTier = (typeof PAID_TIERS)[number];
@@ -63,26 +65,21 @@ export const isPaidTier = (tier: SubscriptionTier): tier is PaidSubscriptionTier
 
 // Whether a paid tier and period is sold here. Celebrate and Elevate always
 // are (as before: a missing plan code is a misconfiguration, and
-// getPlanCode says so). Spark only once both its price and its Paystack
-// plan code are set: until then it isn't offered at all, rather than
-// failing at checkout.
+// getPlanCode says so). Spark only once its price is above 0 and its
+// Paystack plan code is set: until then it isn't offered at all, rather
+// than failing at checkout.
 export const isPlanOffered = (tier: PaidSubscriptionTier, period: SubscriptionPeriod): boolean => {
   if (tier !== 'SPARK') return true;
-  const price = SUBSCRIPTION_PRICES_CENTS[tier][period];
-  return price !== null && price > 0 && Boolean(process.env[PLAN_ENV_VAR[tier][period]]);
+  return SUBSCRIPTION_PRICES_CENTS[tier][period] > 0 && Boolean(process.env[PLAN_ENV_VAR[tier][period]]);
 };
 
 // Is any period of the tier offered (for lists that show a plan once).
 export const isTierOffered = (tier: PaidSubscriptionTier): boolean =>
   isPlanOffered(tier, 'MONTHLY') || isPlanOffered(tier, 'ANNUAL');
 
-// The price of an offered plan. Throws for one that isn't priced: callers
-// check isPlanOffered (or resolve the plan from a code that is) first.
-export const paidPriceCents = (tier: PaidSubscriptionTier, period: SubscriptionPeriod): number => {
-  const price = SUBSCRIPTION_PRICES_CENTS[tier][period];
-  if (price === null) throw new Error(`${tier} (${period}) has no price set in SUBSCRIPTION_PRICES_CENTS.`);
-  return price;
-};
+// The price of a paid plan.
+export const paidPriceCents = (tier: PaidSubscriptionTier, period: SubscriptionPeriod): number =>
+  SUBSCRIPTION_PRICES_CENTS[tier][period];
 
 // Throws (a plain Error, matching payments.config.ts's own convention
 // for a misconfigured environment) rather than returning undefined —
@@ -102,8 +99,9 @@ export const getPlanCode = (tier: PaidSubscriptionTier, period: SubscriptionPeri
 // which tier+period does it represent. Needed because a renewal
 // charge.success carries the PLAN, not anything we chose ourselves
 // (see payment-webhook.service.ts's subscription dispatch). A Spark plan
-// code counts only while Spark is offered (priced): a code with no price
-// can't be checked against one.
+// code counts only while Spark is offered. Only the CURRENT code of each
+// plan is known: a subscription on an older code (a plan replaced after a
+// price change) isn't recognised here (Round 2b: there are none).
 export const resolveTierAndPeriodFromPlanCode = (
   planCode: string
 ): { tier: PaidSubscriptionTier; period: SubscriptionPeriod } | null => {

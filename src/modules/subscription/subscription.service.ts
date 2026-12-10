@@ -228,10 +228,10 @@ export const subscriptionService = {
     return { settled };
   },
 
-  // Read-only mirror of SUBSCRIPTION_PRICES_CENTS (the frontend reads the
-  // prices from here, never its own copy), with which paid plans can be
-  // bought now (Ticket 14 Round 2: Spark only once its prices and Paystack
-  // plans are set; a null price is a plan not sold).
+  // Read-only mirror of SUBSCRIPTION_PRICES_CENTS (meant for the frontend;
+  // as of Ticket 14 Round 2b it still shows its own copy), with which paid plans can be
+  // bought now (Ticket 14 Round 2: Spark only once its Paystack plans are
+  // set, isPlanOffered).
   getPricing: (): SubscriptionPricingDto => ({
     currency: 'ZAR',
     prices: SUBSCRIPTION_PRICES_CENTS,

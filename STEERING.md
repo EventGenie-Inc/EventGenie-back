@@ -50,6 +50,7 @@ separate clean-up.)
 
 Newest first:
 
+- 2026-12-10 · `2026-12-10-0554-ticket-14-rounds-1-2-frontend.md` · Ticket 14, Plans and subscriptions, Rounds 1 and 2 (frontend): the four allowances (Seats, Email credits, Reminder rounds, Announcements) on the super admin's tier and custom tier forms, the account's creator on the tenant view; FREE as the free plan everywhere (R0, "Free", ranks FREE 0 to ELEVATE 3), Spark as a paid plan shown only while the plans endpoint offers it, the grant modal on FREE, CELEBRATE, ELEVATE; the public Pricing page reads Spark's price only for a signed-in tenant admin (open item); the backend's uncommitted Round 2b prices (Celebrate R499) are not followed yet (open item) · Done, not committed
 - 2026-12-09 · `2026-12-09-1821-ticket-14-round-2.md` · Ticket 14, Plans and subscriptions, Round 2 (the Free plan): SPARK renamed to FREE in place (D-R2), a new paid SPARK with its settings row (a copy of FREE's), sold only once its price and Paystack plans are set; every free-tier reference on FREE; the seed's steps split out, with both rows and creators · Built and tested, not committed
 - 2026-12-09 · `2026-12-09-1709-ticket-14-round-1.md` · Ticket 14, Plans and subscriptions, Round 1 (settings only): Levy's answers to the 17 decisions; `maxSeats`, `emailCredits`, `reminderRoundsPerPeriod`, `announcementsPerPeriod` on tiers and custom tiers; `Tenant.creatorUserId` and `creditPeriodAnchorAt` with backfill; the credit period helper; nothing enforced · Built and tested, not committed
 - 2026-12-09 · `2026-12-09-1642-ticket-14-plans-audit.md` · Ticket 14, Plans and subscriptions, Round 0 (audit): how plan settings, limits, team, billing, SMS and email, Event Passes and the plan enum work today; the proposal for Parts A to D (seats and active events, lockout, invitation credits, Free plan and once-off subscriptions), nine backend rounds, 17 open decisions; Levy's decisions of 8 and 9 Dec recorded · Done, not committed
@@ -4178,8 +4179,18 @@ run once per Paystack mode; an unpriced plan is skipped). Celebrate and
 Elevate are always sold. Spark is sold only while it has a price above 0
 in `SUBSCRIPTION_PRICES_CENTS` and its `PAYSTACK_PLAN_SPARK_MONTHLY` /
 `_ANNUAL` is set (`isPlanOffered`); until then it isn't offered (no
-error) and its price is null. Its settings row started as a copy of
-Free's. Ticket commission is `PLATFORM_COMMISSION_PERCENT` (2).
+error). Its settings row started as a copy of Free's. Prices (Ticket 14
+Round 2b): Spark R199 / R1,990, Celebrate R499 / R4,990, Elevate R999 /
+R9,990 a month / a year. A Paystack plan's amount is fixed: a price
+change is new plans (the script creates any plan missing or at another
+amount, reuses an exact match, changes nothing at Paystack) and new
+codes; a subscriber on an old code keeps being billed by it, and the
+backend knows only the codes in the env vars. **`GET /api/config/plans`**
+(public, no sign-in, `Cache-Control: public, max-age=300`) gives every
+standard plan (FREE, SPARK, CELEBRATE, ELEVATE) with `pricesCents` and
+`offered` per period, from `SUBSCRIPTION_PRICES_CENTS` and `isPlanOffered`
+(Free's `offered` is always false: it is never bought); no tenant data.
+It is the frontend's source for prices. Ticket commission is `PLATFORM_COMMISSION_PERCENT` (2).
 Elevate's seeded SMS limit is 1,000 a month (production's row is set on
 the super admin's tier screen; the seed never overwrites). The live cutover's
 SQL (a read-only check, then a reset a person runs) is in `scripts/sql/`;

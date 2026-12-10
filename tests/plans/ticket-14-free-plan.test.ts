@@ -337,18 +337,15 @@ describe('the SPARK row, unused by default', () => {
 describe('buying Spark', () => {
   let t: PaymentsTenant;
   const PLAN_SPARK_MONTHLY = 'PLN_fake_spark_monthly';
-  const SPARK_PRICE = 14_900; // a test price: Levy sets the real one
+  const PLAN_SPARK_ANNUAL = 'PLN_fake_spark_annual';
+  const SPARK_PRICE = SUBSCRIPTION_PRICES_CENTS.SPARK.MONTHLY;
   const savedPrices = { ...SUBSCRIPTION_PRICES_CENTS.SPARK };
 
-  const setSparkMonthly = (price: number | null, planCode: string | null) => {
-    SUBSCRIPTION_PRICES_CENTS.SPARK.MONTHLY = price;
-    if (planCode) {
-      vi.stubEnv('PAYSTACK_PLAN_SPARK_MONTHLY', planCode);
-      if (price) fakePaystack.planAmounts.set(planCode, price);
-    } else {
-      vi.stubEnv('PAYSTACK_PLAN_SPARK_MONTHLY', '');
-    }
+  const setSparkPlan = (period: 'MONTHLY' | 'ANNUAL', planCode: string | null) => {
+    vi.stubEnv(`PAYSTACK_PLAN_SPARK_${period}`, planCode ?? '');
+    if (planCode) fakePaystack.planAmounts.set(planCode, SUBSCRIPTION_PRICES_CENTS.SPARK[period]);
   };
+  const setSparkMonthly = (planCode: string | null) => setSparkPlan('MONTHLY', planCode);
   const subscribe = (tier: string, period: string) =>
     request(app).post('/api/subscriptions/subscribe').set(headersFor(t.admin)).send({ tier, period });
   const plans = () => request(app).get('/api/subscriptions/plans').set(headersFor(t.admin));
@@ -370,21 +367,44 @@ describe('buying Spark', () => {
     await cleanupPayments();
   }, 120_000);
 
-  it('Spark has no price in code yet', () => {
-    expect(savedPrices).toEqual({ MONTHLY: null, ANNUAL: null });
-    expect(SUBSCRIPTION_PRICES_CENTS.FREE).toEqual({ MONTHLY: 0, ANNUAL: 0 });
+  // Round 2b (Levy, 10 Dec).
+  it('the prices in code are the ones decided', () => {
+    expect(SUBSCRIPTION_PRICES_CENTS).toEqual({
+      FREE: { MONTHLY: 0, ANNUAL: 0 },
+      SPARK: { MONTHLY: 19_900, ANNUAL: 199_000 },
+      CELEBRATE: { MONTHLY: 49_900, ANNUAL: 499_000 },
+      ELEVATE: { MONTHLY: 99_900, ANNUAL: 999_000 },
+    });
   });
 
-  it('not configured: not offered, and choosing it is the usual 422 with nothing saved or sent to Paystack', async () => {
+  it('the plans endpoint reports those prices, and Spark as not offered while its plan codes are not set', async () => {
     const list = await plans();
     expect(list.status).toBe(200);
-    expect(list.body.data.prices.SPARK).toEqual({ MONTHLY: null, ANNUAL: null });
-    expect(list.body.data.offered).toEqual({
-      SPARK: { MONTHLY: false, ANNUAL: false },
-      CELEBRATE: { MONTHLY: true, ANNUAL: true },
-      ELEVATE: { MONTHLY: true, ANNUAL: true },
+    expect(list.body.data).toEqual({
+      currency: 'ZAR',
+      prices: {
+        FREE: { MONTHLY: 0, ANNUAL: 0 },
+        SPARK: { MONTHLY: 19_900, ANNUAL: 199_000 },
+        CELEBRATE: { MONTHLY: 49_900, ANNUAL: 499_000 },
+        ELEVATE: { MONTHLY: 99_900, ANNUAL: 999_000 },
+      },
+      offered: {
+        SPARK: { MONTHLY: false, ANNUAL: false },
+        CELEBRATE: { MONTHLY: true, ANNUAL: true },
+        ELEVATE: { MONTHLY: true, ANNUAL: true },
+      },
     });
+  }, 60_000);
 
+  it('Celebrate is charged at its new price', async () => {
+    const res = await subscribe('CELEBRATE', 'MONTHLY');
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const reference = (res.body.data.authorizationUrl as string).split('/').pop()!;
+    trackedReferences.push(reference);
+    expect(fakePaystack.transactions.get(reference)?.amount).toBe(49_900);
+  }, 60_000);
+
+  it('not configured: not offered, and choosing it is the usual 422 with nothing saved or sent to Paystack', async () => {
     const callsBefore = fakePaystack.calls.length;
     const res = await subscribe('SPARK', 'MONTHLY');
     expect(res.status).toBe(422);
@@ -395,19 +415,25 @@ describe('buying Spark', () => {
     expect((await getPublicTicketCommission()).plans.map((p) => p.tier)).toEqual(['FREE', 'CELEBRATE', 'ELEVATE']);
   }, 60_000);
 
-  it('half configured is not offered: a plan code with no price, or a price with no plan code', async () => {
-    setSparkMonthly(null, PLAN_SPARK_MONTHLY);
+  it('offered once its env vars are set, each period by its own; a plan code with a price of 0 is not', async () => {
+    setSparkPlan('ANNUAL', PLAN_SPARK_ANNUAL);
+    expect((await plans()).body.data.offered.SPARK).toEqual({ MONTHLY: false, ANNUAL: true });
+    setSparkMonthly(PLAN_SPARK_MONTHLY);
+    expect((await plans()).body.data.offered.SPARK).toEqual({ MONTHLY: true, ANNUAL: true });
+    const annual = await subscribe('SPARK', 'ANNUAL');
+    expect(annual.status, JSON.stringify(annual.body)).toBe(200);
+    const reference = (annual.body.data.authorizationUrl as string).split('/').pop()!;
+    trackedReferences.push(reference);
+    expect(fakePaystack.transactions.get(reference)?.amount).toBe(199_000);
+    expect(fakePaystack.transactions.get(reference)?.plan).toBe(PLAN_SPARK_ANNUAL);
+
+    SUBSCRIPTION_PRICES_CENTS.SPARK.MONTHLY = 0;
     expect(isPlanOffered('SPARK', 'MONTHLY')).toBe(false);
     expect(resolveTierAndPeriodFromPlanCode(PLAN_SPARK_MONTHLY)).toBeNull();
-    expect((await subscribe('SPARK', 'MONTHLY')).status).toBe(422);
-
-    setSparkMonthly(SPARK_PRICE, null);
-    expect(isPlanOffered('SPARK', 'MONTHLY')).toBe(false);
-    expect((await subscribe('SPARK', 'MONTHLY')).status).toBe(422);
   }, 60_000);
 
   it('configured: offered and sold like Celebrate (its price, its plan), and the tenant is then on SPARK', async () => {
-    setSparkMonthly(SPARK_PRICE, PLAN_SPARK_MONTHLY);
+    setSparkMonthly(PLAN_SPARK_MONTHLY);
     expect((await plans()).body.data.offered.SPARK).toEqual({ MONTHLY: true, ANNUAL: false });
     expect(resolveTierAndPeriodFromPlanCode(PLAN_SPARK_MONTHLY)).toEqual({ tier: 'SPARK', period: 'MONTHLY' });
     expect((await getPublicTicketCommission()).plans.map((p) => p.tier)).toEqual(['FREE', 'SPARK', 'CELEBRATE', 'ELEVATE']);
@@ -444,7 +470,7 @@ describe('buying Spark', () => {
   }, 120_000);
 
   it('a refunded Spark subscription is taken back to FREE at once, and the ledger says so', async () => {
-    setSparkMonthly(SPARK_PRICE, PLAN_SPARK_MONTHLY);
+    setSparkMonthly(PLAN_SPARK_MONTHLY);
     const res = await subscribe('SPARK', 'MONTHLY');
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     const reference = (res.body.data.authorizationUrl as string).split('/').pop()!;
