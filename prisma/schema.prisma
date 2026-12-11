@@ -471,6 +471,7 @@ model Tenant {
   users                   User[]
   events                  Event[]
   vendorSpaces            VendorSpace[]
+  vendorRestoreRequests   VendorRestoreRequest[]
   eventDrafts             EventDraft[]
   smsSendLogs             SmsSendLog[]
   inviteReminderLogs      InviteReminderLog[]
@@ -510,6 +511,8 @@ model User {
   // space (a vendor business with multiple staff), which isn't
   // artificially restricted — see vendor.service.ts.
   vendorSpaceUsers VendorSpaceUser[]
+  vendorRestoreRequestsRequested VendorRestoreRequest[] @relation("VendorRestoreRequestRequester")
+  vendorRestoreRequestsResolved  VendorRestoreRequest[] @relation("VendorRestoreRequestResolver")
   eventsCreated    Event[]
   memoryItems      MemoryItem[]      @relation("MemoryItemUploadedByUser")
   otpRecords       OtpRecord[]
@@ -1239,10 +1242,13 @@ model VendorSpace {
   updatedAt   DateTime @updatedAt
   createdBy   String
   updatedBy   String
+  imageUrls       String[] @default([])
+  imagePublicIds  String[] @default([])
 
   tenant           Tenant?           @relation(fields: [tenantId], references: [id])
   vendorSpaceUsers VendorSpaceUser[]
   vendorServices   VendorService[]
+  restoreRequests  VendorRestoreRequest[]
 }
 
 // ─────────────────────────────────────────
@@ -1285,6 +1291,8 @@ model VendorService {
   updatedAt      DateTime       @updatedAt
   createdBy      String
   updatedBy      String
+  imageUrls      String[] @default([])
+  imagePublicIds String[] @default([])
 
   vendorSpace VendorSpace @relation(fields: [vendorSpaceId], references: [id])
   products    Product[]
@@ -1302,6 +1310,7 @@ model Product {
   price           Decimal? @db.Decimal(10, 2)
   currency        String   @default("ZAR")
   imageUrls       String[]
+  imagePublicIds  String[] @default([])
   isAvailable     Boolean  @default(true)
   isArchived      Boolean  @default(false)
   createdAt       DateTime @default(now())
@@ -1310,6 +1319,36 @@ model Product {
   updatedBy       String
 
   vendorService VendorService @relation(fields: [vendorServiceId], references: [id])
+}
+
+enum VendorRestoreRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+model VendorRestoreRequest {
+  id              String                     @id @default(cuid())
+  vendorSpaceId   String
+  tenantId        String
+  requestedById   String
+  status          VendorRestoreRequestStatus @default(PENDING)
+  requestMessage  String?
+  rejectionReason String?
+  resolutionNote  String?
+  resolvedById    String?
+  resolvedAt      DateTime?
+  createdAt       DateTime                   @default(now())
+  updatedAt       DateTime                   @updatedAt
+
+  vendorSpace VendorSpace @relation(fields: [vendorSpaceId], references: [id])
+  tenant      Tenant      @relation(fields: [tenantId], references: [id])
+  requestedBy User        @relation("VendorRestoreRequestRequester", fields: [requestedById], references: [id])
+  resolvedBy  User?       @relation("VendorRestoreRequestResolver", fields: [resolvedById], references: [id])
+
+  @@index([tenantId, status, createdAt])
+  @@index([vendorSpaceId, status])
 }
 
 // ─────────────────────────────────────────
@@ -2859,6 +2898,9 @@ enum StoredFileKind {
   // platform's, held by the internal e-velope organisation, never an event's.
   STARTER_ASSET
   STARTER_RENDER
+  VENDOR_SPACE
+  VENDOR_SERVICE
+  VENDOR_PRODUCT
 }
 
 enum StoredFileStatus {
@@ -2894,6 +2936,10 @@ model StoredFile {
   // The starter design this file belongs to (STARTER_ASSET, STARTER_RENDER);
   // null for every other kind.
   starterId           String?
+  vendorSpaceId       String?
+  vendorServiceId     String?
+  productId           String?
+  vendorDraftId       String?
   // Who uploaded it: an organiser (User.id) or a guest (Invite.id). Only
   // the uploader may release an unsaved upload.
   uploadedByUserId    String?
@@ -2933,6 +2979,10 @@ model StoredFile {
   @@index([draftId])
   @@index([tenantId])
   @@index([starterId])
+  @@index([vendorSpaceId])
+  @@index([vendorServiceId])
+  @@index([productId])
+  @@index([vendorDraftId])
 }
 
 // ─────────────────────────────────────────

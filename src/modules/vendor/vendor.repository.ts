@@ -1,7 +1,10 @@
-import prisma from '../../shared/prisma/prisma.client.js';
-import { type Prisma } from '@prisma/client';
-import { isPriorityPlan, type PriorityPlans } from './vendor-priority.util.js';
-import { resolvePlanIdentity, type TenantPlanState } from '../subscription-tier-config/effective-plan.util.js';
+import prisma from "../../shared/prisma/prisma.client.js";
+import { type Prisma } from "@prisma/client";
+import { isPriorityPlan, type PriorityPlans } from "./vendor-priority.util.js";
+import {
+  resolvePlanIdentity,
+  type TenantPlanState,
+} from "../subscription-tier-config/effective-plan.util.js";
 import {
   type CreateVendorSpaceDto,
   type UpdateVendorSpaceDto,
@@ -9,7 +12,7 @@ import {
   type UpdateVendorServiceDto,
   type CreateProductDto,
   type UpdateProductDto,
-} from './vendor.types.js';
+} from "./vendor.types.js";
 
 // ─────────────────────────────────────────
 //  DECIMAL -> NUMBER
@@ -26,17 +29,22 @@ import {
 //  totalPaid calculation).
 // ─────────────────────────────────────────
 
-const withPlainCoords = <T extends { latitude: Prisma.Decimal; longitude: Prisma.Decimal }>(
-  space: T
-): Omit<T, 'latitude' | 'longitude'> & { latitude: number; longitude: number } => ({
+const withPlainCoords = <
+  T extends { latitude: Prisma.Decimal; longitude: Prisma.Decimal },
+>(
+  space: T,
+): Omit<T, "latitude" | "longitude"> & {
+  latitude: number;
+  longitude: number;
+} => ({
   ...space,
   latitude: Number(space.latitude),
   longitude: Number(space.longitude),
 });
 
 const withPlainPrice = <T extends { price: Prisma.Decimal | null }>(
-  product: T
-): Omit<T, 'price'> & { price: number | null } => ({
+  product: T,
+): Omit<T, "price"> & { price: number | null } => ({
   ...product,
   price: product.price === null ? null : Number(product.price),
 });
@@ -52,10 +60,16 @@ const withPlainPrice = <T extends { price: Prisma.Decimal | null }>(
 // space) is never priority.
 const withPriority = <T extends { tenant: TenantPlanState | null }>(
   space: T,
-  priorityPlans: PriorityPlans
-): Omit<T, 'tenant'> & { isPriority: boolean } => {
+  priorityPlans: PriorityPlans,
+): Omit<T, "tenant"> & { isPriority: boolean } => {
   const { tenant, ...rest } = space;
-  return { ...rest, isPriority: isPriorityPlan(tenant ? resolvePlanIdentity(tenant) : null, priorityPlans) };
+  return {
+    ...rest,
+    isPriority: isPriorityPlan(
+      tenant ? resolvePlanIdentity(tenant) : null,
+      priorityPlans,
+    ),
+  };
 };
 
 // ─────────────────────────────────────────
@@ -74,7 +88,12 @@ const withPriority = <T extends { tenant: TenantPlanState | null }>(
 // ─────────────────────────────────────────
 const EARTH_RADIUS_KM = 6371;
 
-const haversineDistanceKm = (lat1: number, lng1: number, lat2: number, lng2: number): number => {
+const haversineDistanceKm = (
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number,
+): number => {
   const toRad = (deg: number): number => (deg * Math.PI) / 180;
   const dLat = toRad(lat2 - lat1);
   const dLng = toRad(lng2 - lng1);
@@ -103,7 +122,12 @@ const MAX_RADIUS_KM = 200;
 //  ELEVATE vendor must never outrank a 2km CELEBRATE one — banding
 //  first, before priority, is what guarantees that.
 // ─────────────────────────────────────────
-const byBandedDistanceThenPriority = <T extends { distanceKm: number; isPriority: boolean }>(a: T, b: T): number => {
+const byBandedDistanceThenPriority = <
+  T extends { distanceKm: number; isPriority: boolean },
+>(
+  a: T,
+  b: T,
+): number => {
   const bandA = Math.round(a.distanceKm);
   const bandB = Math.round(b.distanceKm);
   if (bandA !== bandB) return bandA - bandB;
@@ -112,7 +136,6 @@ const byBandedDistanceThenPriority = <T extends { distanceKm: number; isPriority
 };
 
 export const vendorRepository = {
-
   // ── Vendor Space ──────────────────────────
 
   findAllSpaces: async (tenantId?: string, includeArchived = false) => {
@@ -122,10 +145,13 @@ export const vendorRepository = {
         ...(tenantId ? { tenantId } : {}),
       },
       include: {
-        vendorSpaceUsers: { where: { user: { isArchived: false } }, include: { user: true } },
+        vendorSpaceUsers: {
+          where: { user: { isArchived: false } },
+          include: { user: true },
+        },
         vendorServices: { where: { isArchived: false } },
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: { createdAt: "desc" },
     });
     return spaces.map(withPlainCoords);
   },
@@ -133,7 +159,11 @@ export const vendorRepository = {
   // MANAGEMENT lookup — tenant-scoped like every other by-id method in
   // this codebase. This is the one the earlier security audit found
   // missing: findAllSpaces was correctly scoped, this was not.
-  findSpaceById: async (id: string, includeArchived = false, tenantId?: string) => {
+  findSpaceById: async (
+    id: string,
+    includeArchived = false,
+    tenantId?: string,
+  ) => {
     const space = await prisma.vendorSpace.findFirst({
       where: {
         id,
@@ -141,7 +171,10 @@ export const vendorRepository = {
         ...(tenantId ? { tenantId } : {}),
       },
       include: {
-        vendorSpaceUsers: { where: { user: { isArchived: false } }, include: { user: true } },
+        vendorSpaceUsers: {
+          where: { user: { isArchived: false } },
+          include: { user: true },
+        },
         vendorServices: {
           where: { isArchived: false },
           include: { products: { where: { isArchived: false } } },
@@ -178,11 +211,12 @@ export const vendorRepository = {
     latitude: number,
     longitude: number,
     priorityPlans: PriorityPlans,
-    radiusKm = DEFAULT_RADIUS_KM
+    radiusKm = DEFAULT_RADIUS_KM,
   ) => {
     const clampedRadiusKm = Math.min(radiusKm, MAX_RADIUS_KM);
     const latDelta = clampedRadiusKm / 111;
-    const lngDelta = clampedRadiusKm / (111 * Math.cos((latitude * Math.PI) / 180));
+    const lngDelta =
+      clampedRadiusKm / (111 * Math.cos((latitude * Math.PI) / 180));
 
     const candidates = await prisma.vendorSpace.findMany({
       where: {
@@ -209,7 +243,12 @@ export const vendorRepository = {
     return candidates
       .map((space) => {
         const plain = withPriority(withPlainCoords(space), priorityPlans);
-        const distanceKm = haversineDistanceKm(latitude, longitude, plain.latitude, plain.longitude);
+        const distanceKm = haversineDistanceKm(
+          latitude,
+          longitude,
+          plain.latitude,
+          plain.longitude,
+        );
         return { ...plain, distanceKm };
       })
       .filter((space) => space.distanceKm <= clampedRadiusKm)
@@ -249,8 +288,12 @@ export const vendorRepository = {
       });
   },
 
-  createSpace: async (userId: string, data: CreateVendorSpaceDto) => {
-    const space = await prisma.vendorSpace.create({
+  createSpace: async (
+    userId: string,
+    data: CreateVendorSpaceDto,
+    db: Prisma.TransactionClient | typeof prisma = prisma,
+  ) => {
+    const space = await db.vendorSpace.create({
       data: {
         name: data.name,
         description: data.description ?? null,
@@ -266,25 +309,40 @@ export const vendorRepository = {
         isArchived: false,
         createdBy: userId,
         updatedBy: userId,
+        imageUrls: data.imageUrls ?? [],
+        imagePublicIds: data.imagePublicIds ?? [],
       },
     });
     return withPlainCoords(space);
   },
 
-  updateSpace: async (id: string, userId: string, data: UpdateVendorSpaceDto) => {
-    const space = await prisma.vendorSpace.update({
+  updateSpace: async (
+    id: string,
+    userId: string,
+    data: UpdateVendorSpaceDto,
+    db: Prisma.TransactionClient | typeof prisma = prisma,
+  ) => {
+    const space = await db.vendorSpace.update({
       where: { id },
       data: {
         ...(data.name !== undefined && { name: data.name }),
-        ...(data.description !== undefined && { description: data.description ?? null }),
+        ...(data.description !== undefined && {
+          description: data.description ?? null,
+        }),
         ...(data.email !== undefined && { email: data.email }),
-        ...(data.phoneNumber !== undefined && { phoneNumber: data.phoneNumber ?? null }),
+        ...(data.phoneNumber !== undefined && {
+          phoneNumber: data.phoneNumber ?? null,
+        }),
         ...(data.website !== undefined && { website: data.website ?? null }),
         ...(data.address !== undefined && { address: data.address ?? null }),
         ...(data.latitude !== undefined && { latitude: data.latitude }),
         ...(data.longitude !== undefined && { longitude: data.longitude }),
         ...(data.isVerified !== undefined && { isVerified: data.isVerified }),
         ...(data.isActive !== undefined && { isActive: data.isActive }),
+        ...(data.imageUrls !== undefined && { imageUrls: data.imageUrls }),
+        ...(data.imagePublicIds !== undefined && {
+          imagePublicIds: data.imagePublicIds,
+        }),
         updatedBy: userId,
       },
     });
@@ -315,7 +373,11 @@ export const vendorRepository = {
       where: { vendorSpaceId_userId: { vendorSpaceId, userId } },
     }),
 
-  assignVendorUser: (vendorSpaceId: string, userId: string, createdBy: string) =>
+  assignVendorUser: (
+    vendorSpaceId: string,
+    userId: string,
+    createdBy: string,
+  ) =>
     prisma.vendorSpaceUser.create({
       data: { vendorSpaceId, userId, createdBy },
       include: { user: true },
@@ -337,7 +399,7 @@ export const vendorRepository = {
           include: { vendorServices: { where: { isArchived: false } } },
         },
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: { createdAt: "desc" },
     });
     return memberships.map((m) => withPlainCoords(m.vendorSpace));
   },
@@ -350,9 +412,12 @@ export const vendorRepository = {
 
   findAllServices: (vendorSpaceId: string, includeArchived = false) =>
     prisma.vendorService.findMany({
-      where: { vendorSpaceId, ...(includeArchived ? {} : { isArchived: false }) },
+      where: {
+        vendorSpaceId,
+        ...(includeArchived ? {} : { isArchived: false }),
+      },
       include: { products: { where: { isArchived: false } } },
-      orderBy: { createdAt: 'desc' },
+      orderBy: { createdAt: "desc" },
     }),
 
   findServiceById: (id: string, includeArchived = false) =>
@@ -361,8 +426,13 @@ export const vendorRepository = {
       include: { products: { where: { isArchived: false } } },
     }),
 
-  createService: (vendorSpaceId: string, userId: string, data: CreateVendorServiceDto) =>
-    prisma.vendorService.create({
+  createService: (
+    vendorSpaceId: string,
+    userId: string,
+    data: CreateVendorServiceDto,
+    db: Prisma.TransactionClient | typeof prisma = prisma,
+  ) =>
+    db.vendorService.create({
       data: {
         vendorSpaceId,
         name: data.name,
@@ -373,18 +443,35 @@ export const vendorRepository = {
         isArchived: false,
         createdBy: userId,
         updatedBy: userId,
+        imageUrls: data.imageUrls ?? [],
+        imagePublicIds: data.imagePublicIds ?? [],
       },
     }),
 
-  updateService: (id: string, userId: string, data: UpdateVendorServiceDto) =>
-    prisma.vendorService.update({
+  updateService: (
+    id: string,
+    userId: string,
+    data: UpdateVendorServiceDto,
+    db: Prisma.TransactionClient | typeof prisma = prisma,
+  ) =>
+    db.vendorService.update({
       where: { id },
       data: {
         ...(data.name !== undefined && { name: data.name }),
         ...(data.category !== undefined && { category: data.category }),
-        ...(data.description !== undefined && { description: data.description ?? null }),
-        ...(data.operatingDays !== undefined && { operatingDays: data.operatingDays ?? null }),
-        ...(data.operatingHours !== undefined && { operatingHours: data.operatingHours ?? null }),
+        ...(data.description !== undefined && {
+          description: data.description ?? null,
+        }),
+        ...(data.operatingDays !== undefined && {
+          operatingDays: data.operatingDays ?? null,
+        }),
+        ...(data.operatingHours !== undefined && {
+          operatingHours: data.operatingHours ?? null,
+        }),
+        ...(data.imageUrls !== undefined && { imageUrls: data.imageUrls }),
+        ...(data.imagePublicIds !== undefined && {
+          imagePublicIds: data.imagePublicIds,
+        }),
         updatedBy: userId,
       },
     }),
@@ -409,8 +496,11 @@ export const vendorRepository = {
 
   findAllProducts: async (vendorServiceId: string, includeArchived = false) => {
     const products = await prisma.product.findMany({
-      where: { vendorServiceId, ...(includeArchived ? {} : { isArchived: false }) },
-      orderBy: { createdAt: 'desc' },
+      where: {
+        vendorServiceId,
+        ...(includeArchived ? {} : { isArchived: false }),
+      },
+      orderBy: { createdAt: "desc" },
     });
     return products.map(withPlainPrice);
   },
@@ -422,15 +512,21 @@ export const vendorRepository = {
     return product ? withPlainPrice(product) : null;
   },
 
-  createProduct: async (vendorServiceId: string, userId: string, data: CreateProductDto) => {
-    const product = await prisma.product.create({
+  createProduct: async (
+    vendorServiceId: string,
+    userId: string,
+    data: CreateProductDto,
+    db: Prisma.TransactionClient | typeof prisma = prisma,
+  ) => {
+    const product = await db.product.create({
       data: {
         vendorServiceId,
         name: data.name,
         description: data.description ?? null,
         price: data.price ?? null,
-        currency: data.currency ?? 'ZAR',
+        currency: data.currency ?? "ZAR",
         imageUrls: data.imageUrls ?? [],
+        imagePublicIds: data.imagePublicIds ?? [],
         isAvailable: true,
         isArchived: false,
         createdBy: userId,
@@ -440,16 +536,28 @@ export const vendorRepository = {
     return withPlainPrice(product);
   },
 
-  updateProduct: async (id: string, userId: string, data: UpdateProductDto) => {
-    const product = await prisma.product.update({
+  updateProduct: async (
+    id: string,
+    userId: string,
+    data: UpdateProductDto,
+    db: Prisma.TransactionClient | typeof prisma = prisma,
+  ) => {
+    const product = await db.product.update({
       where: { id },
       data: {
         ...(data.name !== undefined && { name: data.name }),
-        ...(data.description !== undefined && { description: data.description ?? null }),
+        ...(data.description !== undefined && {
+          description: data.description ?? null,
+        }),
         ...(data.price !== undefined && { price: data.price ?? null }),
         ...(data.currency !== undefined && { currency: data.currency }),
         ...(data.imageUrls !== undefined && { imageUrls: data.imageUrls }),
-        ...(data.isAvailable !== undefined && { isAvailable: data.isAvailable }),
+        ...(data.imagePublicIds !== undefined && {
+          imagePublicIds: data.imagePublicIds,
+        }),
+        ...(data.isAvailable !== undefined && {
+          isAvailable: data.isAvailable,
+        }),
         updatedBy: userId,
       },
     });

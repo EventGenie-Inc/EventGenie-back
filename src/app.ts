@@ -1,78 +1,108 @@
-import express, { type Application, type Request, type Response, type NextFunction } from 'express';
-import cors from 'cors';
-import { HttpError } from './shared/errors/http-error.js';
-import { captureRawBody } from './shared/middleware/raw-body.middleware.js';
-import { rejectBodyParseErrors, REQUEST_BODY_LIMIT_MB } from './shared/middleware/body-parse-errors.middleware.js';
-import { assertFeatureConfigValid } from './shared/features/feature-flags.js';
-import { ROUTE_NOT_FOUND_BODY } from './shared/middleware/feature.middleware.js';
-import { assertFrontendUrlConfigured, frontendOrigin } from './shared/utils/frontend-url.util.js';
-import { reportError, reportUnreportedServerErrors } from './shared/monitoring/error-reporting.js';
+import express, {
+  type Application,
+  type Request,
+  type Response,
+  type NextFunction,
+} from "express";
+import cors from "cors";
+import { HttpError } from "./shared/errors/http-error.js";
+import { captureRawBody } from "./shared/middleware/raw-body.middleware.js";
+import {
+  rejectBodyParseErrors,
+  REQUEST_BODY_LIMIT_MB,
+} from "./shared/middleware/body-parse-errors.middleware.js";
+import { assertFeatureConfigValid } from "./shared/features/feature-flags.js";
+import { ROUTE_NOT_FOUND_BODY } from "./shared/middleware/feature.middleware.js";
+import {
+  assertFrontendUrlConfigured,
+  frontendOrigin,
+} from "./shared/utils/frontend-url.util.js";
+import {
+  reportError,
+  reportUnreportedServerErrors,
+} from "./shared/monitoring/error-reporting.js";
 
 // ─────────────────────────────────────────
 //  ROUTERS
 // ─────────────────────────────────────────
-import tenantRouter from './modules/tenant/tenant.router.js';
-import userRouter from './modules/user/user.router.js';
-import userInvitePublicRouter from './modules/user/user-invite-public.router.js';
-import eventRouter from './modules/event/event.router.js';
-import eventDayRouter from './modules/event-day/event-day.router.js';
-import eventFullUpdateRouter from './modules/event-full-update/event-full-update.router.js';
-import eventDraftRouter from './modules/event-draft/event-draft.router.js';
-import guestRouter from './modules/guest/guest.router.js';
-import guestEventRouter from './modules/guest/guest-event.router.js';
-import inviteRouter from './modules/invite/invite.router.js';
-import reminderScheduleRouter from './modules/reminder-schedule/reminder-schedule.router.js';
-import attendanceRouter from './modules/attendance/attendance.router.js';
-import checkInRouter from './modules/check-in/check-in.router.js';
-import authRouter from './modules/auth/auth.router.js';
-import memoryHubRouter from './modules/memory-hub/memory-hub.router.js';
-import memoryHubDownloadRouter from './modules/memory-hub/memory-hub-download.router.js';
-import memoryHubPublicRouter from './modules/memory-hub/memory-hub-public.router.js';
-import vendorRouter from './modules/vendor/vendor.router.js';
-import subscriptionTierConfigRouter from './modules/subscription-tier-config/subscription-tier-config.router.js';
-import rsvpFieldRouter from './modules/rsvp-field/rsvp-field.router.js';
-import rsvpResponseRouter from './modules/rsvp-response/rsvp-response.router.js';
-import eventProgramRouter from './modules/event-program/event-program.router.js';
-import programItemRouter from './modules/program-item/program-item.router.js';
-import ticketRouter from './modules/ticket/ticket.router.js';
-import ticketSalesRouter from './modules/ticket-sales/ticket-sales.router.js';
-import ticketOrderRouter from './modules/ticket-order/ticket-order.router.js';
-import ticketPurchaseRouter from './modules/ticket-purchase/ticket-purchase.router.js';
-import rsvpRouter from './modules/rsvp/rsvp.router.js';
-import eventPublicRouter from './modules/event-public/event-public.router.js';
-import registrationSettingsRouter from './modules/registration-settings/registration-settings.router.js';
-import registrationApprovalRouter from './modules/registration-approval/registration-approval.router.js';
-import announcementRouter from './modules/announcement/announcement.router.js';
-import geocodingRouter from './modules/geocoding/geocoding.router.js';
-import uploadRouter from './modules/upload/upload.router.js';
-import paymentAccountRouter from './modules/payment-account/payment-account.router.js';
-import paymentWebhookRouter from './modules/payment-webhook/payment-webhook.router.js';
-import paymentReconciliationRouter from './modules/payment-reconciliation/payment-reconciliation.router.js';
-import subscriptionRouter from './modules/subscription/subscription.router.js';
-import paymentLedgerRouter from './modules/payment-ledger/payment-ledger.router.js';
-import eventPassRouter from './modules/event-pass/event-pass.router.js';
-import eventPassSignalRouter from './modules/event-pass/event-pass-signal.router.js';
-import invitationDesignRouter from './modules/invitation-design/invitation-design.router.js';
-import { adminInvitationStarterRouter, invitationStarterRouter } from './modules/invitation-starter/invitation-starter.router.js';
-import featureConfigRouter from './modules/feature-config/feature-config.router.js';
-import termsRouter from './modules/terms/terms.router.js';
-import systemHealthRouter from './modules/system-health/system-health.router.js';
-import feedbackRouter from './modules/feedback/feedback.router.js';
-import feedbackAdminRouter from './modules/feedback/feedback-admin.router.js';
-import mediaRetentionRouter from './modules/media-retention/media-retention.router.js';
-import storageRouter from './modules/storage/storage.router.js';
-import storageAdminRouter from './modules/storage/storage-admin.router.js';
-import guestDocumentRouter from './modules/guest-document/guest-document.router.js';
-import smsDeliveryRouter from './modules/sms-delivery/sms-delivery.router.js';
-import { recordSuperAdminWrites } from './modules/admin-audit/admin-audit.middleware.js';
-import adminConsoleRouter from './modules/admin-console/admin-console.router.js';
-import { auditLogRouter, tenantAuditLogRouter } from './modules/admin-audit/admin-audit.router.js';
-import { customTierRouter, tenantCustomTierRouter } from './modules/custom-tier/custom-tier.router.js';
-import { customTierRequestRouter, adminCustomTierRequestRouter } from './modules/custom-tier/custom-tier-request.router.js';
-import { eventTemplateRouter, eventGrantRouter } from './modules/event-grant/event-grant.router.js';
-import { assertSmsProviderConfigValid } from './shared/messaging/sms-provider.js';
-import { assertShareUrlConfigValid } from './shared/utils/share-url.util.js';
-import sharePreviewRouter from './modules/share-preview/share-preview.router.js';
+import tenantRouter from "./modules/tenant/tenant.router.js";
+import userRouter from "./modules/user/user.router.js";
+import userInvitePublicRouter from "./modules/user/user-invite-public.router.js";
+import eventRouter from "./modules/event/event.router.js";
+import eventDayRouter from "./modules/event-day/event-day.router.js";
+import eventFullUpdateRouter from "./modules/event-full-update/event-full-update.router.js";
+import eventDraftRouter from "./modules/event-draft/event-draft.router.js";
+import guestRouter from "./modules/guest/guest.router.js";
+import guestEventRouter from "./modules/guest/guest-event.router.js";
+import inviteRouter from "./modules/invite/invite.router.js";
+import reminderScheduleRouter from "./modules/reminder-schedule/reminder-schedule.router.js";
+import attendanceRouter from "./modules/attendance/attendance.router.js";
+import checkInRouter from "./modules/check-in/check-in.router.js";
+import authRouter from "./modules/auth/auth.router.js";
+import memoryHubRouter from "./modules/memory-hub/memory-hub.router.js";
+import memoryHubDownloadRouter from "./modules/memory-hub/memory-hub-download.router.js";
+import memoryHubPublicRouter from "./modules/memory-hub/memory-hub-public.router.js";
+import vendorRouter from "./modules/vendor/vendor.router.js";
+import vendorAdminRouter from "./modules/vendor/vendor-admin.router.js";
+import subscriptionTierConfigRouter from "./modules/subscription-tier-config/subscription-tier-config.router.js";
+import rsvpFieldRouter from "./modules/rsvp-field/rsvp-field.router.js";
+import rsvpResponseRouter from "./modules/rsvp-response/rsvp-response.router.js";
+import eventProgramRouter from "./modules/event-program/event-program.router.js";
+import programItemRouter from "./modules/program-item/program-item.router.js";
+import ticketRouter from "./modules/ticket/ticket.router.js";
+import ticketSalesRouter from "./modules/ticket-sales/ticket-sales.router.js";
+import ticketOrderRouter from "./modules/ticket-order/ticket-order.router.js";
+import ticketPurchaseRouter from "./modules/ticket-purchase/ticket-purchase.router.js";
+import rsvpRouter from "./modules/rsvp/rsvp.router.js";
+import eventPublicRouter from "./modules/event-public/event-public.router.js";
+import registrationSettingsRouter from "./modules/registration-settings/registration-settings.router.js";
+import registrationApprovalRouter from "./modules/registration-approval/registration-approval.router.js";
+import announcementRouter from "./modules/announcement/announcement.router.js";
+import geocodingRouter from "./modules/geocoding/geocoding.router.js";
+import uploadRouter from "./modules/upload/upload.router.js";
+import paymentAccountRouter from "./modules/payment-account/payment-account.router.js";
+import paymentWebhookRouter from "./modules/payment-webhook/payment-webhook.router.js";
+import paymentReconciliationRouter from "./modules/payment-reconciliation/payment-reconciliation.router.js";
+import subscriptionRouter from "./modules/subscription/subscription.router.js";
+import paymentLedgerRouter from "./modules/payment-ledger/payment-ledger.router.js";
+import eventPassRouter from "./modules/event-pass/event-pass.router.js";
+import eventPassSignalRouter from "./modules/event-pass/event-pass-signal.router.js";
+import invitationDesignRouter from "./modules/invitation-design/invitation-design.router.js";
+import {
+  adminInvitationStarterRouter,
+  invitationStarterRouter,
+} from "./modules/invitation-starter/invitation-starter.router.js";
+import featureConfigRouter from "./modules/feature-config/feature-config.router.js";
+import termsRouter from "./modules/terms/terms.router.js";
+import systemHealthRouter from "./modules/system-health/system-health.router.js";
+import feedbackRouter from "./modules/feedback/feedback.router.js";
+import feedbackAdminRouter from "./modules/feedback/feedback-admin.router.js";
+import mediaRetentionRouter from "./modules/media-retention/media-retention.router.js";
+import storageRouter from "./modules/storage/storage.router.js";
+import storageAdminRouter from "./modules/storage/storage-admin.router.js";
+import guestDocumentRouter from "./modules/guest-document/guest-document.router.js";
+import smsDeliveryRouter from "./modules/sms-delivery/sms-delivery.router.js";
+import { recordSuperAdminWrites } from "./modules/admin-audit/admin-audit.middleware.js";
+import adminConsoleRouter from "./modules/admin-console/admin-console.router.js";
+import {
+  auditLogRouter,
+  tenantAuditLogRouter,
+} from "./modules/admin-audit/admin-audit.router.js";
+import {
+  customTierRouter,
+  tenantCustomTierRouter,
+} from "./modules/custom-tier/custom-tier.router.js";
+import {
+  customTierRequestRouter,
+  adminCustomTierRequestRouter,
+} from "./modules/custom-tier/custom-tier-request.router.js";
+import {
+  eventTemplateRouter,
+  eventGrantRouter,
+} from "./modules/event-grant/event-grant.router.js";
+import { assertSmsProviderConfigValid } from "./shared/messaging/sms-provider.js";
+import { assertShareUrlConfigValid } from "./shared/utils/share-url.util.js";
+import sharePreviewRouter from "./modules/share-preview/share-preview.router.js";
 
 // ─────────────────────────────────────────
 //  FEATURE FLAGS
@@ -121,7 +151,7 @@ const app: Application = express();
 //  which a client could pad with spoofed
 //  entries.
 // ─────────────────────────────────────────
-app.set('trust proxy', 1);
+app.set("trust proxy", 1);
 
 // ─────────────────────────────────────────
 //  ERROR MONITORING
@@ -146,31 +176,34 @@ app.use(reportUnreportedServerErrors);
 //  a 403 (an HttpError, so never a 500 and
 //  never reported to Sentry).
 // ─────────────────────────────────────────
-export const CORS_REFUSED_MESSAGE = "Requests from this website aren't allowed.";
+export const CORS_REFUSED_MESSAGE =
+  "Requests from this website aren't allowed.";
 
 const isAllowedOrigin = (origin: string): boolean =>
   origin === frontendOrigin() ||
-  (process.env.ALLOWED_ORIGINS ?? '')
-    .split(',')
-    .map(allowed => allowed.trim())
+  (process.env.ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .map((allowed) => allowed.trim())
     .filter(Boolean)
     .includes(origin);
 
-app.use(cors({
-  origin: (origin, callback) => {
-    if (!origin || isAllowedOrigin(origin)) {
-      callback(null, true);
-    } else {
-      callback(new HttpError(403, CORS_REFUSED_MESSAGE));
-    }
-  },
-  credentials: false,
-  // Without this, the browser can't read Content-Disposition on a
-  // cross-origin response — the guest-import template download falls
-  // back to a generic filename instead of the event-specific one the
-  // backend actually sets.
-  exposedHeaders: ['Content-Disposition'],
-}));
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin || isAllowedOrigin(origin)) {
+        callback(null, true);
+      } else {
+        callback(new HttpError(403, CORS_REFUSED_MESSAGE));
+      }
+    },
+    credentials: false,
+    // Without this, the browser can't read Content-Disposition on a
+    // cross-origin response — the guest-import template download falls
+    // back to a generic filename instead of the event-specific one the
+    // backend actually sets.
+    exposedHeaders: ["Content-Disposition"],
+  }),
+);
 
 // ─────────────────────────────────────────
 //  BODY PARSERS
@@ -179,8 +212,12 @@ app.use(cors({
 // req.rawBody as it parses — needed so payment-webhook.router.ts can
 // verify Paystack's HMAC signature against the real bytes sent, not a
 // re-serialised copy. See raw-body.middleware.ts.
-app.use(express.json({ limit: `${REQUEST_BODY_LIMIT_MB}mb`, verify: captureRawBody }));
-app.use(express.urlencoded({ extended: true, limit: `${REQUEST_BODY_LIMIT_MB}mb` }));
+app.use(
+  express.json({ limit: `${REQUEST_BODY_LIMIT_MB}mb`, verify: captureRawBody }),
+);
+app.use(
+  express.urlencoded({ extended: true, limit: `${REQUEST_BODY_LIMIT_MB}mb` }),
+);
 // A body that isn't valid JSON is a coded 400, one over the limit a coded
 // 413; neither is a 500.
 app.use(rejectBodyParseErrors);
@@ -189,15 +226,15 @@ app.use(rejectBodyParseErrors);
 // succeeds and wasn't already recorded by its service is recorded after the
 // response (admin-audit.middleware.ts). Before every router, so it sees them
 // all.
-app.use('/api', recordSuperAdminWrites);
+app.use("/api", recordSuperAdminWrites);
 
 // ─────────────────────────────────────────
 //  HEALTH CHECK
 // ─────────────────────────────────────────
-app.get('/health', (_req: Request, res: Response) => {
+app.get("/health", (_req: Request, res: Response) => {
   res.status(200).json({
-    status: 'ok',
-    service: 'e-velope API',
+    status: "ok",
+    service: "e-velope API",
     timestamp: new Date().toISOString(),
   });
 });
@@ -246,46 +283,49 @@ app.get('/health', (_req: Request, res: Response) => {
 //  (shared/middleware/feature.middleware.ts), applied inside each
 //  feature's own router.
 // ─────────────────────────────────────────
-app.use('/api/tenants', tenantRouter);
-app.use('/api/users', userRouter);
+app.use("/api/tenants", tenantRouter);
+app.use("/api/users", userRouter);
 // Team invitation lookup/accept — public, token-authenticated (user-invite-public.router.ts)
-app.use('/api/team-invites', userInvitePublicRouter);
-app.use('/api/guests', guestRouter);
-app.use('/api/attendance', attendanceRouter);
+app.use("/api/team-invites", userInvitePublicRouter);
+app.use("/api/guests", guestRouter);
+app.use("/api/attendance", attendanceRouter);
 
 // Event router with nested children
-app.use('/api/events', eventRouter);
-app.use('/api/events/:eventId/full', eventFullUpdateRouter);
-app.use('/api/events/:eventId/days', eventDayRouter);
-app.use('/api/events/:eventId/guests', guestEventRouter);
-app.use('/api/events/:eventId/invites', inviteRouter);
-app.use('/api/events/:eventId/reminder-schedules', reminderScheduleRouter);
-app.use('/api/events/:eventId/check-in', checkInRouter);
-app.use('/api/events/:eventId/rsvp-fields', rsvpFieldRouter);
-app.use('/api/events/:eventId/program', eventProgramRouter);
-app.use('/api/events/:eventId/program/:programId/items', programItemRouter);
-app.use('/api/events/:eventId/tickets', ticketRouter);
-app.use('/api/events/:eventId/ticket-sales', ticketSalesRouter);
-app.use('/api/events/:eventId/pass', eventPassRouter);
-app.use('/api/events/:eventId/invitation-design', invitationDesignRouter);
+app.use("/api/events", eventRouter);
+app.use("/api/events/:eventId/full", eventFullUpdateRouter);
+app.use("/api/events/:eventId/days", eventDayRouter);
+app.use("/api/events/:eventId/guests", guestEventRouter);
+app.use("/api/events/:eventId/invites", inviteRouter);
+app.use("/api/events/:eventId/reminder-schedules", reminderScheduleRouter);
+app.use("/api/events/:eventId/check-in", checkInRouter);
+app.use("/api/events/:eventId/rsvp-fields", rsvpFieldRouter);
+app.use("/api/events/:eventId/program", eventProgramRouter);
+app.use("/api/events/:eventId/program/:programId/items", programItemRouter);
+app.use("/api/events/:eventId/tickets", ticketRouter);
+app.use("/api/events/:eventId/ticket-sales", ticketSalesRouter);
+app.use("/api/events/:eventId/pass", eventPassRouter);
+app.use("/api/events/:eventId/invitation-design", invitationDesignRouter);
 // Starter designs: the published ones for organisers' pickers (STEERING
 // "Invitation designs: starter designs"); the super admin's are below.
-app.use('/api/invitation-starters', invitationStarterRouter);
-app.use('/api/events/:eventId/registration-settings', registrationSettingsRouter);
-app.use('/api/events/:eventId/registrations', registrationApprovalRouter);
-app.use('/api/events/:eventId/announcements', announcementRouter);
-app.use('/api/events/:eventId/feedback', feedbackRouter);
-app.use('/api/events/:eventId/documents', guestDocumentRouter);
-app.use('/api/event-drafts', eventDraftRouter);
-app.use('/api/invites/:inviteId/rsvp-responses', rsvpResponseRouter);
-app.use('/api/ticket-purchases', ticketPurchaseRouter);
+app.use("/api/invitation-starters", invitationStarterRouter);
+app.use(
+  "/api/events/:eventId/registration-settings",
+  registrationSettingsRouter,
+);
+app.use("/api/events/:eventId/registrations", registrationApprovalRouter);
+app.use("/api/events/:eventId/announcements", announcementRouter);
+app.use("/api/events/:eventId/feedback", feedbackRouter);
+app.use("/api/events/:eventId/documents", guestDocumentRouter);
+app.use("/api/event-drafts", eventDraftRouter);
+app.use("/api/invites/:inviteId/rsvp-responses", rsvpResponseRouter);
+app.use("/api/ticket-purchases", ticketPurchaseRouter);
 // Ticket sales Round B: public checkout and orders (no sign-in).
-app.use('/api/ticket-orders', ticketOrderRouter);
+app.use("/api/ticket-orders", ticketOrderRouter);
 
 // ─────────────────────────────────────────
 //  AUTH ROUTES
 // ─────────────────────────────────────────
-app.use('/api/auth', authRouter);
+app.use("/api/auth", authRouter);
 
 // ─────────────────────────────────────────
 //  TERMS OF SERVICE (authenticated; reachable before the current Terms
@@ -293,45 +333,45 @@ app.use('/api/auth', authRouter);
 //  /api/terms/status  GET
 //  /api/terms/accept  POST
 // ─────────────────────────────────────────
-app.use('/api/terms', termsRouter);
+app.use("/api/terms", termsRouter);
 
 // ─────────────────────────────────────────
 //  MEMORY HUB ROUTES
 // ─────────────────────────────────────────
-app.use('/api/events/:eventId/memory-hub/download', memoryHubDownloadRouter);
-app.use('/api/events/:eventId/memory-hub', memoryHubRouter);
-app.use('/api/memory-hub', memoryHubPublicRouter);
+app.use("/api/events/:eventId/memory-hub/download", memoryHubDownloadRouter);
+app.use("/api/events/:eventId/memory-hub", memoryHubRouter);
+app.use("/api/memory-hub", memoryHubPublicRouter);
 
 // ─────────────────────────────────────────
 //  VENDOR ROUTES
 // ─────────────────────────────────────────
-app.use('/api/vendors', vendorRouter);
+app.use("/api/vendors", vendorRouter);
 //  ────────────────────────────────────────
 //  SUBSCRIPTION TIER CONFIG ROUTES
 //  ────────────────────────────────────────
-app.use('/api/subscription-tiers', subscriptionTierConfigRouter);
+app.use("/api/subscription-tiers", subscriptionTierConfigRouter);
 
 // ─────────────────────────────────────────
 //  RSVP ROUTES (public — no auth)
 // ─────────────────────────────────────────
-app.use('/api/rsvp', rsvpRouter);
+app.use("/api/rsvp", rsvpRouter);
 
 // ─────────────────────────────────────────
 //  PUBLIC EVENT REGISTRATION (public — no auth)
 //  /api/public-events/:shareToken           GET  — public event view
 //  /api/public-events/:shareToken/register  POST — self-register a guest
 // ─────────────────────────────────────────
-app.use('/api/public-events', eventPublicRouter);
+app.use("/api/public-events", eventPublicRouter);
 
 // ─────────────────────────────────────────
 //  GEOCODING ROUTES (authenticated, not tenant-scoped)
 // ─────────────────────────────────────────
-app.use('/api/geocoding', geocodingRouter);
+app.use("/api/geocoding", geocodingRouter);
 
 // ─────────────────────────────────────────
 //  UPLOAD ROUTES (signed direct-to-Cloudinary uploads)
 // ─────────────────────────────────────────
-app.use('/api/uploads', uploadRouter);
+app.use("/api/uploads", uploadRouter);
 
 // ─────────────────────────────────────────
 //  STORAGE (storage module; STEERING "Storage")
@@ -340,7 +380,7 @@ app.use('/api/uploads', uploadRouter);
 //  /api/storage/cloudinary/notifications — Cloudinary's signed upload
 //    notification (public; the signature is the authentication)
 // ─────────────────────────────────────────
-app.use('/api/storage', storageRouter);
+app.use("/api/storage", storageRouter);
 
 // ─────────────────────────────────────────
 //  PAYMENTS ROUTES
@@ -353,32 +393,32 @@ app.use('/api/storage', storageRouter);
 //  /api/event-passes/signal         — tenant-wide repeat-purchase signal (Event Pass batch)
 //  /api/admin/payments              — SUPER_ADMIN: ledger, mismatches, reconciliation runs (payments release 1)
 // ─────────────────────────────────────────
-app.use('/api/admin/payments', paymentReconciliationRouter);
-app.use('/api/payments/subaccount', paymentAccountRouter);
-app.use('/api/payments/webhook', paymentWebhookRouter);
+app.use("/api/admin/payments", paymentReconciliationRouter);
+app.use("/api/payments/subaccount", paymentAccountRouter);
+app.use("/api/payments/webhook", paymentWebhookRouter);
 // SMSPortal's delivery reports — public, signed (sms-delivery.service.ts)
-app.use('/api/sms/delivery-reports', smsDeliveryRouter);
-app.use('/api/subscriptions', subscriptionRouter);
-app.use('/api/billing-history', paymentLedgerRouter);
-app.use('/api/event-passes', eventPassSignalRouter);
+app.use("/api/sms/delivery-reports", smsDeliveryRouter);
+app.use("/api/subscriptions", subscriptionRouter);
+app.use("/api/billing-history", paymentLedgerRouter);
+app.use("/api/event-passes", eventPassSignalRouter);
 
 // ─────────────────────────────────────────
 //  PUBLIC CONFIG
 //  /api/config/features — public, no auth; see feature-config.router.ts
 // ─────────────────────────────────────────
-app.use('/api/config', featureConfigRouter);
+app.use("/api/config", featureConfigRouter);
 
 // ─────────────────────────────────────────
 //  SYSTEM HEALTH (super admin only; anyone else gets the global 404)
 //  /api/admin/system/errors — Sentry issues for both projects, plus health
 // ─────────────────────────────────────────
-app.use('/api/admin/system', systemHealthRouter);
+app.use("/api/admin/system", systemHealthRouter);
 
 // ─────────────────────────────────────────
 //  FEEDBACK (super admin only; anyone else gets the global 404)
 //  /api/admin/feedback — every event's feedback, shareable photos, CSV
 // ─────────────────────────────────────────
-app.use('/api/admin/feedback', feedbackAdminRouter);
+app.use("/api/admin/feedback", feedbackAdminRouter);
 
 // ─────────────────────────────────────────
 //  THE SUPER ADMIN CONSOLE (read only; super admin only, anyone else gets
@@ -387,21 +427,22 @@ app.use('/api/admin/feedback', feedbackAdminRouter);
 //  /api/admin/events/:eventId, /api/admin/events/:eventId/guests
 //  Guards are per route, so other /api/admin/* paths pass through.
 // ─────────────────────────────────────────
-app.use('/api/admin', adminConsoleRouter);
+app.use("/api/admin", adminConsoleRouter);
+app.use("/api/admin", vendorAdminRouter);
 
 // ─────────────────────────────────────────
 //  ARCHIVED-EVENT MEDIA (super admin only; anyone else gets the global 404)
 //  /api/admin/events/:eventId/media-purge — delete an archived event's
 //  Memory Hub media now (media-retention.service.ts)
 // ─────────────────────────────────────────
-app.use('/api/admin/events', mediaRetentionRouter);
+app.use("/api/admin/events", mediaRetentionRouter);
 
 // ─────────────────────────────────────────
 //  STORAGE RECONCILIATION (super admin only; anyone else gets the global 404)
 //  /api/admin/storage/reconciliations — the weekly report of this
 //  environment's Cloudinary files against their records; never deletes
 // ─────────────────────────────────────────
-app.use('/api/admin/storage', storageAdminRouter);
+app.use("/api/admin/storage", storageAdminRouter);
 
 // ─────────────────────────────────────────
 //  CUSTOM TIERS (STEERING "Custom tiers")
@@ -416,16 +457,16 @@ app.use('/api/admin/storage', storageAdminRouter);
 //  /api/admin/event-grants                   — granting a template to tenants
 //  Super admin routes give anyone else the global 404.
 // ─────────────────────────────────────────
-app.use('/api/admin/custom-tiers', customTierRouter);
-app.use('/api/admin/tenants/:tenantId/custom-tier', tenantCustomTierRouter);
-app.use('/api/admin/tenants/:tenantId/audit-log', tenantAuditLogRouter);
-app.use('/api/admin/audit-log', auditLogRouter);
-app.use('/api/custom-tier-requests', customTierRequestRouter);
-app.use('/api/admin/custom-tier-requests', adminCustomTierRequestRouter);
-app.use('/api/admin/event-templates', eventTemplateRouter);
-app.use('/api/admin/event-grants', eventGrantRouter);
+app.use("/api/admin/custom-tiers", customTierRouter);
+app.use("/api/admin/tenants/:tenantId/custom-tier", tenantCustomTierRouter);
+app.use("/api/admin/tenants/:tenantId/audit-log", tenantAuditLogRouter);
+app.use("/api/admin/audit-log", auditLogRouter);
+app.use("/api/custom-tier-requests", customTierRequestRouter);
+app.use("/api/admin/custom-tier-requests", adminCustomTierRequestRouter);
+app.use("/api/admin/event-templates", eventTemplateRouter);
+app.use("/api/admin/event-grants", eventGrantRouter);
 // Starter designs, made and published by the super admin (global 404 for anyone else).
-app.use('/api/admin/invitation-starters', adminInvitationStarterRouter);
+app.use("/api/admin/invitation-starters", adminInvitationStarterRouter);
 
 // ─────────────────────────────────────────
 //  SHARE LINKS (the share host, SHARE_BASE_URL)
@@ -434,7 +475,7 @@ app.use('/api/admin/invitation-starters', adminInvitationStarterRouter);
 //  not under /api: these are the links people paste. STEERING "Link
 //  previews".
 // ─────────────────────────────────────────
-app.use('/', sharePreviewRouter);
+app.use("/", sharePreviewRouter);
 
 // ─────────────────────────────────────────
 //  404 HANDLER
@@ -442,7 +483,6 @@ app.use('/', sharePreviewRouter);
 app.use((_req: Request, res: Response) => {
   res.status(404).json(ROUTE_NOT_FOUND_BODY);
 });
-
 
 // ─────────────────────────────────────────
 //  GLOBAL ERROR HANDLER
@@ -456,7 +496,8 @@ app.use((_req: Request, res: Response) => {
 //  or simply unset). The full error, stack included, is logged here,
 //  server-side only.
 // ─────────────────────────────────────────
-export const GENERIC_ERROR_MESSAGE = 'Something went wrong on our side. Please try again in a moment.';
+export const GENERIC_ERROR_MESSAGE =
+  "Something went wrong on our side. Please try again in a moment.";
 
 app.use((err: Error, req: Request, res: Response, _next: NextFunction) => {
   // Every unexpected error and every 5xx goes to Sentry; an HttpError
@@ -466,7 +507,7 @@ app.use((err: Error, req: Request, res: Response, _next: NextFunction) => {
   if (err instanceof HttpError) {
     console.error(`[ERROR] ${err.message}`);
     res.status(err.statusCode).json({
-      status: 'error',
+      status: "error",
       message: err.message,
       ...(err.code !== undefined && { code: err.code }),
       ...(err.details !== undefined && { details: err.details }),
@@ -474,9 +515,9 @@ app.use((err: Error, req: Request, res: Response, _next: NextFunction) => {
     return;
   }
 
-  console.error('[ERROR] unhandled', err);
+  console.error("[ERROR] unhandled", err);
   res.status(500).json({
-    status: 'error',
+    status: "error",
     message: GENERIC_ERROR_MESSAGE,
   });
 });

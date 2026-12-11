@@ -1,4 +1,4 @@
-import { type VendorCategory } from '@prisma/client';
+import { type VendorCategory } from "@prisma/client";
 
 // ── Vendor Space ──────────────────────────
 
@@ -12,6 +12,9 @@ export interface CreateVendorSpaceDto {
   latitude: number;
   longitude: number;
   tenantId?: string;
+  imageUrls?: string[];
+  imagePublicIds?: string[];
+  vendorDraftId?: string;
 }
 
 export interface UpdateVendorSpaceDto {
@@ -25,6 +28,8 @@ export interface UpdateVendorSpaceDto {
   longitude?: number;
   isVerified?: boolean;
   isActive?: boolean;
+  imageUrls?: string[];
+  imagePublicIds?: string[];
 }
 
 // ── Vendor Service ────────────────────────
@@ -35,6 +40,9 @@ export interface CreateVendorServiceDto {
   description?: string;
   operatingDays?: string;
   operatingHours?: string;
+  imageUrls?: string[];
+  imagePublicIds?: string[];
+  vendorDraftId?: string;
 }
 
 export interface UpdateVendorServiceDto {
@@ -43,6 +51,8 @@ export interface UpdateVendorServiceDto {
   description?: string;
   operatingDays?: string;
   operatingHours?: string;
+  imageUrls?: string[];
+  imagePublicIds?: string[];
 }
 
 // ── Product ───────────────────────────────
@@ -53,6 +63,8 @@ export interface CreateProductDto {
   price?: number;
   currency?: string;
   imageUrls?: string[];
+  imagePublicIds?: string[];
+  vendorDraftId?: string;
 }
 
 export interface UpdateProductDto {
@@ -61,5 +73,6 @@ export interface UpdateProductDto {
   price?: number;
   currency?: string;
   imageUrls?: string[];
+  imagePublicIds?: string[];
   isAvailable?: boolean;
 }

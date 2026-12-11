@@ -1,9 +1,19 @@
-import crypto from 'crypto';
-import { type Prisma, type StoredFile, type StoredFileKind, type StoredFileResourceType, type StoredFileStatus } from '@prisma/client';
-import prisma from '../../shared/prisma/prisma.client.js';
-import { HttpError } from '../../shared/errors/http-error.js';
-import { signCloudinaryParams } from '../../shared/cloudinary/cloudinary-signature.util.js';
-import { copyAssetFromUrl, explicitResource, requireCloudinaryConfig } from '../../shared/cloudinary/cloudinary.client.js';
+import crypto from "crypto";
+import {
+  type Prisma,
+  type StoredFile,
+  type StoredFileKind,
+  type StoredFileResourceType,
+  type StoredFileStatus,
+} from "@prisma/client";
+import prisma from "../../shared/prisma/prisma.client.js";
+import { HttpError } from "../../shared/errors/http-error.js";
+import { signCloudinaryParams } from "../../shared/cloudinary/cloudinary-signature.util.js";
+import {
+  copyAssetFromUrl,
+  explicitResource,
+  requireCloudinaryConfig,
+} from "../../shared/cloudinary/cloudinary.client.js";
 import {
   DESIGN_ASSET_ALLOWED_FORMATS,
   DESIGN_ASSET_MAX_BYTES,
@@ -24,11 +34,23 @@ import {
   MEMORY_ITEM_IMAGE_MAX_BYTES,
   MEMORY_ITEM_VIDEO_ALLOWED_FORMATS,
   MEMORY_ITEM_VIDEO_MAX_BYTES,
-} from '../upload/upload-constants.js';
-import { eventFileFolder, feedbackLogoFolder, starterAssetFolder, starterPreviewFolder, tenantCoverFolder } from '../upload/upload-folders.js';
-import { type UploadSignatureResponse } from '../upload/upload.types.js';
-import { storedFileRepository, type NewStoredFile } from './stored-file.repository.js';
-import { STORAGE_ERROR_CODES } from './stored-file.types.js';
+  VENDOR_MEDIA_ALLOWED_FORMATS,
+  VENDOR_MEDIA_MAX_BYTES,
+} from "../upload/upload-constants.js";
+import {
+  eventFileFolder,
+  feedbackLogoFolder,
+  starterAssetFolder,
+  starterPreviewFolder,
+  tenantCoverFolder,
+  vendorMediaFolder,
+} from "../upload/upload-folders.js";
+import { type UploadSignatureResponse } from "../upload/upload.types.js";
+import {
+  storedFileRepository,
+  type NewStoredFile,
+} from "./stored-file.repository.js";
+import { STORAGE_ERROR_CODES } from "./stored-file.types.js";
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
@@ -60,75 +82,170 @@ export const UNSAVED_UPLOAD_AFTER_MS = 24 * 60 * 60 * 1000;
 // A starter design's image the same (the super admin works on one the same
 // way), and a starter's image copied for an organiser is a DESIGN_ASSET.
 export const DESIGN_ASSET_UNSAVED_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
-const SEVEN_DAY_KINDS: StoredFileKind[] = ['DESIGN_ASSET', 'STARTER_ASSET'];
+const SEVEN_DAY_KINDS: StoredFileKind[] = ["DESIGN_ASSET", "STARTER_ASSET"];
 
-const RESOURCE_TYPE: Record<StoredFileResourceType, 'image' | 'video' | 'raw'> = { IMAGE: 'image', VIDEO: 'video', RAW: 'raw' };
+const RESOURCE_TYPE: Record<StoredFileResourceType, "image" | "video" | "raw"> =
+  { IMAGE: "image", VIDEO: "video", RAW: "raw" };
 
 // The most a file of each kind may be: checked against Cloudinary's own
 // figure at save, and when its notification arrives.
-export const maxBytesFor = (kind: StoredFileKind, resourceType: StoredFileResourceType): number => {
+export const maxBytesFor = (
+  kind: StoredFileKind,
+  resourceType: StoredFileResourceType,
+): number => {
   switch (kind) {
-    case 'COVER': return EVENT_COVER_MAX_BYTES;
-    case 'INVITATION_DESIGN': return INVITATION_DESIGN_MAX_BYTES;
-    case 'FEEDBACK_LOGO': return FEEDBACK_LOGO_MAX_BYTES;
-    case 'GUEST_DOCUMENT': return GUEST_DOCUMENT_CEILING_BYTES;
-    case 'MEMORY_ITEM': return resourceType === 'VIDEO' ? MEMORY_ITEM_VIDEO_MAX_BYTES : MEMORY_ITEM_IMAGE_MAX_BYTES;
-    case 'DESIGN_ASSET': return DESIGN_ASSET_MAX_BYTES;
-    case 'DESIGN_RENDER': return DESIGN_RENDER_MAX_BYTES;
-    case 'STARTER_ASSET': return STARTER_ASSET_MAX_BYTES;
-    case 'STARTER_RENDER': return STARTER_RENDER_MAX_BYTES;
+    case "COVER":
+      return EVENT_COVER_MAX_BYTES;
+    case "INVITATION_DESIGN":
+      return INVITATION_DESIGN_MAX_BYTES;
+    case "FEEDBACK_LOGO":
+      return FEEDBACK_LOGO_MAX_BYTES;
+    case "GUEST_DOCUMENT":
+      return GUEST_DOCUMENT_CEILING_BYTES;
+    case "MEMORY_ITEM":
+      return resourceType === "VIDEO"
+        ? MEMORY_ITEM_VIDEO_MAX_BYTES
+        : MEMORY_ITEM_IMAGE_MAX_BYTES;
+    case "DESIGN_ASSET":
+      return DESIGN_ASSET_MAX_BYTES;
+    case "DESIGN_RENDER":
+      return DESIGN_RENDER_MAX_BYTES;
+    case "STARTER_ASSET":
+      return STARTER_ASSET_MAX_BYTES;
+    case "STARTER_RENDER":
+      return STARTER_RENDER_MAX_BYTES;
+    case "VENDOR_SPACE":
+    case "VENDOR_SERVICE":
+    case "VENDOR_PRODUCT":
+      return VENDOR_MEDIA_MAX_BYTES;
   }
 };
 
 // A starter design's files: the platform's, tied to a starter, never an event.
-const STARTER_KINDS: ReadonlySet<StoredFileKind> = new Set(['STARTER_ASSET', 'STARTER_RENDER']);
-export const isStarterKind = (kind: StoredFileKind): boolean => STARTER_KINDS.has(kind);
+const STARTER_KINDS: ReadonlySet<StoredFileKind> = new Set([
+  "STARTER_ASSET",
+  "STARTER_RENDER",
+]);
+export const isStarterKind = (kind: StoredFileKind): boolean =>
+  STARTER_KINDS.has(kind);
 
 export type UploadedBy = { userId: string } | { inviteId: string };
 
 export interface SignUploadInput {
-  kind: Exclude<StoredFileKind, 'GUEST_DOCUMENT'>;
+  kind: Exclude<StoredFileKind, "GUEST_DOCUMENT">;
   tenantId: string;
   // The event the file belongs to; null only for a cover whose event
   // doesn't exist yet. A feedback logo names its feedback's event, though
   // it is stored in the tenant's folder.
   eventId: string | null;
-  mediaType?: 'IMAGE' | 'VIDEO';
+  mediaType?: "IMAGE" | "VIDEO";
   uploadedBy: UploadedBy;
   // A starter design's file: the starter it is for (tenantId is then the
   // internal organisation's, eventId null).
   starterId?: string | null;
+  vendorSpaceId?: string | null;
+  vendorServiceId?: string | null;
+  productId?: string | null;
+  vendorDraftId?: string | null;
 }
 
-const signingSpec = (input: SignUploadInput): { folder: string; resourceType: StoredFileResourceType; allowedFormats: string } => {
+const signingSpec = (
+  input: SignUploadInput,
+): {
+  folder: string;
+  resourceType: StoredFileResourceType;
+  allowedFormats: string;
+} => {
   const { kind, tenantId, eventId } = input;
   const needEvent = (): string => {
-    if (!eventId) throw new Error(`An event is required to sign a ${kind} upload`);
+    if (!eventId)
+      throw new Error(`An event is required to sign a ${kind} upload`);
     return eventId;
   };
   const needStarter = (): string => {
-    if (!input.starterId || eventId) throw new Error(`A starter, and no event, is required to sign a ${kind} upload`);
+    if (!input.starterId || eventId)
+      throw new Error(
+        `A starter, and no event, is required to sign a ${kind} upload`,
+      );
     return input.starterId;
   };
   switch (kind) {
-    case 'COVER':
-      return { folder: eventId ? eventFileFolder(tenantId, eventId, 'COVER') : tenantCoverFolder(tenantId), resourceType: 'IMAGE', allowedFormats: EVENT_COVER_ALLOWED_FORMATS };
-    case 'MEMORY_ITEM':
-      return input.mediaType === 'VIDEO'
-        ? { folder: eventFileFolder(tenantId, needEvent(), 'MEMORY_ITEM'), resourceType: 'VIDEO', allowedFormats: MEMORY_ITEM_VIDEO_ALLOWED_FORMATS }
-        : { folder: eventFileFolder(tenantId, needEvent(), 'MEMORY_ITEM'), resourceType: 'IMAGE', allowedFormats: MEMORY_ITEM_IMAGE_ALLOWED_FORMATS };
-    case 'INVITATION_DESIGN':
-      return { folder: eventFileFolder(tenantId, needEvent(), 'INVITATION_DESIGN'), resourceType: 'IMAGE', allowedFormats: INVITATION_DESIGN_ALLOWED_FORMATS };
-    case 'FEEDBACK_LOGO':
-      return { folder: feedbackLogoFolder(tenantId), resourceType: 'IMAGE', allowedFormats: FEEDBACK_LOGO_ALLOWED_FORMATS };
-    case 'DESIGN_ASSET':
-      return { folder: eventFileFolder(tenantId, needEvent(), 'DESIGN_ASSET'), resourceType: 'IMAGE', allowedFormats: DESIGN_ASSET_ALLOWED_FORMATS };
-    case 'DESIGN_RENDER':
-      return { folder: eventFileFolder(tenantId, needEvent(), 'DESIGN_RENDER'), resourceType: 'IMAGE', allowedFormats: DESIGN_RENDER_ALLOWED_FORMATS };
-    case 'STARTER_ASSET':
-      return { folder: starterAssetFolder(needStarter()), resourceType: 'IMAGE', allowedFormats: STARTER_ASSET_ALLOWED_FORMATS };
-    case 'STARTER_RENDER':
-      return { folder: starterPreviewFolder(needStarter()), resourceType: 'IMAGE', allowedFormats: STARTER_RENDER_ALLOWED_FORMATS };
+    case "COVER":
+      return {
+        folder: eventId
+          ? eventFileFolder(tenantId, eventId, "COVER")
+          : tenantCoverFolder(tenantId),
+        resourceType: "IMAGE",
+        allowedFormats: EVENT_COVER_ALLOWED_FORMATS,
+      };
+    case "MEMORY_ITEM":
+      return input.mediaType === "VIDEO"
+        ? {
+            folder: eventFileFolder(tenantId, needEvent(), "MEMORY_ITEM"),
+            resourceType: "VIDEO",
+            allowedFormats: MEMORY_ITEM_VIDEO_ALLOWED_FORMATS,
+          }
+        : {
+            folder: eventFileFolder(tenantId, needEvent(), "MEMORY_ITEM"),
+            resourceType: "IMAGE",
+            allowedFormats: MEMORY_ITEM_IMAGE_ALLOWED_FORMATS,
+          };
+    case "INVITATION_DESIGN":
+      return {
+        folder: eventFileFolder(tenantId, needEvent(), "INVITATION_DESIGN"),
+        resourceType: "IMAGE",
+        allowedFormats: INVITATION_DESIGN_ALLOWED_FORMATS,
+      };
+    case "FEEDBACK_LOGO":
+      return {
+        folder: feedbackLogoFolder(tenantId),
+        resourceType: "IMAGE",
+        allowedFormats: FEEDBACK_LOGO_ALLOWED_FORMATS,
+      };
+    case "DESIGN_ASSET":
+      return {
+        folder: eventFileFolder(tenantId, needEvent(), "DESIGN_ASSET"),
+        resourceType: "IMAGE",
+        allowedFormats: DESIGN_ASSET_ALLOWED_FORMATS,
+      };
+    case "DESIGN_RENDER":
+      return {
+        folder: eventFileFolder(tenantId, needEvent(), "DESIGN_RENDER"),
+        resourceType: "IMAGE",
+        allowedFormats: DESIGN_RENDER_ALLOWED_FORMATS,
+      };
+    case "STARTER_ASSET":
+      return {
+        folder: starterAssetFolder(needStarter()),
+        resourceType: "IMAGE",
+        allowedFormats: STARTER_ASSET_ALLOWED_FORMATS,
+      };
+    case "STARTER_RENDER":
+      return {
+        folder: starterPreviewFolder(needStarter()),
+        resourceType: "IMAGE",
+        allowedFormats: STARTER_RENDER_ALLOWED_FORMATS,
+      };
+    case "VENDOR_SPACE":
+    case "VENDOR_SERVICE":
+    case "VENDOR_PRODUCT":
+      if (
+        !input.vendorSpaceId &&
+        !(kind === "VENDOR_SPACE" && input.vendorDraftId)
+      )
+        throw new Error(`${kind} upload requires a vendor space`);
+      return {
+        folder: vendorMediaFolder(
+          tenantId,
+          input.vendorSpaceId ?? null,
+          kind,
+          input.vendorServiceId ?? undefined,
+          input.productId ?? undefined,
+          input.vendorDraftId ?? undefined,
+        ),
+        resourceType: "IMAGE",
+        allowedFormats: VENDOR_MEDIA_ALLOWED_FORMATS,
+      };
   }
 };
 
@@ -142,16 +259,23 @@ const notificationUrl = (): string | null => {
   return url ? url : null;
 };
 
-const DEFAULT_NOT_FOUND_MESSAGE = "This upload couldn't be found. Please upload the file again.";
+const DEFAULT_NOT_FOUND_MESSAGE =
+  "This upload couldn't be found. Please upload the file again.";
 
 // Every save refusal for an upload that isn't this owner's, or was never
 // uploaded: 422 UPLOAD_NOT_FOUND, whatever the route; only the words are
 // the route's own.
-export const uploadNotFound = (message: string = DEFAULT_NOT_FOUND_MESSAGE): HttpError =>
+export const uploadNotFound = (
+  message: string = DEFAULT_NOT_FOUND_MESSAGE,
+): HttpError =>
   new HttpError(422, message, STORAGE_ERROR_CODES.UPLOAD_NOT_FOUND);
 
 const uploadNotReady = (): HttpError =>
-  new HttpError(503, "We couldn't check your upload just now. Please try again in a moment.", STORAGE_ERROR_CODES.UPLOAD_NOT_READY);
+  new HttpError(
+    503,
+    "We couldn't check your upload just now. Please try again in a moment.",
+    STORAGE_ERROR_CODES.UPLOAD_NOT_READY,
+  );
 
 export interface AcceptUploadInput {
   publicId: unknown;
@@ -181,14 +305,22 @@ export interface AcceptedUpload {
   file: StoredFile;
   bytes: number;
   // With measureImage: Cloudinary's own figures.
-  image?: { width: number | null; height: number | null; format: string | null };
+  image?: {
+    width: number | null;
+    height: number | null;
+    format: string | null;
+  };
 }
 
 export interface CopyFileInput {
   // The file to copy: its public id, type and (when it has a row) the row's
   // status. A legacy file with no row passes status null.
-  source: { publicId: string; resourceType: StoredFileResourceType; status: StoredFileStatus | null };
-  kind: 'COVER' | 'INVITATION_DESIGN' | 'DESIGN_ASSET' | 'DESIGN_RENDER';
+  source: {
+    publicId: string;
+    resourceType: StoredFileResourceType;
+    status: StoredFileStatus | null;
+  };
+  kind: "COVER" | "INVITATION_DESIGN" | "DESIGN_ASSET" | "DESIGN_RENDER";
   tenantId: string;
   // The event the copy will belong to: names its folder.
   eventId: string;
@@ -209,24 +341,48 @@ export interface CopiedFile {
 }
 
 const fileCopyFailed = (): HttpError =>
-  new HttpError(503, "We couldn't copy this event's images just now, so nothing was created. Please try again in a moment.", STORAGE_ERROR_CODES.FILE_COPY_FAILED);
+  new HttpError(
+    503,
+    "We couldn't copy this event's images just now, so nothing was created. Please try again in a moment.",
+    STORAGE_ERROR_CODES.FILE_COPY_FAILED,
+  );
 
 const belongsTo = (file: StoredFile, input: AcceptUploadInput): boolean => {
-  if (file.kind !== input.kind || file.tenantId !== input.tenantId || file.resourceType !== input.resourceType) return false;
-  const usable = file.status === 'SIGNED' || file.status === 'UPLOADED' || (file.status === 'ATTACHED' && !!input.draftId && file.draftId === input.draftId);
+  if (
+    file.kind !== input.kind ||
+    file.tenantId !== input.tenantId ||
+    file.resourceType !== input.resourceType
+  )
+    return false;
+  const usable =
+    file.status === "SIGNED" ||
+    file.status === "UPLOADED" ||
+    (file.status === "ATTACHED" &&
+      !!input.draftId &&
+      file.draftId === input.draftId);
   if (!usable) return false;
   // A starter's file only to the starter it was signed for, never an event.
-  if (isStarterKind(input.kind)) return !!input.starterId && file.starterId === input.starterId && file.eventId === null && input.eventId === null;
+  if (isStarterKind(input.kind))
+    return (
+      !!input.starterId &&
+      file.starterId === input.starterId &&
+      file.eventId === null &&
+      input.eventId === null
+    );
   // A cover signed before its event existed may be saved to any event of
   // its tenant; every other file only to the event it was signed for.
-  if (input.kind === 'COVER') return file.eventId === null || file.eventId === input.eventId;
+  if (input.kind === "COVER")
+    return file.eventId === null || file.eventId === input.eventId;
   return file.eventId === input.eventId;
 };
 
 export const storedFileService = {
   // ── Signing ─────────────────────────────
 
-  signUpload: async (input: SignUploadInput, db: Db = prisma): Promise<UploadSignatureResponse> => {
+  signUpload: async (
+    input: SignUploadInput,
+    db: Db = prisma,
+  ): Promise<UploadSignatureResponse> => {
     const { cloudName, apiKey, apiSecret } = requireCloudinaryConfig();
     const { folder, resourceType, allowedFormats } = signingSpec(input);
     const uuid = crypto.randomUUID();
@@ -234,17 +390,26 @@ export const storedFileService = {
     const notify = notificationUrl();
 
     // The row first: a file can't reach Cloudinary without one.
-    await storedFileRepository.create({
-      publicId: `${folder}/${uuid}`,
-      resourceType,
-      deliveryType: 'UPLOAD',
-      kind: input.kind,
-      tenantId: input.tenantId,
-      eventId: input.eventId,
-      uploadedByUserId: 'userId' in input.uploadedBy ? input.uploadedBy.userId : null,
-      uploadedByInviteId: 'inviteId' in input.uploadedBy ? input.uploadedBy.inviteId : null,
-      starterId: input.starterId ?? null,
-    }, db);
+    await storedFileRepository.create(
+      {
+        publicId: `${folder}/${uuid}`,
+        resourceType,
+        deliveryType: "UPLOAD",
+        kind: input.kind,
+        tenantId: input.tenantId,
+        eventId: input.eventId,
+        uploadedByUserId:
+          "userId" in input.uploadedBy ? input.uploadedBy.userId : null,
+        uploadedByInviteId:
+          "inviteId" in input.uploadedBy ? input.uploadedBy.inviteId : null,
+        starterId: input.starterId ?? null,
+        vendorSpaceId: input.vendorSpaceId ?? null,
+        vendorServiceId: input.vendorServiceId ?? null,
+        productId: input.productId ?? null,
+        vendorDraftId: input.vendorDraftId ?? null,
+      },
+      db,
+    );
 
     const signed: Record<string, string | number> = {
       allowed_formats: allowedFormats,
@@ -271,7 +436,9 @@ export const storedFileService = {
       // as they are. New signed fields (notification_url) arrive here
       // without a frontend change.
       params: {
-        ...Object.fromEntries(Object.entries(signed).map(([k, v]) => [k, String(v)])),
+        ...Object.fromEntries(
+          Object.entries(signed).map(([k, v]) => [k, String(v)]),
+        ),
         api_key: apiKey,
         signature,
       },
@@ -284,35 +451,58 @@ export const storedFileService = {
   // refusal. Over its kind's limit: requested for deletion, then refused
   // with the caller's own error. Never deleted for any other refusal: a
   // file this check doesn't accept is not this request's to delete.
-  acceptUpload: async (input: AcceptUploadInput, now: Date = new Date()): Promise<AcceptedUpload> => {
+  acceptUpload: async (
+    input: AcceptUploadInput,
+    now: Date = new Date(),
+  ): Promise<AcceptedUpload> => {
     const notFound = (): HttpError => uploadNotFound(input.notFoundMessage);
-    if (typeof input.publicId !== 'string' || !input.publicId) throw notFound();
+    if (typeof input.publicId !== "string" || !input.publicId) throw notFound();
     const file = await storedFileRepository.findByPublicId(input.publicId);
     if (!file || !belongsTo(file, input)) throw notFound();
 
     let bytes = file.bytes;
-    let image: AcceptedUpload['image'];
+    let image: AcceptedUpload["image"];
     if (bytes === null || input.measureImage) {
-      const measured = await explicitResource(file.publicId, RESOURCE_TYPE[file.resourceType], file.deliveryType === 'PRIVATE' ? 'private' : 'upload');
+      const measured = await explicitResource(
+        file.publicId,
+        RESOURCE_TYPE[file.resourceType],
+        file.deliveryType === "PRIVATE" ? "private" : "upload",
+      );
       if (!measured.ok && measured.notFound) {
         // Signed but never uploaded (or already gone): nothing to save.
         await storedFileRepository.requestDeletion({ id: file.id }, now);
         throw notFound();
       }
       if (!measured.ok) {
-        console.error(`[storage] couldn't measure ${file.id}: ${measured.reason}`);
+        console.error(
+          `[storage] couldn't measure ${file.id}: ${measured.reason}`,
+        );
         throw uploadNotReady();
       }
       bytes = measured.bytes;
-      await storedFileRepository.recordMeasured(file.id, bytes, measured.format, now);
-      if (input.measureImage) image = { width: measured.width, height: measured.height, format: measured.format };
+      await storedFileRepository.recordMeasured(
+        file.id,
+        bytes,
+        measured.format,
+        now,
+      );
+      if (input.measureImage)
+        image = {
+          width: measured.width,
+          height: measured.height,
+          format: measured.format,
+        };
     }
 
     if (bytes > maxBytesFor(file.kind, file.resourceType)) {
       await storedFileRepository.requestDeletion({ id: file.id }, now);
       throw input.tooLarge(bytes);
     }
-    return { file: { ...file, bytes, ...(image ? { format: image.format } : {}) }, bytes, ...(image ? { image } : {}) };
+    return {
+      file: { ...file, bytes, ...(image ? { format: image.format } : {}) },
+      bytes,
+      ...(image ? { image } : {}),
+    };
   },
 
   // Ties an accepted file to its owner, inside the owner's own write. A
@@ -321,22 +511,48 @@ export const storedFileService = {
   attach: async (
     db: Db,
     fileId: string,
-    owner: { eventId: string | null; draftId?: string | null; fromDraftId?: string | null },
-    now: Date = new Date()
+    owner: {
+      eventId: string | null;
+      draftId?: string | null;
+      fromDraftId?: string | null;
+    },
+    now: Date = new Date(),
   ): Promise<void> => {
-    const attached = await storedFileRepository.attach(fileId, { eventId: owner.eventId, draftId: owner.draftId ?? null, fromDraftId: owner.fromDraftId ?? null }, now, db);
+    const attached = await storedFileRepository.attach(
+      fileId,
+      {
+        eventId: owner.eventId,
+        draftId: owner.draftId ?? null,
+        fromDraftId: owner.fromDraftId ?? null,
+      },
+      now,
+      db,
+    );
     if (!attached) {
-      throw new HttpError(409, 'This upload has already been saved.', STORAGE_ERROR_CODES.UPLOAD_ALREADY_USED);
+      throw new HttpError(
+        409,
+        "This upload has already been saved.",
+        STORAGE_ERROR_CODES.UPLOAD_ALREADY_USED,
+      );
     }
   },
 
   // ── Files this server uploads itself (guest documents) ──
 
   // The row, before the file is sent (SIGNED: not yet confirmed there).
-  recordServerUpload: (data: NewStoredFile, db: Db = prisma): Promise<StoredFile> => storedFileRepository.create(data, db),
+  recordServerUpload: (
+    data: NewStoredFile,
+    db: Db = prisma,
+  ): Promise<StoredFile> => storedFileRepository.create(data, db),
 
   // Its size, as Cloudinary confirmed it.
-  recordMeasured: (db: Db, id: string, bytes: number, format: string | null, now: Date = new Date()): Promise<void> =>
+  recordMeasured: (
+    db: Db,
+    id: string,
+    bytes: number,
+    format: string | null,
+    now: Date = new Date(),
+  ): Promise<void> =>
     storedFileRepository.recordMeasured(id, bytes, format, now, db),
 
   // ── Copying (a duplicated event's cover and design) ──
@@ -351,16 +567,27 @@ export const storedFileService = {
   // requested for deletion (an archived event's purge), or Cloudinary no
   // longer has it. Cloudinary unreachable or refusing: 503
   // FILE_COPY_FAILED, the new row (if any) requested for deletion.
-  copyFile: async (input: CopyFileInput, now: Date = new Date()): Promise<CopiedFile | null> => {
+  copyFile: async (
+    input: CopyFileInput,
+    now: Date = new Date(),
+  ): Promise<CopiedFile | null> => {
     const { source } = input;
-    if (source.status === 'DELETE_REQUESTED' || source.status === 'DELETED') return null;
+    if (source.status === "DELETE_REQUESTED" || source.status === "DELETED")
+      return null;
     const resourceType = RESOURCE_TYPE[source.resourceType];
-    if (resourceType === 'raw') throw new Error('Only image and video files are copied');
+    if (resourceType === "raw")
+      throw new Error("Only image and video files are copied");
 
-    const found = await explicitResource(source.publicId, resourceType, 'upload');
+    const found = await explicitResource(
+      source.publicId,
+      resourceType,
+      "upload",
+    );
     if (!found.ok && found.notFound) return null;
     if (!found.ok || !found.secureUrl) {
-      console.error(`[storage] couldn't read a file to copy: ${found.ok ? 'no delivery URL' : found.reason}`);
+      console.error(
+        `[storage] couldn't read a file to copy: ${found.ok ? "no delivery URL" : found.reason}`,
+      );
       throw fileCopyFailed();
     }
 
@@ -368,13 +595,17 @@ export const storedFileService = {
     const row = await storedFileRepository.create({
       publicId,
       resourceType: source.resourceType,
-      deliveryType: 'UPLOAD',
+      deliveryType: "UPLOAD",
       kind: input.kind,
       tenantId: input.tenantId,
       eventId: input.forExistingEvent ? input.eventId : null,
       uploadedByUserId: input.uploadedByUserId,
     });
-    const copied = await copyAssetFromUrl(found.secureUrl, publicId, resourceType);
+    const copied = await copyAssetFromUrl(
+      found.secureUrl,
+      publicId,
+      resourceType,
+    );
     if (!copied.ok) {
       // Cloudinary may have stored it before the answer was lost: the row
       // makes sure it is deleted either way.
@@ -382,21 +613,37 @@ export const storedFileService = {
       console.error(`[storage] couldn't copy file ${row.id}: ${copied.reason}`);
       throw fileCopyFailed();
     }
-    await storedFileRepository.recordMeasured(row.id, copied.bytes, copied.format, now);
-    return { fileId: row.id, publicId, secureUrl: copied.secureUrl, bytes: copied.bytes };
+    await storedFileRepository.recordMeasured(
+      row.id,
+      copied.bytes,
+      copied.format,
+      now,
+    );
+    return {
+      fileId: row.id,
+      publicId,
+      secureUrl: copied.secureUrl,
+      bytes: copied.bytes,
+    };
   },
 
   // ── Deleting ────────────────────────────
 
   // The id of the StoredFile for a file whose owner names none (a legacy
   // row is written: storedFileRepository.ensureLegacy).
-  ensureRecorded: (db: Db, data: NewStoredFile, now: Date = new Date()): Promise<string> =>
-    storedFileRepository.ensureLegacy(data, now, db),
+  ensureRecorded: (
+    db: Db,
+    data: NewStoredFile,
+    now: Date = new Date(),
+  ): Promise<string> => storedFileRepository.ensureLegacy(data, now, db),
 
   // Recorded, never done here: the worker deletes. Pass the transaction of
   // the change that made the files unwanted, so the two land together.
-  requestDeletion: (db: Db, where: Prisma.StoredFileWhereInput, now: Date = new Date()): Promise<number> =>
-    storedFileRepository.requestDeletion(where, now, db),
+  requestDeletion: (
+    db: Db,
+    where: Prisma.StoredFileWhereInput,
+    now: Date = new Date(),
+  ): Promise<number> => storedFileRepository.requestDeletion(where, now, db),
 
   // Memory Hub items whose files are to go (an archived event's purge, the
   // 7-day rule for rejected and removed items): each item's StoredFile
@@ -405,33 +652,52 @@ export const storedFileService = {
   // Returns the files' ids, for an immediate delete.
   requestItemFiles: async (
     db: Db,
-    items: { id: string; cloudinaryPublicId: string; mediaType: 'IMAGE' | 'VIDEO'; storedFileId: string | null }[],
+    items: {
+      id: string;
+      cloudinaryPublicId: string;
+      mediaType: "IMAGE" | "VIDEO";
+      storedFileId: string | null;
+    }[],
     owner: { tenantId: string; eventId: string },
-    now: Date = new Date()
+    now: Date = new Date(),
   ): Promise<string[]> => {
     const fileIds: string[] = [];
     for (const item of items) {
       let fileId = item.storedFileId;
       if (!fileId) {
-        fileId = await storedFileRepository.ensureLegacy({
-          publicId: item.cloudinaryPublicId,
-          resourceType: item.mediaType === 'VIDEO' ? 'VIDEO' : 'IMAGE',
-          deliveryType: 'UPLOAD',
-          kind: 'MEMORY_ITEM',
-          tenantId: owner.tenantId,
-          eventId: owner.eventId,
-        }, now, db);
+        fileId = await storedFileRepository.ensureLegacy(
+          {
+            publicId: item.cloudinaryPublicId,
+            resourceType: item.mediaType === "VIDEO" ? "VIDEO" : "IMAGE",
+            deliveryType: "UPLOAD",
+            kind: "MEMORY_ITEM",
+            tenantId: owner.tenantId,
+            eventId: owner.eventId,
+          },
+          now,
+          db,
+        );
         await storedFileRepository.linkMemoryItem(item.id, fileId, db);
       }
       fileIds.push(fileId);
     }
-    if (fileIds.length > 0) await storedFileRepository.requestDeletion({ id: { in: fileIds } }, now, db);
+    if (fileIds.length > 0)
+      await storedFileRepository.requestDeletion(
+        { id: { in: fileIds } },
+        now,
+        db,
+      );
     return fileIds;
   },
 
   // The file a record named before it was replaced (an old cover, design or
   // logo): requested for deletion, unless it is the file now kept.
-  requestReplacedDeletion: async (db: Db, oldFileId: string | null | undefined, keptFileId: string | null | undefined, now: Date = new Date()): Promise<void> => {
+  requestReplacedDeletion: async (
+    db: Db,
+    oldFileId: string | null | undefined,
+    keptFileId: string | null | undefined,
+    now: Date = new Date(),
+  ): Promise<void> => {
     if (!oldFileId || oldFileId === keptFileId) return;
     await storedFileRepository.requestDeletion({ id: oldFileId }, now, db);
   },
@@ -441,15 +707,31 @@ export const storedFileService = {
   // queue). Only their own, only while SIGNED or UPLOADED; anything else is
   // the same 404, so the answer never says whose a file is. Releasing again
   // is a no-op. Returns the released file's id, for an immediate delete.
-  release: async (by: UploadedBy, publicId: unknown, now: Date = new Date()): Promise<string> => {
-    const notFound = new HttpError(404, "This upload couldn't be found.", STORAGE_ERROR_CODES.UPLOAD_NOT_FOUND);
-    if (typeof publicId !== 'string' || !publicId) throw notFound;
+  release: async (
+    by: UploadedBy,
+    publicId: unknown,
+    now: Date = new Date(),
+  ): Promise<string> => {
+    const notFound = new HttpError(
+      404,
+      "This upload couldn't be found.",
+      STORAGE_ERROR_CODES.UPLOAD_NOT_FOUND,
+    );
+    if (typeof publicId !== "string" || !publicId) throw notFound;
     const file = await storedFileRepository.findByPublicId(publicId);
-    const mine = !!file && ('userId' in by ? file.uploadedByUserId === by.userId : file.uploadedByInviteId === by.inviteId);
+    const mine =
+      !!file &&
+      ("userId" in by
+        ? file.uploadedByUserId === by.userId
+        : file.uploadedByInviteId === by.inviteId);
     if (!file || !mine) throw notFound;
-    if (file.status === 'DELETE_REQUESTED' || file.status === 'DELETED') return file.id;
-    if (file.status !== 'SIGNED' && file.status !== 'UPLOADED') throw notFound;
-    await storedFileRepository.requestDeletion({ id: file.id, status: { in: ['SIGNED', 'UPLOADED'] } }, now);
+    if (file.status === "DELETE_REQUESTED" || file.status === "DELETED")
+      return file.id;
+    if (file.status !== "SIGNED" && file.status !== "UPLOADED") throw notFound;
+    await storedFileRepository.requestDeletion(
+      { id: file.id, status: { in: ["SIGNED", "UPLOADED"] } },
+      now,
+    );
     return file.id;
   },
 
@@ -460,14 +742,22 @@ export const storedFileService = {
   sweepUnsaved: (now: Date = new Date()): Promise<number> =>
     storedFileRepository.requestDeletion(
       {
-        status: { in: ['SIGNED', 'UPLOADED'] },
+        status: { in: ["SIGNED", "UPLOADED"] },
         guestDocument: { is: null },
         OR: [
-          { kind: { notIn: SEVEN_DAY_KINDS }, signedAt: { lt: new Date(now.getTime() - UNSAVED_UPLOAD_AFTER_MS) } },
-          { kind: { in: SEVEN_DAY_KINDS }, signedAt: { lt: new Date(now.getTime() - DESIGN_ASSET_UNSAVED_AFTER_MS) } },
+          {
+            kind: { notIn: SEVEN_DAY_KINDS },
+            signedAt: { lt: new Date(now.getTime() - UNSAVED_UPLOAD_AFTER_MS) },
+          },
+          {
+            kind: { in: SEVEN_DAY_KINDS },
+            signedAt: {
+              lt: new Date(now.getTime() - DESIGN_ASSET_UNSAVED_AFTER_MS),
+            },
+          },
         ],
       },
-      now
+      now,
     ),
 
   // ── Cloudinary's upload notification ───
@@ -477,17 +767,35 @@ export const storedFileService = {
   // deletion at once, before anyone tries to save it. Anything else (an
   // unknown public id, another kind of notification) is acknowledged and
   // ignored, so Cloudinary stops retrying.
-  handleUploadNotification: async (body: unknown, now: Date = new Date()): Promise<'recorded' | 'too_large' | 'ignored'> => {
-    if (!body || typeof body !== 'object') return 'ignored';
-    const n = body as { notification_type?: unknown; public_id?: unknown; bytes?: unknown; format?: unknown };
-    if (n.notification_type !== 'upload' || typeof n.public_id !== 'string' || typeof n.bytes !== 'number') return 'ignored';
+  handleUploadNotification: async (
+    body: unknown,
+    now: Date = new Date(),
+  ): Promise<"recorded" | "too_large" | "ignored"> => {
+    if (!body || typeof body !== "object") return "ignored";
+    const n = body as {
+      notification_type?: unknown;
+      public_id?: unknown;
+      bytes?: unknown;
+      format?: unknown;
+    };
+    if (
+      n.notification_type !== "upload" ||
+      typeof n.public_id !== "string" ||
+      typeof n.bytes !== "number"
+    )
+      return "ignored";
     const file = await storedFileRepository.findByPublicId(n.public_id);
-    if (!file || file.status !== 'SIGNED') return 'ignored';
-    await storedFileRepository.recordMeasured(file.id, n.bytes, typeof n.format === 'string' ? n.format : null, now);
+    if (!file || file.status !== "SIGNED") return "ignored";
+    await storedFileRepository.recordMeasured(
+      file.id,
+      n.bytes,
+      typeof n.format === "string" ? n.format : null,
+      now,
+    );
     if (n.bytes > maxBytesFor(file.kind, file.resourceType)) {
       await storedFileRepository.requestDeletion({ id: file.id }, now);
-      return 'too_large';
+      return "too_large";
     }
-    return 'recorded';
+    return "recorded";
   },
 };

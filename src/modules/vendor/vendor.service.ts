@@ -1,8 +1,12 @@
-import { vendorRepository } from './vendor.repository.js';
-import { userRepository } from '../user/user.repository.js';
-import { eventService } from '../event/event.service.js';
-import { assertVendorSpaceCreatable, assertVendorMarketplaceAccessible, assertEventVendorMarketplaceAccessible } from './vendor-tier-enforcement.util.js';
-import { HttpError } from '../../shared/errors/http-error.js';
+import { vendorRepository } from "./vendor.repository.js";
+import { userRepository } from "../user/user.repository.js";
+import { eventService } from "../event/event.service.js";
+import {
+  assertVendorSpaceCreatable,
+  assertVendorMarketplaceAccessible,
+  assertEventVendorMarketplaceAccessible,
+} from "./vendor-tier-enforcement.util.js";
+import { HttpError } from "../../shared/errors/http-error.js";
 import {
   type CreateVendorSpaceDto,
   type UpdateVendorSpaceDto,
@@ -10,15 +14,22 @@ import {
   type UpdateVendorServiceDto,
   type CreateProductDto,
   type UpdateProductDto,
-} from './vendor.types.js';
-import { type PlatformRole } from '@prisma/client';
-import { resolveTenantScope, isTenantScopeEmptyForList } from '../../shared/utils/tenant-scope.util.js';
-import { plansWithCapability } from '../subscription-tier-config/effective-plan.util.js';
-import { assertNotInternalTenant } from '../tenant/internal-tenant.util.js';
+} from "./vendor.types.js";
+import { type PlatformRole } from "@prisma/client";
+import {
+  resolveTenantScope,
+  isTenantScopeEmptyForList,
+} from "../../shared/utils/tenant-scope.util.js";
+import { plansWithCapability } from "../subscription-tier-config/effective-plan.util.js";
+import { assertNotInternalTenant } from "../tenant/internal-tenant.util.js";
+import prisma from "../../shared/prisma/prisma.client.js";
+import { vendorMediaService } from "./vendor-media.service.js";
+import { adminAuditService } from "../admin-audit/admin-audit.service.js";
+import { ADMIN_AUDIT_ACTIONS } from "../admin-audit/admin-audit.types.js";
 
 // The tiers whose vendor spaces rank first in discovery: a tier setting
 // (vendorPriorityPlacement), read once per search.
-const priorityPlans = () => plansWithCapability('vendorPriorityPlacement');
+const priorityPlans = () => plansWithCapability("vendorPriorityPlacement");
 
 // ─────────────────────────────────────────
 //  VENDOR SERVICE
@@ -46,7 +57,6 @@ const priorityPlans = () => plansWithCapability('vendorPriorityPlacement');
 //  by stripping fields here without re-raising it first.
 // ─────────────────────────────────────────
 export const vendorService = {
-
   // ── Vendor Space ──────────────────────────
 
   // NOTE — an EVENT_VENDOR managing a platform-level space (tenantId
@@ -57,10 +67,19 @@ export const vendorService = {
   // list/404 from these two like anyone else without a tenant; their own
   // spaces are unaffected — those come from getMySpaces below (GET
   // /api/vendors/mine), scoped by VendorSpaceUser membership, not tenantId.
-  getAllSpaces: (requestingRole: PlatformRole, tenantId: string | null, includeArchived = false) => {
-    if (requestingRole === 'SUPER_ADMIN') return vendorRepository.findAllSpaces(undefined, includeArchived);
-    if (isTenantScopeEmptyForList(requestingRole, tenantId)) return Promise.resolve([]);
-    return vendorRepository.findAllSpaces(tenantId ?? undefined, includeArchived);
+  getAllSpaces: (
+    requestingRole: PlatformRole,
+    tenantId: string | null,
+    includeArchived = false,
+  ) => {
+    if (requestingRole === "SUPER_ADMIN")
+      return vendorRepository.findAllSpaces(undefined, includeArchived);
+    if (isTenantScopeEmptyForList(requestingRole, tenantId))
+      return Promise.resolve([]);
+    return vendorRepository.findAllSpaces(
+      tenantId ?? undefined,
+      includeArchived,
+    );
   },
 
   // includeArchived is true only for the restore flow below (and a
@@ -74,11 +93,24 @@ export const vendorService = {
   // membership (not tenantId) is handled by getSpaceForViewer below
   // instead, deliberately kept separate so this function's existing
   // callers (createService, updateSpace, ...) can't regress.
-  getSpaceById: async (id: string, requestingRole: PlatformRole, tenantId: string | null, includeArchived = false) => {
-    const scope = resolveTenantScope(requestingRole, tenantId, 'Vendor space not found');
-    const space = await vendorRepository.findSpaceById(id, includeArchived, scope);
+  getSpaceById: async (
+    id: string,
+    requestingRole: PlatformRole,
+    tenantId: string | null,
+    includeArchived = false,
+  ) => {
+    const scope = resolveTenantScope(
+      requestingRole,
+      tenantId,
+      "Vendor space not found",
+    );
+    const space = await vendorRepository.findSpaceById(
+      id,
+      includeArchived,
+      scope,
+    );
 
-    if (!space) throw new HttpError(404, 'Vendor space not found');
+    if (!space) throw new HttpError(404, "Vendor space not found");
     return space;
   },
 
@@ -95,13 +127,21 @@ export const vendorService = {
   // createService/updateSpace/... — every OTHER caller of getSpaceById —
   // are untouched; membership-based reads for services/products are not
   // part of this fix.
-  getSpaceForViewer: async (id: string, requestingRole: PlatformRole, tenantId: string | null, userId: string) => {
-    if (requestingRole !== 'EVENT_VENDOR') {
+  getSpaceForViewer: async (
+    id: string,
+    requestingRole: PlatformRole,
+    tenantId: string | null,
+    userId: string,
+  ) => {
+    if (requestingRole !== "EVENT_VENDOR") {
       return vendorService.getSpaceById(id, requestingRole, tenantId);
     }
     const space = await vendorRepository.findSpaceById(id, false);
-    const membership = space ? await vendorRepository.findMembership(id, userId) : null;
-    if (!space || !membership) throw new HttpError(404, 'Vendor space not found');
+    const membership = space
+      ? await vendorRepository.findMembership(id, userId)
+      : null;
+    if (!space || !membership)
+      throw new HttpError(404, "Vendor space not found");
     return space;
   },
 
@@ -115,12 +155,22 @@ export const vendorService = {
   //  all — see vendor.repository.ts's findSpacesNearLocation for the
   //  query itself and its own comment.
   // ─────────────────────────────────────────
-  findNearbyVendors: async (latitude: number, longitude: number, requestingTenantId: string | null, radiusKm?: number) => {
+  findNearbyVendors: async (
+    latitude: number,
+    longitude: number,
+    requestingTenantId: string | null,
+    radiusKm?: number,
+  ) => {
     // Gate on the SEARCHING tenant's plan, not a target being created —
     // a SPARK tenant is blocked from the marketplace both as a vendor
     // (assertVendorSpaceCreatable) and as a searcher (here).
     await assertVendorMarketplaceAccessible(requestingTenantId);
-    return vendorRepository.findSpacesNearLocation(latitude, longitude, await priorityPlans(), radiusKm);
+    return vendorRepository.findSpacesNearLocation(
+      latitude,
+      longitude,
+      await priorityPlans(),
+      radiusKm,
+    );
   },
 
   // ─────────────────────────────────────────
@@ -151,7 +201,7 @@ export const vendorService = {
     eventId: string,
     requestingRole: PlatformRole,
     tenantId: string | null,
-    radiusKm?: number
+    radiusKm?: number,
   ) => {
     // Fetched FIRST (unlike findNearbyVendors/getBrowseVendors above,
     // which have no event to fetch) — the gate below is EVENT-scoped
@@ -167,49 +217,207 @@ export const vendorService = {
     // (withPlainCoordinates converts eventDays too).
     const firstDay = event.eventDays[0];
     // An online first day has no place to be near (event-day-venue.util.ts).
-    if (firstDay?.locationType === 'ONLINE') {
-      throw new HttpError(422, "This event's first day is online, so there's no venue to find vendors near.");
-    }
-    if (!firstDay || firstDay.latitude === null || firstDay.longitude === null) {
+    if (firstDay?.locationType === "ONLINE") {
       throw new HttpError(
         422,
-        "This event's first day doesn't have a located venue yet. Search for and select the day's address before looking for nearby vendors."
+        "This event's first day is online, so there's no venue to find vendors near.",
+      );
+    }
+    if (
+      !firstDay ||
+      firstDay.latitude === null ||
+      firstDay.longitude === null
+    ) {
+      throw new HttpError(
+        422,
+        "This event's first day doesn't have a located venue yet. Search for and select the day's address before looking for nearby vendors.",
       );
     }
     const { latitude, longitude } = firstDay;
 
-    return vendorRepository.findSpacesNearLocation(latitude, longitude, await priorityPlans(), radiusKm);
+    return vendorRepository.findSpacesNearLocation(
+      latitude,
+      longitude,
+      await priorityPlans(),
+      radiusKm,
+    );
   },
 
   createSpace: async (
     userId: string,
     requestingRole: PlatformRole,
     requestingTenantId: string | null,
-    data: CreateVendorSpaceDto
+    data: CreateVendorSpaceDto,
   ) => {
     // TENANT_ADMIN: tenantId is forced to the requester's own tenant —
     // data.tenantId is never read on this path (mirrors userService.create's
     // exact reasoning: a client-supplied tenantId here would let a
     // Tenant Admin create a space for another tenant). SUPER_ADMIN may
     // specify any tenantId, or omit it for a platform-level space.
-    if (requestingRole !== 'SUPER_ADMIN' && !requestingTenantId) {
-      throw new HttpError(400, 'User has no associated tenant');
+    if (requestingRole !== "SUPER_ADMIN" && !requestingTenantId) {
+      throw new HttpError(400, "User has no associated tenant");
     }
-    const resolvedTenantId = requestingRole === 'SUPER_ADMIN' ? (data.tenantId ?? null) : requestingTenantId;
+    const resolvedTenantId =
+      requestingRole === "SUPER_ADMIN"
+        ? (data.tenantId ?? null)
+        : requestingTenantId;
 
     // Never the internal organisation's: discovery would show it to tenants.
     await assertNotInternalTenant(resolvedTenantId);
     await assertVendorSpaceCreatable(resolvedTenantId);
 
-    return vendorRepository.createSpace(userId, { ...data, ...(resolvedTenantId !== null && { tenantId: resolvedTenantId }) });
+    const createData = {
+      ...data,
+      imageUrls: [],
+      imagePublicIds: [],
+      ...(resolvedTenantId !== null && { tenantId: resolvedTenantId }),
+    };
+    const hasMedia =
+      (data.imageUrls?.length ?? 0) > 0 ||
+      (data.imagePublicIds?.length ?? 0) > 0;
+    if (!hasMedia) return vendorRepository.createSpace(userId, createData);
+    if (!resolvedTenantId || !data.vendorDraftId) {
+      throw new HttpError(
+        422,
+        "A valid vendor listing upload draft is required.",
+        "VENDOR_MEDIA_PUBLIC_ID_INVALID",
+      );
+    }
+    return prisma.$transaction(async (tx) => {
+      const created = await vendorRepository.createSpace(
+        userId,
+        createData,
+        tx,
+      );
+      const media = await vendorMediaService.validate(
+        "VENDOR_SPACE",
+        resolvedTenantId,
+        created.id,
+        null,
+        null,
+        userId,
+        data,
+        data.vendorDraftId!,
+      );
+      if (!media)
+        throw new HttpError(
+          422,
+          "Vendor listing media is invalid.",
+          "VENDOR_MEDIA_PUBLIC_ID_INVALID",
+        );
+      const updated = await vendorRepository.updateSpace(
+        created.id,
+        userId,
+        { imageUrls: media.imageUrls, imagePublicIds: media.imagePublicIds },
+        tx,
+      );
+      await vendorMediaService.attachDraft(
+        tx,
+        resolvedTenantId,
+        data.vendorDraftId!,
+        userId,
+        { vendorSpaceId: created.id },
+        media,
+      );
+      await adminAuditService.record(
+        {
+          actorUserId: userId,
+          tenantId: resolvedTenantId,
+          action: ADMIN_AUDIT_ACTIONS.VENDOR_SPACE_MEDIA_ADDED,
+          details: {
+            vendorSpaceId: created.id,
+            actorRole: requestingRole,
+            mediaCount: media.imagePublicIds.length,
+          },
+        },
+        tx,
+      );
+      return updated;
+    });
   },
 
-  updateSpace: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: UpdateVendorSpaceDto) => {
-    await vendorService.getSpaceById(id, requestingRole, tenantId); // throws 404 if wrong tenant
-    return vendorRepository.updateSpace(id, userId, data);
+  updateSpace: async (
+    id: string,
+    userId: string,
+    requestingRole: PlatformRole,
+    tenantId: string | null,
+    data: UpdateVendorSpaceDto,
+  ) => {
+    const current = await vendorService.getSpaceById(
+      id,
+      requestingRole,
+      tenantId,
+    );
+    if (data.imageUrls === undefined && data.imagePublicIds === undefined)
+      return vendorRepository.updateSpace(id, userId, data);
+    if (!current.tenantId)
+      throw new HttpError(
+        422,
+        "Vendor media requires a tenant-owned vendor space.",
+        "VENDOR_UPLOAD_PURPOSE_INVALID",
+      );
+    const media = await vendorMediaService.validate(
+      "VENDOR_SPACE",
+      current.tenantId,
+      id,
+      null,
+      null,
+      userId,
+      data,
+    );
+    if (!media) return vendorRepository.updateSpace(id, userId, data);
+    return prisma.$transaction(async (tx) => {
+      const updated = await vendorRepository.updateSpace(
+        id,
+        userId,
+        {
+          ...data,
+          imageUrls: media.imageUrls,
+          imagePublicIds: media.imagePublicIds,
+        },
+        tx,
+      );
+      await vendorMediaService.attach(
+        tx,
+        "VENDOR_SPACE",
+        current.tenantId!,
+        { vendorSpaceId: id },
+        userId,
+        media,
+      );
+      await vendorMediaService.releaseRemoved(
+        tx,
+        current.imagePublicIds,
+        media.imagePublicIds,
+        { vendorSpaceId: id },
+      );
+      await adminAuditService.record(
+        {
+          actorUserId: userId,
+          tenantId: current.tenantId,
+          action: current.imagePublicIds.some(
+            (publicId) => !media.imagePublicIds.includes(publicId),
+          )
+            ? ADMIN_AUDIT_ACTIONS.VENDOR_SPACE_MEDIA_REMOVED
+            : ADMIN_AUDIT_ACTIONS.VENDOR_SPACE_MEDIA_ADDED,
+          details: {
+            vendorSpaceId: id,
+            actorRole: requestingRole,
+            mediaCount: media.imagePublicIds.length,
+          },
+        },
+        tx,
+      );
+      return updated;
+    });
   },
 
-  archiveSpace: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null) => {
+  archiveSpace: async (
+    id: string,
+    userId: string,
+    requestingRole: PlatformRole,
+    tenantId: string | null,
+  ) => {
     await vendorService.getSpaceById(id, requestingRole, tenantId);
     return vendorRepository.archiveSpace(id, userId);
   },
@@ -219,7 +427,12 @@ export const vendorService = {
   // self-service, transitively tenant-scoped) rather than Event/User/
   // Tenant's precedent (SUPER_ADMIN-only "support" action), since vendor
   // space management is already self-service at every other step.
-  reactivateSpace: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null) => {
+  reactivateSpace: async (
+    id: string,
+    userId: string,
+    requestingRole: PlatformRole,
+    tenantId: string | null,
+  ) => {
     // Must look up including archived — the whole point of reactivate is
     // to find a vendor space that is currently archived and un-archive it.
     await vendorService.getSpaceById(id, requestingRole, tenantId, true);
@@ -241,15 +454,22 @@ export const vendorService = {
     actingUserId: string,
     requestingRole: PlatformRole,
     requestingTenantId: string | null,
-    targetUserId: string
+    targetUserId: string,
   ) => {
     // 404s if the space belongs to a different tenant than the caller.
-    const space = await vendorService.getSpaceById(vendorSpaceId, requestingRole, requestingTenantId);
+    const space = await vendorService.getSpaceById(
+      vendorSpaceId,
+      requestingRole,
+      requestingTenantId,
+    );
 
     const user = await userRepository.findById(targetUserId);
-    if (!user) throw new HttpError(404, 'User not found');
-    if (user.role !== 'EVENT_VENDOR') {
-      throw new HttpError(400, 'User must have EVENT_VENDOR role to be assigned to a vendor space');
+    if (!user) throw new HttpError(404, "User not found");
+    if (user.role !== "EVENT_VENDOR") {
+      throw new HttpError(
+        400,
+        "User must have EVENT_VENDOR role to be assigned to a vendor space",
+      );
     }
 
     // Cross-tenant guard: a vendor space owned by tenant A must only
@@ -259,36 +479,56 @@ export const vendorService = {
     // itself a leak. Skipped when the space has no tenant (a
     // SUPER_ADMIN-managed, platform-level space) — nothing to match.
     if (space.tenantId !== null && user.tenantId !== space.tenantId) {
-      throw new HttpError(404, 'User not found');
+      throw new HttpError(404, "User not found");
     }
 
-    const existing = await vendorRepository.findMembership(vendorSpaceId, targetUserId);
+    const existing = await vendorRepository.findMembership(
+      vendorSpaceId,
+      targetUserId,
+    );
     if (existing) {
-      throw new HttpError(409, 'This user is already assigned to this vendor space');
+      throw new HttpError(
+        409,
+        "This user is already assigned to this vendor space",
+      );
     }
 
-    return vendorRepository.assignVendorUser(vendorSpaceId, targetUserId, actingUserId);
+    return vendorRepository.assignVendorUser(
+      vendorSpaceId,
+      targetUserId,
+      actingUserId,
+    );
   },
 
   unassignVendorUser: async (
     vendorSpaceId: string,
     requestingRole: PlatformRole,
     requestingTenantId: string | null,
-    targetUserId: string
+    targetUserId: string,
   ) => {
     // Same two checks as assign, in the same order — unassign must not
     // reintroduce the hole the single-FK version was fixed for either.
-    const space = await vendorService.getSpaceById(vendorSpaceId, requestingRole, requestingTenantId);
+    const space = await vendorService.getSpaceById(
+      vendorSpaceId,
+      requestingRole,
+      requestingTenantId,
+    );
 
     const user = await userRepository.findById(targetUserId);
-    if (!user) throw new HttpError(404, 'User not found');
+    if (!user) throw new HttpError(404, "User not found");
     if (space.tenantId !== null && user.tenantId !== space.tenantId) {
-      throw new HttpError(404, 'User not found');
+      throw new HttpError(404, "User not found");
     }
 
-    const existing = await vendorRepository.findMembership(vendorSpaceId, targetUserId);
+    const existing = await vendorRepository.findMembership(
+      vendorSpaceId,
+      targetUserId,
+    );
     if (!existing) {
-      throw new HttpError(404, 'This user is not assigned to this vendor space');
+      throw new HttpError(
+        404,
+        "This user is not assigned to this vendor space",
+      );
     }
 
     return vendorRepository.unassignVendorUser(vendorSpaceId, targetUserId);
@@ -306,14 +546,24 @@ export const vendorService = {
   // first, exactly like event-day/guest/invite gate through
   // eventService.getById.
 
-  getAllServices: async (vendorSpaceId: string, requestingRole: PlatformRole, tenantId: string | null, includeArchived = false) => {
+  getAllServices: async (
+    vendorSpaceId: string,
+    requestingRole: PlatformRole,
+    tenantId: string | null,
+    includeArchived = false,
+  ) => {
     await vendorService.getSpaceById(vendorSpaceId, requestingRole, tenantId); // throws 404 if wrong tenant
     return vendorRepository.findAllServices(vendorSpaceId, includeArchived);
   },
 
-  getServiceById: async (id: string, requestingRole: PlatformRole, tenantId: string | null, includeArchived = false) => {
+  getServiceById: async (
+    id: string,
+    requestingRole: PlatformRole,
+    tenantId: string | null,
+    includeArchived = false,
+  ) => {
     const service = await vendorRepository.findServiceById(id, includeArchived);
-    if (!service) throw new HttpError(404, 'Vendor service not found');
+    if (!service) throw new HttpError(404, "Vendor service not found");
     // Ownership gate via the parent space — throws 404 if it belongs to
     // a different tenant, indistinguishable from the service not
     // existing. Deliberately uses the DEFAULT (non-archived-required)
@@ -321,26 +571,192 @@ export const vendorService = {
     // same precedent as invite.service.ts's reactivate: a child can't be
     // restored while its parent is still archived; restore the parent
     // first.
-    await vendorService.getSpaceById(service.vendorSpaceId, requestingRole, tenantId);
+    await vendorService.getSpaceById(
+      service.vendorSpaceId,
+      requestingRole,
+      tenantId,
+    );
     return service;
   },
 
-  createService: async (vendorSpaceId: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: CreateVendorServiceDto) => {
-    await vendorService.getSpaceById(vendorSpaceId, requestingRole, tenantId);
-    return vendorRepository.createService(vendorSpaceId, userId, data);
+  createService: async (
+    vendorSpaceId: string,
+    userId: string,
+    requestingRole: PlatformRole,
+    tenantId: string | null,
+    data: CreateVendorServiceDto,
+  ) => {
+    const space = await vendorService.getSpaceById(
+      vendorSpaceId,
+      requestingRole,
+      tenantId,
+    );
+    const hasMedia =
+      (data.imageUrls?.length ?? 0) > 0 ||
+      (data.imagePublicIds?.length ?? 0) > 0;
+    if (!hasMedia)
+      return vendorRepository.createService(vendorSpaceId, userId, data);
+    if (!space.tenantId || !data.vendorDraftId) {
+      throw new HttpError(
+        422,
+        "A valid vendor service upload draft is required.",
+        "VENDOR_MEDIA_PUBLIC_ID_INVALID",
+      );
+    }
+    return prisma.$transaction(async (tx) => {
+      const created = await vendorRepository.createService(
+        vendorSpaceId,
+        userId,
+        { ...data, imageUrls: [], imagePublicIds: [] },
+        tx,
+      );
+      const media = await vendorMediaService.validate(
+        "VENDOR_SERVICE",
+        space.tenantId!,
+        vendorSpaceId,
+        created.id,
+        null,
+        userId,
+        data,
+        data.vendorDraftId!,
+      );
+      if (!media)
+        throw new HttpError(
+          422,
+          "Vendor service media is invalid.",
+          "VENDOR_MEDIA_PUBLIC_ID_INVALID",
+        );
+      const updated = await vendorRepository.updateService(
+        created.id,
+        userId,
+        { imageUrls: media.imageUrls, imagePublicIds: media.imagePublicIds },
+        tx,
+      );
+      await vendorMediaService.attachServiceDraft(
+        tx,
+        space.tenantId!,
+        vendorSpaceId,
+        data.vendorDraftId!,
+        userId,
+        { vendorServiceId: created.id },
+        media,
+      );
+      await adminAuditService.record(
+        {
+          actorUserId: userId,
+          tenantId: space.tenantId,
+          action: ADMIN_AUDIT_ACTIONS.VENDOR_SERVICE_MEDIA_ADDED,
+          details: {
+            vendorSpaceId,
+            vendorServiceId: created.id,
+            actorRole: requestingRole,
+            mediaCount: media.imagePublicIds.length,
+          },
+        },
+        tx,
+      );
+      return updated;
+    });
   },
 
-  updateService: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: UpdateVendorServiceDto) => {
-    await vendorService.getServiceById(id, requestingRole, tenantId);
-    return vendorRepository.updateService(id, userId, data);
+  updateService: async (
+    id: string,
+    userId: string,
+    requestingRole: PlatformRole,
+    tenantId: string | null,
+    data: UpdateVendorServiceDto,
+  ) => {
+    const current = await vendorService.getServiceById(
+      id,
+      requestingRole,
+      tenantId,
+    );
+    if (data.imageUrls === undefined && data.imagePublicIds === undefined)
+      return vendorRepository.updateService(id, userId, data);
+    const space = await vendorService.getSpaceById(
+      current.vendorSpaceId,
+      requestingRole,
+      tenantId,
+    );
+    if (!space.tenantId)
+      throw new HttpError(
+        422,
+        "Vendor media requires a tenant-owned vendor space.",
+        "VENDOR_UPLOAD_PURPOSE_INVALID",
+      );
+    const media = await vendorMediaService.validate(
+      "VENDOR_SERVICE",
+      space.tenantId,
+      current.vendorSpaceId,
+      id,
+      null,
+      userId,
+      data,
+    );
+    if (!media) return vendorRepository.updateService(id, userId, data);
+    return prisma.$transaction(async (tx) => {
+      const updated = await vendorRepository.updateService(
+        id,
+        userId,
+        {
+          ...data,
+          imageUrls: media.imageUrls,
+          imagePublicIds: media.imagePublicIds,
+        },
+        tx,
+      );
+      await vendorMediaService.attach(
+        tx,
+        "VENDOR_SERVICE",
+        space.tenantId!,
+        { vendorSpaceId: current.vendorSpaceId, vendorServiceId: id },
+        userId,
+        media,
+      );
+      await vendorMediaService.releaseRemoved(
+        tx,
+        current.imagePublicIds,
+        media.imagePublicIds,
+        { vendorSpaceId: current.vendorSpaceId, vendorServiceId: id },
+      );
+      await adminAuditService.record(
+        {
+          actorUserId: userId,
+          tenantId: space.tenantId,
+          action: current.imagePublicIds.some(
+            (publicId) => !media.imagePublicIds.includes(publicId),
+          )
+            ? ADMIN_AUDIT_ACTIONS.VENDOR_SERVICE_MEDIA_REMOVED
+            : ADMIN_AUDIT_ACTIONS.VENDOR_SERVICE_MEDIA_ADDED,
+          details: {
+            vendorSpaceId: current.vendorSpaceId,
+            vendorServiceId: id,
+            actorRole: requestingRole,
+            mediaCount: media.imagePublicIds.length,
+          },
+        },
+        tx,
+      );
+      return updated;
+    });
   },
 
-  archiveService: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null) => {
+  archiveService: async (
+    id: string,
+    userId: string,
+    requestingRole: PlatformRole,
+    tenantId: string | null,
+  ) => {
     await vendorService.getServiceById(id, requestingRole, tenantId);
     return vendorRepository.archiveService(id, userId);
   },
 
-  reactivateService: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null) => {
+  reactivateService: async (
+    id: string,
+    userId: string,
+    requestingRole: PlatformRole,
+    tenantId: string | null,
+  ) => {
     await vendorService.getServiceById(id, requestingRole, tenantId, true);
     await vendorRepository.reactivateService(id, userId);
     return vendorService.getServiceById(id, requestingRole, tenantId, true);
@@ -352,34 +768,240 @@ export const vendorService = {
   // VendorSpace.tenantId), enforced by gating through getServiceById,
   // which itself cascades into getSpaceById.
 
-  getAllProducts: async (vendorServiceId: string, requestingRole: PlatformRole, tenantId: string | null, includeArchived = false) => {
-    await vendorService.getServiceById(vendorServiceId, requestingRole, tenantId);
+  getAllProducts: async (
+    vendorServiceId: string,
+    requestingRole: PlatformRole,
+    tenantId: string | null,
+    includeArchived = false,
+  ) => {
+    await vendorService.getServiceById(
+      vendorServiceId,
+      requestingRole,
+      tenantId,
+    );
     return vendorRepository.findAllProducts(vendorServiceId, includeArchived);
   },
 
-  getProductById: async (id: string, requestingRole: PlatformRole, tenantId: string | null, includeArchived = false) => {
+  getProductById: async (
+    id: string,
+    requestingRole: PlatformRole,
+    tenantId: string | null,
+    includeArchived = false,
+  ) => {
     const product = await vendorRepository.findProductById(id, includeArchived);
-    if (!product) throw new HttpError(404, 'Product not found');
-    await vendorService.getServiceById(product.vendorServiceId, requestingRole, tenantId);
+    if (!product) throw new HttpError(404, "Product not found");
+    await vendorService.getServiceById(
+      product.vendorServiceId,
+      requestingRole,
+      tenantId,
+    );
     return product;
   },
 
-  createProduct: async (vendorServiceId: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: CreateProductDto) => {
-    await vendorService.getServiceById(vendorServiceId, requestingRole, tenantId);
-    return vendorRepository.createProduct(vendorServiceId, userId, data);
+  createProduct: async (
+    vendorServiceId: string,
+    userId: string,
+    requestingRole: PlatformRole,
+    tenantId: string | null,
+    data: CreateProductDto,
+  ) => {
+    const service = await vendorService.getServiceById(
+      vendorServiceId,
+      requestingRole,
+      tenantId,
+    );
+    if (
+      (data.imageUrls === undefined && data.imagePublicIds === undefined) ||
+      ((data.imageUrls?.length ?? 0) === 0 &&
+        (data.imagePublicIds?.length ?? 0) === 0)
+    )
+      return vendorRepository.createProduct(vendorServiceId, userId, data);
+    if (
+      !data.vendorDraftId &&
+      ((data.imageUrls?.length ?? 0) > 0 ||
+        (data.imagePublicIds?.length ?? 0) > 0)
+    )
+      throw new HttpError(
+        422,
+        "A valid vendor product upload draft is required.",
+        "VENDOR_MEDIA_PUBLIC_ID_INVALID",
+      );
+    const space = await vendorService.getSpaceById(
+      service.vendorSpaceId,
+      requestingRole,
+      tenantId,
+    );
+    if (!space.tenantId)
+      throw new HttpError(
+        422,
+        "Vendor media requires a tenant-owned vendor space.",
+        "VENDOR_UPLOAD_PURPOSE_INVALID",
+      );
+    return prisma.$transaction(async (tx) => {
+      const product = await vendorRepository.createProduct(
+        vendorServiceId,
+        userId,
+        { ...data, imageUrls: [], imagePublicIds: [] },
+        tx,
+      );
+      const media = await vendorMediaService.validate(
+        "VENDOR_PRODUCT",
+        space.tenantId!,
+        service.vendorSpaceId,
+        vendorServiceId,
+        product.id,
+        userId,
+        data,
+        data.vendorDraftId ?? null,
+      );
+      if (!media) return product;
+      const updated = await vendorRepository.updateProduct(
+        product.id,
+        userId,
+        { imageUrls: media.imageUrls, imagePublicIds: media.imagePublicIds },
+        tx,
+      );
+      await vendorMediaService.attachProductDraft(
+        tx,
+        space.tenantId!,
+        service.vendorSpaceId,
+        vendorServiceId,
+        data.vendorDraftId!,
+        userId,
+        { productId: product.id },
+        media,
+      );
+      await adminAuditService.record(
+        {
+          actorUserId: userId,
+          tenantId: space.tenantId,
+          action: ADMIN_AUDIT_ACTIONS.VENDOR_PRODUCT_MEDIA_ADDED,
+          details: {
+            vendorSpaceId: service.vendorSpaceId,
+            vendorServiceId: vendorServiceId,
+            vendorProductId: product.id,
+            actorRole: requestingRole,
+            mediaCount: media.imagePublicIds.length,
+          },
+        },
+        tx,
+      );
+      return updated;
+    });
   },
 
-  updateProduct: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: UpdateProductDto) => {
-    await vendorService.getProductById(id, requestingRole, tenantId);
-    return vendorRepository.updateProduct(id, userId, data);
+  updateProduct: async (
+    id: string,
+    userId: string,
+    requestingRole: PlatformRole,
+    tenantId: string | null,
+    data: UpdateProductDto,
+  ) => {
+    const current = await vendorService.getProductById(
+      id,
+      requestingRole,
+      tenantId,
+    );
+    if (data.imageUrls === undefined && data.imagePublicIds === undefined)
+      return vendorRepository.updateProduct(id, userId, data);
+    const service = await vendorService.getServiceById(
+      current.vendorServiceId,
+      requestingRole,
+      tenantId,
+    );
+    const space = await vendorService.getSpaceById(
+      service.vendorSpaceId,
+      requestingRole,
+      tenantId,
+    );
+    if (!space.tenantId)
+      throw new HttpError(
+        422,
+        "Vendor media requires a tenant-owned vendor space.",
+        "VENDOR_UPLOAD_PURPOSE_INVALID",
+      );
+    const media = await vendorMediaService.validate(
+      "VENDOR_PRODUCT",
+      space.tenantId,
+      service.vendorSpaceId,
+      current.vendorServiceId,
+      id,
+      userId,
+      data,
+    );
+    if (!media) return vendorRepository.updateProduct(id, userId, data);
+    return prisma.$transaction(async (tx) => {
+      const updated = await vendorRepository.updateProduct(
+        id,
+        userId,
+        {
+          ...data,
+          imageUrls: media.imageUrls,
+          imagePublicIds: media.imagePublicIds,
+        },
+        tx,
+      );
+      await vendorMediaService.attach(
+        tx,
+        "VENDOR_PRODUCT",
+        space.tenantId!,
+        {
+          vendorSpaceId: service.vendorSpaceId,
+          vendorServiceId: current.vendorServiceId,
+          productId: id,
+        },
+        userId,
+        media,
+      );
+      await vendorMediaService.releaseRemoved(
+        tx,
+        current.imagePublicIds,
+        media.imagePublicIds,
+        {
+          vendorSpaceId: service.vendorSpaceId,
+          vendorServiceId: current.vendorServiceId,
+          productId: id,
+        },
+      );
+      await adminAuditService.record(
+        {
+          actorUserId: userId,
+          tenantId: space.tenantId,
+          action: current.imagePublicIds.some(
+            (publicId) => !media.imagePublicIds.includes(publicId),
+          )
+            ? ADMIN_AUDIT_ACTIONS.VENDOR_PRODUCT_MEDIA_REMOVED
+            : ADMIN_AUDIT_ACTIONS.VENDOR_PRODUCT_MEDIA_ADDED,
+          details: {
+            vendorSpaceId: service.vendorSpaceId,
+            vendorServiceId: current.vendorServiceId,
+            vendorProductId: id,
+            actorRole: requestingRole,
+            mediaCount: media.imagePublicIds.length,
+          },
+        },
+        tx,
+      );
+      return updated;
+    });
   },
 
-  archiveProduct: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null) => {
+  archiveProduct: async (
+    id: string,
+    userId: string,
+    requestingRole: PlatformRole,
+    tenantId: string | null,
+  ) => {
     await vendorService.getProductById(id, requestingRole, tenantId);
     return vendorRepository.archiveProduct(id, userId);
   },
 
-  reactivateProduct: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null) => {
+  reactivateProduct: async (
+    id: string,
+    userId: string,
+    requestingRole: PlatformRole,
+    tenantId: string | null,
+  ) => {
     await vendorService.getProductById(id, requestingRole, tenantId, true);
     await vendorRepository.reactivateProduct(id, userId);
     return vendorService.getProductById(id, requestingRole, tenantId, true);
