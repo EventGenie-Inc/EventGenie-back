@@ -2,6 +2,7 @@ import { type EventStatus, type PlatformRole } from '@prisma/client';
 import { toDayVenueView } from '../event-day/event-day-venue.util.js';
 import { checkInRepository, type RosterInvite } from './check-in.repository.js';
 import { findRosterTickets, findTicket, recordTicketArrival, ticketAdmits, ticketAdmitsDay, undoTicketArrival } from './ticket-check-in.js';
+import { namedTicket, ticketLabel } from '../ticket-order/ticket-order-view.js';
 import { eventService } from '../event/event.service.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 import {
@@ -65,7 +66,8 @@ const toTicketRow = (t: Awaited<ReturnType<typeof findRosterTickets>>[number]): 
   ticketNumber: t.number,
   buyerName: t.order.buyerName,
   typeName: t.item.typeName,
-  label: `Ticket ${t.indexInOrder} of ${t.order._count.tickets}`,
+  label: ticketLabel(t.indexInOrder, t.order._count.tickets),
+  name: namedTicket(t.order.buyerName, t.indexInOrder, t.order._count.tickets),
   checkedIn: t.checkIns.length > 0,
   checkedInAt: t.checkIns[0] ? t.checkIns[0].checkedInAt.toISOString() : null,
 });

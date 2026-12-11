@@ -82,7 +82,7 @@ beforeAll(async () => {
   tenantA = (await createTenant(`Console A ${run}`)).id;
   tenantB = (await createTenant(`Console B ${run}`)).id;
   tenantIds.push(tenantA, tenantB);
-  await prisma.tenant.update({ where: { id: tenantA }, data: { subscriptionTier: 'SPARK' } });
+  await prisma.tenant.update({ where: { id: tenantA }, data: { subscriptionTier: 'FREE' } });
   const tier = await createCustomTier();
   customTierIds.push(tier.id);
   customTierName = tier.name;
@@ -264,7 +264,7 @@ describe('GET /api/admin/events', () => {
       firstDate: '2027-06-01T00:00:00.000Z',
       lastDate: '2027-06-01T00:00:00.000Z',
       visibility: 'PUBLIC',
-      planName: 'SPARK',
+      planName: 'FREE',
       // Thandi, her plus-one, Lerato and Ayanda; not the archived guest or
       // the registrant awaiting approval.
       counts: { invited: 4, accepted: 2, declined: 1, checkedIn: 1 },
@@ -334,7 +334,7 @@ describe('GET /api/admin/events/:eventId', () => {
       status: 'LIVE',
       ticketing: 'FREE',
       tenant: { id: tenantA, name: `Console A ${run}` },
-      planName: 'SPARK',
+      planName: 'FREE',
       days: [{ id: ids.liveDay, label: 'Day 1', date: '2027-06-01T00:00:00.000Z' }],
       stats: { invited: 4, accepted: 2, declined: 1, pending: 1, checkedIn: 1, pendingApproval: 1 },
     });

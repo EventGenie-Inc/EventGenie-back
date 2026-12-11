@@ -3,10 +3,9 @@ import { type PlatformRole, type Prisma, type StoredFileStatus, type Subscriptio
 import prisma from '../../shared/prisma/prisma.client.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { eventService, isCreatorLocked } from '../event/event.service.js';
-import { eventRepository } from '../event/event.repository.js';
 import { eventAssignmentRepository } from '../event-assignment/event-assignment.repository.js';
 import { guestRepository } from '../guest/guest.repository.js';
-import { assertEventCreatable, assertPlanAllowsEvent, assertWithinEventLimit } from '../subscription-tier-config/event-tier-enforcement.util.js';
+import { assertEventCreatable, assertPlanAllowsEvent } from '../subscription-tier-config/event-tier-enforcement.util.js';
 import { resolveEventPlan } from '../subscription-tier-config/effective-plan.util.js';
 import { tenantRepository } from '../tenant/tenant.repository.js';
 import { assertGuestsCreatable } from '../subscription-tier-config/guest-tier-enforcement.util.js';
@@ -46,11 +45,10 @@ import {
 //  links, share tokens (the copy gets its own), feedback and consent,
 //  retention claims, the source's team assignments.
 //
-//  It creates an event, so it is held to the plan's active-event limit
-//  exactly like creating one (403 EVENT_LIMIT_REACHED), re-counted under the
-//  tenant's event-creation lock in the same transaction that writes the copy,
-//  and to the creation gates for what it carries (public, paid, additional
-//  fields, document fields).
+//  The copy is always a draft, so it is never held to the plan's
+//  active-event limit (Ticket 14, Round 3: drafts never count; the limit is
+//  checked when it's published). It is held to the creation gates for what
+//  it carries (public, paid, additional fields, document fields).
 //
 //  All or nothing: the files are copied first (network calls never run
 //  inside a transaction), then everything else is written in one
@@ -423,13 +421,6 @@ export const eventDuplicateService = {
       const audit = { createdBy: input.userId, updatedBy: input.userId };
 
       await prisma.$transaction(async (tx) => {
-        // The plan's event limit, counted again under the creation lock. A
-        // granted event isn't counted against it.
-        if (!grant) {
-          await eventRepository.lockEventCreation(tx, tenantId);
-          await assertWithinEventLimit(tenantId, tx);
-        }
-
         await eventDuplicateRepository.createEvent(tx, {
           id: newEventId,
           tenantId,

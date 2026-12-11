@@ -25,6 +25,44 @@ router.put('/', async (req: Request, res: Response, next: NextFunction) => {
   } catch (err) { next(err); }
 });
 
+// Ticket 9, Round B: this event's hosting confirmation { confirmed, version }
+// and its refund and cancellation policy { text }.
+router.post('/hosting-confirmation', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    const data = await ticketSalesService.confirmHosting(req.params['eventId'] as string, auth.user, req.body, req.ip ?? null);
+    res.status(200).json({ status: 'ok', data });
+  } catch (err) { next(err); }
+});
+
+router.put('/refund-policy', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    res.status(200).json({ status: 'ok', data: await ticketSalesService.setRefundPolicy(req.params['eventId'] as string, auth.user, req.body) });
+  } catch (err) { next(err); }
+});
+
+// Refunds the organiser recorded (cancel with reasonCode REFUNDED): the list,
+// and the same as a spreadsheet.
+router.get('/refunds', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    res.set('Cache-Control', 'no-store');
+    res.status(200).json({ status: 'ok', data: await ticketSalesOrdersService.refunds(req.params['eventId'] as string, auth.user.role, auth.user.tenantId) });
+  } catch (err) { next(err); }
+});
+
+router.get('/refunds/export', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    const { buffer, filename } = await ticketSalesOrdersService.exportRefunds(req.params['eventId'] as string, auth.user.role, auth.user.tenantId);
+    res.set('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.status(200).send(buffer);
+  } catch (err) { next(err); }
+});
+
 // The sales view (ticket sales Round B): totals per type, and the orders
 // with their buyers (the event's admins only).
 router.get('/summary', async (req: Request, res: Response, next: NextFunction) => {

@@ -65,6 +65,16 @@ export interface SubaccountStatusDto {
   // Why the first setup was refused, in our words; null otherwise.
   failureReason: string | null;
   pendingChange: PendingPayoutChangeDto | null;
+  // Ticket 9, Round C: e-velope's super admin has restricted the
+  // organisation (ticketing-control.service.ts), so a setup or change is
+  // refused (403 PAYOUT_ACCOUNT_RESTRICTED) until it is lifted. Only the
+  // flag: the reason reaches the admins by email.
+  restricted: boolean;
+  // Ticket 9, Round C: the waiting change (pendingChange, status PENDING)
+  // is held by the restriction: it won't take effect at
+  // pendingChange.effectiveAt, but once the restriction is lifted (the
+  // worker's findDueToApply). false with no restriction or no such change.
+  pendingChangeHeld: boolean;
 }
 
 // POST and PUT answer with the status, plus exactly what was submitted, for

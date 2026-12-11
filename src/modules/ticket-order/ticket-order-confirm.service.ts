@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { type IssuedTicketStatus, type Prisma } from '@prisma/client';
+import { type IssuedTicketStatus, type Prisma, type TicketCancelReasonCode } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { checkAmount, paidAtOf, transactionIdOf } from '../../shared/payments/paystack-payload.util.js';
 import { paymentLedgerService } from '../payment-ledger/payment-ledger.service.js';
@@ -11,6 +11,7 @@ import { PAYMENT_TRANSACTION_OPTIONS, runPostCommit, type PostCommitWork } from 
 import { ticketOrderRepository, type OrderRow } from './ticket-order.repository.js';
 import { ticketOrderEmails } from './ticket-order-emails.js';
 import { daysOverIfSold } from '../ticket/ticket-day-capacity.util.js';
+import { buyerGuestService } from './buyer-guest.service.js';
 
 // ─────────────────────────────────────────
 //  CONFIRMING A TICKET ORDER (ticket sales Round B; STEERING "Ticket sales")
@@ -32,7 +33,9 @@ import { daysOverIfSold } from '../ticket/ticket-day-capacity.util.js';
 //     COMMISSION_TAKEN. A real loss (Paystack's fee above e-velope's whole
 //     charge) is a NEGATIVE_NET PaymentMismatch and an alert; a fee that
 //     only eats into the commission is the fee difference, totalled daily.
-//  The buyer's email (tickets, PDF) goes after commit, claimed once.
+//  The buyer becomes a guest of the event (buyer-guest.service.ts), in the
+//  same transaction. The buyer's email (tickets, PDF, a link to their guest
+//  page) goes after commit, claimed once.
 // ─────────────────────────────────────────
 
 export type TicketConfirmOutcome = 'confirmed' | 'already_handled' | 'not_found' | 'under_review' | 'duplicate';
@@ -82,7 +85,7 @@ const voidTickets = async (
   order: OrderRow,
   status: Exclude<IssuedTicketStatus, 'VALID'>,
   ticketIds: string[] | null,
-  extra: { cancelReason?: string; cancelledByUserId?: string } = {}
+  extra: { cancelReason?: string; cancelledByUserId?: string; cancelReasonCode?: TicketCancelReasonCode; refundRecordId?: string } = {}
 ): Promise<string[]> => {
   const targets = order.tickets.filter((t) => t.status === 'VALID' && (ticketIds === null || ticketIds.includes(t.id)));
   if (targets.length === 0) return [];
@@ -94,6 +97,9 @@ const voidTickets = async (
   const perType = new Map<string, number>();
   for (const t of targets) perType.set(t.ticketTypeId, (perType.get(t.ticketTypeId) ?? 0) + 1);
   for (const [typeId, count] of perType) await ticketOrderRepository.unsell(tx, typeId, count);
+  // The buyer's guest (Ticket 9, Round A): a purchase-created guest whose
+  // last valid ticket this was is now not attending (buyer-guest.service.ts).
+  if (order.guestId) await buyerGuestService.syncWithinTransaction(tx, order.guestId);
   return targets.map((t) => t.id);
 };
 
@@ -247,6 +253,11 @@ export const ticketOrderConfirmService = {
         holdReleasedAt: order.holdReleasedAt ?? now,
       },
     });
+    // The buyer becomes a guest of the event, with their tickets (Ticket 9,
+    // Round A): only here, once the payment is confirmed, in this same
+    // transaction, so a redelivered webhook or a verify racing it (the
+    // reference already handled, above) never makes a second guest.
+    await buyerGuestService.linkWithinTransaction(tx, order, now);
 
     const feeDifferenceCents = actualFeeCents === null ? null : actualFeeCents - order.processingFeeCents;
     // e-velope's net beyond its commission: its charge, less the commission,

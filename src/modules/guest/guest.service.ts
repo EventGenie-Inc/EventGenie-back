@@ -22,12 +22,16 @@ import {
 } from './guest-validation.util.js';
 import { parseImportFile, validateImportRows } from './guest-import.engine.js';
 import { buildImportTemplateWorkbook } from './guest-template.util.js';
-import { buildGuestExportWorkbook } from './guest-export.util.js';
+import { buildGuestExportWorkbook, guestTicketLabels } from './guest-export.util.js';
 import { assertGuestExportEnabled } from '../subscription-tier-config/guest-export-tier-enforcement.util.js';
 import { resolveTenantScope, isTenantScopeEmptyForList } from '../../shared/utils/tenant-scope.util.js';
 import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
 import { guestDocumentRepository } from '../guest-document/guest-document.repository.js';
 import { eventPublicRepository } from '../event-public/event-public.repository.js';
+import { HOLDS_VALID_TICKET } from '../ticket-order/buyer-guest-where.util.js';
+
+// Ticket 9, Round B (D10): a guest holding a valid ticket can't be removed.
+export const GUEST_HOLDS_TICKETS = 'GUEST_HOLDS_TICKETS';
 
 // Restoring a guest would take public registration past the event's cap.
 export const GUEST_RESTORE_OVER_REGISTRATION_CAP = 'GUEST_RESTORE_OVER_REGISTRATION_CAP';
@@ -96,7 +100,10 @@ export const guestService = {
 
   getAllForEvent: async (eventId: string, requestingRole: PlatformRole, tenantId: string | null, includeArchived = false) => {
     await eventService.getById(eventId, requestingRole, tenantId); // throws 404 if wrong tenant
-    return guestRepository.findAllForEvent(eventId, includeArchived);
+    // Each guest's tickets, named as everywhere else ([] for a guest with
+    // none; Ticket 9, Round C). The orders themselves are not returned.
+    const rows = await guestRepository.findAllForEvent(eventId, includeArchived);
+    return rows.map(({ ticketOrders, ...guest }) => ({ ...guest, tickets: guestTicketLabels(ticketOrders) }));
   },
 
   create: async (eventId: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: CreateGuestDto) => {
@@ -203,12 +210,24 @@ export const guestService = {
   // children first, then one transaction flips the parent plus every
   // child together (no delegation to invite.repository.ts/service.ts for
   // the cascade writes themselves).
+  //
+  // A guest holding a valid ticket is refused (Ticket 9, Round B, D10: 409
+  // GUEST_HOLDS_TICKETS): the organiser cancels their tickets first, so the
+  // buyer is told and the places are freed. Checked under the event's row
+  // lock, the lock a confirmation links a buyer under, so a payment
+  // confirming at the same moment can't slip a ticket past the check.
   archive: async (id: string, requestingRole: PlatformRole, tenantId: string | null) => {
-    await guestService.getById(id, requestingRole, tenantId);
+    const guest = await guestService.getById(id, requestingRole, tenantId);
 
-    const invites = await prisma.invite.findMany({ where: { guestId: id, isArchived: false } });
-
-    await prisma.$transaction(async (tx) => {
+    await guestRepository.withEventGuestLock(guest.eventId, async (tx) => {
+      if ((await tx.guest.count({ where: { id, ...HOLDS_VALID_TICKET } })) > 0) {
+        throw new HttpError(
+          409,
+          "This guest has valid tickets. Cancel their tickets first (from the event's ticket sales), then remove them.",
+          GUEST_HOLDS_TICKETS
+        );
+      }
+      const invites = await tx.invite.findMany({ where: { guestId: id, isArchived: false } });
       await tx.guest.update({ where: { id }, data: { isArchived: true } });
       for (const invite of invites) {
         await tx.invite.update({ where: { id: invite.id }, data: { isArchived: true } });

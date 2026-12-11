@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { randomUUID } from 'crypto';
 import request from 'supertest';
-import { type MediaType, type MemoryItemStatus, type SubscriptionTierConfig } from '@prisma/client';
+import { type MediaType, type MemoryItemStatus } from '@prisma/client';
 import app from '../../src/app.js';
+import { saveTierConfigs } from '../helpers/tier-config.js';
 import {
   createTenant,
   createActor,
@@ -37,13 +38,14 @@ import { MEMORY_HUB_DOWNLOADS_PER_EVENT_PER_HOUR } from '../../src/shared/middle
 //  checked by reading them (and re-signing them).
 // ─────────────────────────────────────────
 
-let savedElevate: SubscriptionTierConfig | null = null;
+// The ELEVATE row as found, put back after (removed if there was none).
+let restoreTiers: () => Promise<void> = async () => undefined;
 const tenantIds: string[] = [];
 let tenantId: string;
 let organiser: Actor;
 
 beforeAll(async () => {
-  savedElevate = await prisma.subscriptionTierConfig.findUnique({ where: { tier: 'ELEVATE' } });
+  restoreTiers = await saveTierConfigs(['ELEVATE']);
   await prisma.subscriptionTierConfig.upsert({
     where: { tier: 'ELEVATE' },
     create: { tier: 'ELEVATE', memoryHubEnabled: true, maxMemoryHubBytesPerEvent: null },
@@ -62,10 +64,7 @@ afterEach(() => {
 afterAll(async () => {
   await prisma.memoryItem.deleteMany({ where: { memoryHub: { event: { tenantId: { in: tenantIds } } } } });
   await deleteTenantsDeep(tenantIds.splice(0));
-  if (savedElevate) {
-    const { tier: _tier, updatedAt: _updatedAt, ...values } = savedElevate;
-    await prisma.subscriptionTierConfig.update({ where: { tier: 'ELEVATE' }, data: values });
-  }
+  await restoreTiers();
 }, 120000);
 
 const newEvent = async (name?: string, owner: { tenantId: string; userId: string } = { tenantId, userId: organiser.id }) => {

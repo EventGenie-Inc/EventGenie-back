@@ -54,7 +54,8 @@ describe('the public ticket list', () => {
     const res = await view(ev.shareToken);
     expect(res.status).toBe(200);
     const sales = res.body.data.ticketSales;
-    expect(Object.keys(sales).sort()).toEqual(['paused', 'ticketTypes']);
+    // Ticket 9, Round B adds the seller, the refund policy and feesRefundable.
+    expect(Object.keys(sales).sort()).toEqual(['feesRefundable', 'paused', 'refundPolicy', 'sellerName', 'ticketTypes']);
     expect(sales.paused).toBe(false);
     expect(sales.ticketTypes.map((t: { name: string }) => t.name)).toEqual(['General', 'Saturday']);
 
@@ -141,7 +142,7 @@ describe('sales windows are South African time, whatever the server says', () =>
     expect(saved.status).toBe(200);
     expect(saved.body.data).toMatchObject({ salesEnd: '2027-03-02T21:59:00.000Z', salesEndLocal: '2027-03-02T23:59' });
 
-    const event = await prisma.event.findUniqueOrThrow({ where: { id: ev.eventId }, include: { eventDays: { where: { isArchived: false } } } });
+    const event = await prisma.event.findUniqueOrThrow({ where: { id: ev.eventId }, include: { eventDays: { where: { isArchived: false } }, eventPass: true } });
     const at = async (local: string) =>
       (await buildPublicTicketSales(event, parseSaLocal(local)!)).ticketTypes.find((t) => t.id === general)!;
 
@@ -154,7 +155,7 @@ describe('sales windows are South African time, whatever the server says', () =>
     vi.stubEnv('TZ', 'Pacific/Auckland');
     const { ev, saturday } = await paidEvent();
     await prisma.ticket.update({ where: { id: saturday }, data: { salesStart: parseSaLocal('2027-02-01T09:00')! } });
-    const event = await prisma.event.findUniqueOrThrow({ where: { id: ev.eventId }, include: { eventDays: { where: { isArchived: false } } } });
+    const event = await prisma.event.findUniqueOrThrow({ where: { id: ev.eventId }, include: { eventDays: { where: { isArchived: false } }, eventPass: true } });
     const at = async (local: string) =>
       (await buildPublicTicketSales(event, parseSaLocal(local)!)).ticketTypes.find((t) => t.id === saturday)!.availability;
     expect(await at('2027-02-01T08:59')).toBe('NOT_YET_ON_SALE');

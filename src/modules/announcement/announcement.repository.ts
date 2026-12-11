@@ -42,6 +42,7 @@ export const announcementRepository = {
         email: true,
         phoneNumber: true,
         selfRegisteredAt: true,
+        source: true,
         invites: {
           where: { isArchived: false },
           orderBy: { createdAt: 'desc' },

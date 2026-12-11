@@ -74,7 +74,7 @@ export const customTierRepository = {
 
   assign: (
     tenantId: string,
-    data: { customTierId: string; endsAt: Date | null; now: Date; resetBilling: boolean },
+    data: { customTierId: string; endsAt: Date | null; now: Date; resetBilling: boolean; newAssignment: boolean },
     db: Db = prisma
   ) =>
     db.tenant.update({
@@ -83,14 +83,18 @@ export const customTierRepository = {
         customTierId: data.customTierId,
         customTierEndsAt: data.endsAt,
         customTierAssignedAt: data.now,
+        // Ticket 14: a new assignment (another tier, or one after the last
+        // ended) starts the credit periods from today. A new end date on the
+        // same current tier keeps them (credit-period.util.ts).
+        ...(data.newAssignment && { creditPeriodAnchorAt: data.now }),
         // A new assignment or end date gets its own "ends in 7 days" email.
         customTierEndingNoticeSentAt: null,
         // The super admin confirmed the Paystack subscription is cancelled:
-        // the billing state stops claiming one, so the tenant is on Spark
+        // the billing state stops claiming one, so the tenant is on Free
         // once the custom tier ends (or is taken off), and nothing here
         // refers to a subscription that no longer exists.
         ...(data.resetBilling && {
-          subscriptionTier: 'SPARK',
+          subscriptionTier: 'FREE',
           subscriptionPeriod: null,
           subscriptionCurrentPeriodEnd: null,
           subscriptionCancelAtPeriodEnd: false,

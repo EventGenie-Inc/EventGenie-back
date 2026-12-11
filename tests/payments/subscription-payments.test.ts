@@ -136,7 +136,7 @@ describe('subscribing', () => {
     trackedReferences.push(referenceOf(res.body.data.authorizationUrl));
     const sub = fakePaystack.addSubscription({ email: t.email, plan_code: PLAN.CELEBRATE_MONTHLY, plan_amount: 100 });
     await sendWebhook('subscription.create', fakePaystack.subscriptionCreateData(sub));
-    expect((await tenantOf(t)).subscriptionTier).toBe('SPARK');
+    expect((await tenantOf(t)).subscriptionTier).toBe('FREE');
   }, 60000);
 });
 
@@ -211,7 +211,7 @@ describe('renewals and grace (B2)', () => {
     let tenant = await tenantOf(t);
     expect(tenant.subscriptionGraceStartedAt).not.toBeNull();
     expect((await api(t).status()).body.data).toMatchObject({ inGrace: true, tier: 'CELEBRATE' });
-    expect(resolveEffectiveTier(tenant, new Date(Date.now() + 6 * DAY))).toBe('SPARK');
+    expect(resolveEffectiveTier(tenant, new Date(Date.now() + 6 * DAY))).toBe('FREE');
 
     const next = new Date(Date.now() + 31 * DAY).toISOString();
     await sendWebhook('invoice.update', {
@@ -276,9 +276,9 @@ describe('renewals and grace (B2)', () => {
 
 describe('the period-end hard stop', () => {
   const base = { subscriptionTier: 'ELEVATE' as const, subscriptionCancelAtPeriodEnd: false, subscriptionGraceStartedAt: null };
-  it('a paid period that ended over 5 days ago with no renewal is Spark', () => {
+  it('a paid period that ended over 5 days ago with no renewal is Free', () => {
     const now = new Date('2026-12-20T00:00:00Z');
-    expect(resolveEffectiveTier({ ...base, subscriptionCurrentPeriodEnd: new Date('2026-12-14T00:00:00Z') }, now)).toBe('SPARK');
+    expect(resolveEffectiveTier({ ...base, subscriptionCurrentPeriodEnd: new Date('2026-12-14T00:00:00Z') }, now)).toBe('FREE');
     expect(resolveEffectiveTier({ ...base, subscriptionCurrentPeriodEnd: new Date('2026-12-16T00:00:00Z') }, now)).toBe('ELEVATE');
     expect(resolveEffectiveTier({ ...base, subscriptionCurrentPeriodEnd: null }, now)).toBe('ELEVATE');
   });
@@ -321,12 +321,12 @@ describe('a plan change with no clear answer', () => {
 });
 
 describe('refunds and chargebacks', () => {
-  it('a full refund of the latest charge ends the subscription at once: Spark, disabled at Paystack, data kept', async () => {
+  it('a full refund of the latest charge ends the subscription at once: Free, disabled at Paystack, data kept', async () => {
     const { reference, sub } = await subscribeAndActivate(t);
     await sendWebhook('refund.processed', { id: 'rf_sub', transaction_reference: reference, amount: CELEBRATE_M, currency: 'ZAR' });
     const tenant = await tenantOf(t);
-    expect(tenant.subscriptionTier).toBe('SPARK');
-    expect(resolveEffectiveTier(tenant)).toBe('SPARK');
+    expect(tenant.subscriptionTier).toBe('FREE');
+    expect(resolveEffectiveTier(tenant)).toBe('FREE');
     expect(fakePaystack.subscriptions.get(sub.subscription_code)?.status).toBe('cancelled');
     expect(tenant.paystackSubscriptionCode).toBeNull();
     expect(await prisma.event.findUnique({ where: { id: t.eventId } })).not.toBeNull();
@@ -362,7 +362,7 @@ describe('refunds and chargebacks', () => {
     await sendWebhook('charge.dispute.create', { id: 'dsp_s', refund_amount: CELEBRATE_M, currency: 'ZAR', transaction: { id: charge['id'], reference } });
     expect((await tenantOf(t)).subscriptionTier).toBe('CELEBRATE');
     await sendWebhook('charge.dispute.resolve', { id: 'dsp_s', refund_amount: CELEBRATE_M, currency: 'ZAR', resolution: 'merchant-accepted', transaction: { id: charge['id'], reference } });
-    expect((await tenantOf(t)).subscriptionTier).toBe('SPARK');
+    expect((await tenantOf(t)).subscriptionTier).toBe('FREE');
   }, 60000);
 });
 
@@ -392,7 +392,7 @@ describe('the verify fallback', () => {
     // attempt ends; tests/payments/subscription-state.test.ts.)
     fakePaystack.transactions.get(reference)!.status = 'ongoing';
     const verified = await api(t).verify();
-    expect(verified.body.data).toMatchObject({ tier: 'SPARK', pendingChange: { tier: 'CELEBRATE', period: 'MONTHLY' } });
+    expect(verified.body.data).toMatchObject({ tier: 'FREE', pendingChange: { tier: 'CELEBRATE', period: 'MONTHLY' } });
   }, 60000);
 
   it('a day-old unpaid attempt is cleared by the stale sweep', async () => {

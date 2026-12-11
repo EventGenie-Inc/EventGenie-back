@@ -4,7 +4,7 @@ import { HttpError } from '../../shared/errors/http-error.js';
 import { type EntitlementDerivableEvent } from '../event-pass/event-entitlement.util.js';
 import { launchUnavailableMessage, tierRefusalMessage } from './tier-refusal-wording.util.js';
 
-// Called before building/streaming the guest export workbook. Spark has
+// Called before building/streaming the guest export workbook. Free has
 // no export — this is the all-or-nothing gate, read at runtime, never
 // hardcoded, so a Super Admin toggling guestExportEnabled takes effect
 // immediately. Same shape as assertMemoryHubAccessible.

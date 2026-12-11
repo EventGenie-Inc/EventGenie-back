@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { withPlainDayCoordinates } from '../event/event-coordinates.util.js';
 import { type DayVenue } from './event-day-venue.util.js';
+import { PLACES_FROM_RSVP } from '../ticket-order/buyer-guest-where.util.js';
 
 // Values are validated and normalised by event-day.service.ts before they
 // get here (label trimmed, date parsed, venue resolved) — this file only
@@ -99,13 +100,17 @@ export const eventDayRepository = {
   // eventRepository.countAcceptedInvitesForEvent. One Attendance row per
   // person per day: a guest's own, and one per plus-one (each its own
   // Guest+Invite pair, rsvp.service.ts). Days with nobody are left out.
+  // A guest whose places come from tickets (created by a purchase, or
+  // holding a valid ticket: buyer-guest.service.ts's PLACES_FROM_RSVP) is
+  // left out: their tickets are counted instead (countTicketsByDay), never
+  // both.
   countAttendingByDay: async (eventDayIds: string[], db: Db = prisma): Promise<Map<string, number>> => {
     if (eventDayIds.length === 0) return new Map();
     const rows = await db.attendance.groupBy({
       by: ['eventDayId'],
       where: {
         eventDayId: { in: eventDayIds },
-        invite: { isArchived: false, status: 'ACCEPTED', guest: { pendingApproval: false } },
+        invite: { isArchived: false, status: 'ACCEPTED', guest: { pendingApproval: false, ...PLACES_FROM_RSVP } },
       },
       _count: { _all: true },
     });

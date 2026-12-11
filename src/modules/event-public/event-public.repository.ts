@@ -20,6 +20,9 @@ export interface RegistrationSeats {
   registeredSeats: number;
   // Every live guest, plus-ones included: what the hard guest ceiling
   // counts (guest-ceiling.util.ts, guestRepository.countAllForEvent's rule).
+  // primaryGuests and totalGuests leave out guests a ticket purchase created
+  // (Guest.source, decision D1). Registration is closed while an event
+  // sells tickets, so ticket quantities never need adding here.
   totalGuests: number;
 }
 
@@ -72,6 +75,7 @@ export const eventPublicRepository = {
       SELECT
         (SELECT COUNT(*) FROM "Guest" g
           WHERE g."eventId" = ${eventId} AND g."isArchived" = false AND g."hostGuestId" IS NULL
+            AND g."source" IS NULL
         ) AS "primaryGuests",
         (SELECT COUNT(*) FROM "Guest" g
           WHERE g."eventId" = ${eventId} AND g."isArchived" = false AND g."hostGuestId" IS NULL
@@ -89,6 +93,7 @@ export const eventPublicRepository = {
         ) AS "registeredSeats",
         (SELECT COUNT(*) FROM "Guest" g
           WHERE g."eventId" = ${eventId} AND g."isArchived" = false
+            AND g."source" IS NULL
         ) AS "totalGuests"`;
     const row = rows[0];
     return {

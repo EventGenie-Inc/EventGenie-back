@@ -130,12 +130,12 @@ export const authService = {
       throw new HttpError(409, REGISTER_EMAIL_TAKEN_MESSAGE);
     }
 
-    // Registration always creates tenants on SPARK — Celebrate/Elevate
+    // Registration always creates tenants on FREE — Spark/Celebrate/Elevate
     // are upgrades made later, not chosen at signup. A missing config
     // row is a defensive no-op, not a lockout: don't let it accidentally
     // block all new signups.
-    const sparkConfig = await subscriptionTierConfigRepository.findByTier('SPARK');
-    if (sparkConfig && !sparkConfig.isAvailable) {
+    const freeConfig = await subscriptionTierConfigRepository.findByTier('FREE');
+    if (freeConfig && !freeConfig.isAvailable) {
       throw new HttpError(503, 'New registrations are temporarily unavailable. Please try again later.');
     }
 

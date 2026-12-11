@@ -135,7 +135,7 @@ export const paymentMaintenanceService = {
     const sweep = await paymentMaintenanceService.sweepStalePending(options);
     const sync = await subscriptionSyncService.syncMany({ onlyFlagged: true, ...options });
     // Cancelled plans that have reached their end (nothing else says so),
-    // and any other tenant left on Spark over stale billing fields.
+    // and any other tenant left on Free over stale billing fields.
     const settle = await subscriptionService.settleEnded(options);
     return { sweep, sync, settle };
   },

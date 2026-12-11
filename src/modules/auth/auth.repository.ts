@@ -47,7 +47,7 @@ export const authRepository = {
           name: data.tenantName,
           slug,
           email,
-          subscriptionTier: 'SPARK',
+          subscriptionTier: 'FREE',
           subscriptionStatus: 'ACTIVE',
           isArchived: false,
         },
@@ -65,7 +65,14 @@ export const authRepository = {
         },
       });
 
-      return { user, tenant };
+      // Ticket 14: the person signing up is the account's creator, and the
+      // organisation's credit periods count from today (credit-period.util.ts).
+      const withCreator = await tx.tenant.update({
+        where: { id: tenant.id },
+        data: { creatorUserId: user.id, creditPeriodAnchorAt: tenant.createdAt },
+      });
+
+      return { user, tenant: withCreator };
     }),
 
   // ─────────────────────────────────────────

@@ -54,18 +54,18 @@ beforeEach(() => installFirebaseMock());
 
 describe("GET /api/events/:id carries the event's resolved plan", () => {
   it('a plain event: the tenant plan\'s settings, without the tenant-wide event limit', async () => {
-    const data = await eventOf(await tenantOn('SPARK'));
+    const data = await eventOf(await tenantOn('FREE'));
     expect(data.plan).toMatchObject({
-      name: 'SPARK', tenantTier: 'SPARK', customTier: null, grantedTier: null, grantedCustomTier: null, passTier: null, passActive: false,
+      name: 'FREE', tenantTier: 'FREE', customTier: null, grantedTier: null, grantedCustomTier: null, passTier: null, passActive: false,
       smsFrom: 'MONTHLY_ALLOWANCE',
     });
-    expect(data.plan.settings).toMatchObject({ maxGuestsPerEvent: TIER_VALUES.SPARK.maxGuestsPerEvent, memoryHubEnabled: false, customRsvpFieldsEnabled: false });
+    expect(data.plan.settings).toMatchObject({ maxGuestsPerEvent: TIER_VALUES.FREE.maxGuestsPerEvent, memoryHubEnabled: false, customRsvpFieldsEnabled: false });
     expect(data.plan.settings).not.toHaveProperty('maxEvents');
   });
 
-  it('a granted event on Spark: the grant\'s Celebrate settings, named as granted', async () => {
-    const data = await eventOf(await tenantOn('SPARK'), { grantedTier: 'CELEBRATE' });
-    expect(data.plan).toMatchObject({ name: 'SPARK', tenantTier: 'SPARK', grantedTier: 'CELEBRATE', grantedCustomTier: null });
+  it('a granted event on Free: the grant\'s Celebrate settings, named as granted', async () => {
+    const data = await eventOf(await tenantOn('FREE'), { grantedTier: 'CELEBRATE' });
+    expect(data.plan).toMatchObject({ name: 'FREE', tenantTier: 'FREE', grantedTier: 'CELEBRATE', grantedCustomTier: null });
     expect(data.plan.settings).toMatchObject({
       maxGuestsPerEvent: TIER_VALUES.CELEBRATE.maxGuestsPerEvent,
       memoryHubEnabled: true,
@@ -80,7 +80,7 @@ describe("GET /api/events/:id carries the event's resolved plan", () => {
     const own = await createCustomTier({ maxGuestsPerEvent: 50, memoryHubEnabled: false, guestExportEnabled: true });
     const granted = await createCustomTier({ maxGuestsPerEvent: 20, memoryHubEnabled: true, guestExportEnabled: false });
     customTierIds.push(own.id, granted.id);
-    const t = await tenantOn('SPARK');
+    const t = await tenantOn('FREE');
     await onCustomTier(t.tenantId, own.id);
     const data = await eventOf(t, { grantedCustomTierId: granted.id });
     expect(data.plan).toMatchObject({
@@ -90,10 +90,10 @@ describe("GET /api/events/:id carries the event's resolved plan", () => {
   });
 
   it("a standard tier with an Event Pass: the pass's tier, the pass's guest number, SMS from the bundle", async () => {
-    const data = await eventOf(await tenantOn('SPARK'), { pass: 'LARGE' });
-    expect(data.plan).toMatchObject({ name: EVENT_PASS_GRANTED_TIER.LARGE, tenantTier: 'SPARK', passTier: 'LARGE', passActive: true, smsFrom: 'EVENT_PASS_BUNDLE' });
+    const data = await eventOf(await tenantOn('FREE'), { pass: 'LARGE' });
+    expect(data.plan).toMatchObject({ name: EVENT_PASS_GRANTED_TIER.LARGE, tenantTier: 'FREE', passTier: 'LARGE', passActive: true, smsFrom: 'EVENT_PASS_BUNDLE' });
     expect(data.plan.settings).toMatchObject({ memoryHubEnabled: true, maxGuestsPerEvent: data.guestLimit.limit });
-    expect(data.guestLimit.limit).toBe(Math.max(EVENT_PASS_GUEST_CAP.LARGE, TIER_VALUES.SPARK.maxGuestsPerEvent as number));
+    expect(data.guestLimit.limit).toBe(Math.max(EVENT_PASS_GUEST_CAP.LARGE, TIER_VALUES.FREE.maxGuestsPerEvent as number));
     expect(data.plan.settings).not.toHaveProperty('maxSmsPerMonth');
   });
 });

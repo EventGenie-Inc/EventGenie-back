@@ -8,8 +8,18 @@ import { buildOrderToken } from '../check-in-pass/check-in-pass-token.util.js';
 import { paymentAccountRepository } from '../payment-account/payment-account.repository.js';
 import { paymentAlertRecipient } from '../payment-alert/payment-alert.service.js';
 import { ticketOrderRepository, type OrderRow } from './ticket-order.repository.js';
-import { admittedDaysOf, ticketLabel, ticketPayloadOf } from './ticket-order-view.js';
+import { admittedDaysOf, namedTicket, ticketLabel, ticketPayloadOf } from './ticket-order-view.js';
+import { buyerGuestService } from './buyer-guest.service.js';
+import { buildInviteRsvpLink } from '../invite/invite-message.util.js';
 import { buildTicketsPdf } from './ticket-pdf.util.js';
+import { refundPolicyLink } from './policy-ref.util.js';
+import { soldByLine } from '../ticketing-terms/ticketing-terms.config.js';
+
+
+// The seller of record: the order's own copy, else the organisation's name
+// now (an order from before Round B).
+export const sellerNameOf = async (order: { sellerName: string | null; tenantId: string }): Promise<string> =>
+  order.sellerName ?? (await prisma.tenant.findUnique({ where: { id: order.tenantId }, select: { name: true } }))?.name ?? 'the organiser';
 
 // ─────────────────────────────────────────
 //  TICKET ORDER EMAILS (ticket sales Round B)
@@ -82,7 +92,14 @@ const ticketsFor = (order: OrderRow, event: EventRow) =>
   order.tickets.map((t) => {
     const item = order.items.find((i) => i.id === t.orderItemId)!;
     const days = admittedDaysOf(item, event.eventDays);
-    return { ticket: t, item, days, payload: ticketPayloadOf(t, days), label: ticketLabel(t.indexInOrder, order.tickets.length) };
+    return {
+      ticket: t,
+      item,
+      days,
+      payload: ticketPayloadOf(t, days),
+      label: ticketLabel(t.indexInOrder, order.tickets.length),
+      name: namedTicket(order.buyerName, t.indexInOrder, order.tickets.length),
+    };
   });
 
 export const ticketOrderEmails = {
@@ -96,10 +113,15 @@ export const ticketOrderEmails = {
       const event = await loadEvent(order.eventId);
       const tickets = ticketsFor(order, event).filter((t) => t.ticket.status === 'VALID');
       const admitted = event.eventDays.filter((d) => tickets.some((t) => t.days.some((a) => a.id === d.id)));
+      const portalToken = await buyerGuestService.portalTokenForOrder(order.id);
+      const sellerName = await sellerNameOf(order);
+      const policyUrl = order.policyRef ? refundPolicyLink(order.policyRef) : null;
       const pdf = await buildTicketsPdf({
         eventName: event.name,
         hostName: event.hostName,
         buyerName: order.buyerName,
+        sellerName,
+        policyUrl,
         tickets: tickets.map((t) => ({
           number: t.ticket.number,
           typeName: t.item.typeName,
@@ -137,8 +159,24 @@ export const ticketOrderEmails = {
               ].filter((l) => l),
             })),
           },
-          { kind: 'details', groups: [{ heading: 'Tickets', lines: tickets.map((t) => `${t.ticket.number} · ${t.item.typeName} · ${t.label}`) }] },
-          { kind: 'button', label: 'View your order', href: orderLink(order.id) },
+          { kind: 'details', groups: [{ heading: 'Tickets', lines: tickets.map((t) => `${t.ticket.number} · ${t.item.typeName} · ${t.name}`) }] },
+          // The seller of record (Ticket 9, Round B): the organiser sells,
+          // e-velope provides the ticketing; the policy the order was sold
+          // under is one link away.
+          { kind: 'paragraph', text: soldByLine(sellerName) },
+          // The buyer is a guest of the event (Ticket 9, Round A): their
+          // guest page has the event, its programme, announcements, the
+          // Memory Hub and their tickets. One button, to it; the order page
+          // stays, for the receipt, as a plain link below (D9). Without a
+          // guest page (not expected), the order page is the button.
+          ...(portalToken
+            ? [
+                { kind: 'paragraph' as const, text: 'Your guest page has the event details, the programme, any updates from the organiser, and your tickets.' },
+                { kind: 'button' as const, label: 'Open your guest page', href: buildInviteRsvpLink(portalToken) },
+                { kind: 'link' as const, label: 'View your order', href: orderLink(order.id) },
+              ]
+            : [{ kind: 'button' as const, label: 'View your order', href: orderLink(order.id) }]),
+          ...(policyUrl ? [{ kind: 'link' as const, label: 'Refund and cancellation policy', href: policyUrl }] : []),
         ],
         reason: 'You received this because you bought tickets with this email address.',
       });
@@ -165,7 +203,9 @@ export const ticketOrderEmails = {
 
   // The organiser cancelled some of the buyer's tickets: which, and why, and
   // that the organiser handles any refund.
-  cancelled: async (orderId: string, ticketIds: string[], reason: string): Promise<boolean> => {
+  // With refund (Ticket 9, Round B: reason code REFUNDED), the buyer is
+  // told the organiser recorded a refund, and its amount when given.
+  cancelled: async (orderId: string, ticketIds: string[], reason: string, refund: { amountCents: number | null } | null = null): Promise<boolean> => {
     const order = (await ticketOrderRepository.findById(orderId))!;
     const event = await loadEvent(order.eventId);
     const cancelled = ticketsFor(order, event).filter((t) => ticketIds.includes(t.ticket.id));
@@ -179,7 +219,12 @@ export const ticketOrderEmails = {
         { kind: 'paragraph', text: `The organiser cancelled ${cancelled.length === 1 ? 'this ticket' : 'these tickets'}, so ${cancelled.length === 1 ? 'its code no longer works' : 'their codes no longer work'}:` },
         { kind: 'details', groups: [{ heading: null, lines: cancelled.map((t) => `${t.ticket.number} · ${t.item.typeName} · ${t.label}`) }] },
         { kind: 'message', text: reason },
-        { kind: 'paragraph', text: 'Any refund is handled by the organiser: contact them about it. e-velope does not refund tickets.' },
+        refund
+          ? {
+              kind: 'paragraph' as const,
+              text: `The organiser has recorded a refund${refund.amountCents !== null ? ` of R${(refund.amountCents / 100).toFixed(2)}` : ''} for ${cancelled.length === 1 ? 'this ticket' : 'these tickets'}. Contact them with any question about it. e-velope does not refund tickets.`,
+            }
+          : { kind: 'paragraph' as const, text: 'Any refund is handled by the organiser: contact them about it. e-velope does not refund tickets.' },
       ],
       reason: 'You received this because you bought tickets with this email address.',
     });

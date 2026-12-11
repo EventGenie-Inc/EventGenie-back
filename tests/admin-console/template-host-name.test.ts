@@ -129,7 +129,7 @@ describe("a granted copy's host name is the receiving organisation's name", () =
     const res = await request(app)
       .post('/api/admin/event-grants')
       .set(asSuper())
-      .send({ sourceEventId: template.body.data.id, firstDate: '2027-05-01', grantedTier: 'SPARK', tenantIds: [org.tenantId] });
+      .send({ sourceEventId: template.body.data.id, firstDate: '2027-05-01', grantedTier: 'FREE', tenantIds: [org.tenantId] });
     expect(res.status).toBe(201);
     const copy = await prisma.event.findUniqueOrThrow({ where: { id: res.body.data.recipients[0].eventId } });
     expect(copy.hostName).toBe((await prisma.tenant.findUniqueOrThrow({ where: { id: org.tenantId } })).name);

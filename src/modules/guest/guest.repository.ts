@@ -1,7 +1,9 @@
 import crypto from 'crypto';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { type UpdateGuestDto } from './guest.types.js';
+import { GUEST_TICKET_ORDERS_INCLUDE } from './guest-export.util.js';
 import { type DeliveryMethod, type Prisma } from '@prisma/client';
+import { NOT_PURCHASE_CREATED } from '../ticket-order/buyer-guest-where.util.js';
 
 // Guest has no tenantId column of its own — ownership is transitive
 // through its direct eventId -> Event -> tenantId. Repository methods
@@ -64,6 +66,9 @@ export const guestRepository = {
         eventId,
         ...(includeArchived ? {} : { isArchived: false }),
       },
+      // A buyer-guest's tickets, for their labels (Ticket 9, Round C; the
+      // admin console and the export have had them since Round B, D12).
+      include: { ticketOrders: GUEST_TICKET_ORDERS_INCLUDE },
       orderBy: { createdAt: 'desc' },
     }),
 
@@ -94,8 +99,10 @@ export const guestRepository = {
   // the organiser opted into; a guest declaring a plus-one at RSVP time is
   // not a choice the organiser made, and shouldn't be able to push them
   // over a limit they'd then have to upgrade or prune guests to fix.
+  // Nor does a guest a ticket purchase created (decision D1, Ticket 9
+  // Round A): tickets never count toward the plan's guest limit.
   countForEvent: (eventId: string, tx?: Prisma.TransactionClient) =>
-    (tx ?? prisma).guest.count({ where: { eventId, isArchived: false, hostGuestId: null } }),
+    (tx ?? prisma).guest.count({ where: { eventId, isArchived: false, hostGuestId: null, ...NOT_PURCHASE_CREATED } }),
 
   // Serialises everything an organiser does that adds live guests to one
   // event (add, import, restore): the plan's limit and the ceiling are only
@@ -122,9 +129,11 @@ export const guestRepository = {
     }),
 
   // Every live guest, plus-ones included: what the hard guest ceiling
-  // (guest-ceiling.util.ts) counts, unlike countForEvent above.
+  // (guest-ceiling.util.ts) counts, unlike countForEvent above. Except a
+  // guest a ticket purchase created: the ceiling counts the ticket types'
+  // quantities instead (guest-ceiling.util.ts's countTowardsCeiling).
   countAllForEvent: (eventId: string, tx?: Prisma.TransactionClient) =>
-    (tx ?? prisma).guest.count({ where: { eventId, isArchived: false } }),
+    (tx ?? prisma).guest.count({ where: { eventId, isArchived: false, ...NOT_PURCHASE_CREATED } }),
 
   // Feeds guest-export.util.ts — every non-archived guest (primary AND
   // plus-one, both live in this same table) with everything a row needs:
@@ -147,6 +156,8 @@ export const guestRepository = {
             rsvpResponses: true,
           },
         },
+        // A buyer-guest's tickets, for their labels (Ticket 9, Round B, D12).
+        ticketOrders: GUEST_TICKET_ORDERS_INCLUDE,
       },
       orderBy: { createdAt: 'asc' },
     }),

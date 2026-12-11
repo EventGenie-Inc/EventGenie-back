@@ -254,7 +254,7 @@ export const memoryHubService = {
   // all. See the batch report for the full list of what changed.
 
   // The tier check here (not on getById below) is the "does this
-  // organiser's plan even have Memory Hub" entry point — Spark has no
+  // organiser's plan even have Memory Hub" entry point — Free has no
   // Memory Hub at all, and this says so clearly rather than handing
   // back a technically-real-but-useless hub (the row exists regardless,
   // created automatically with every event, so upgrading later needs

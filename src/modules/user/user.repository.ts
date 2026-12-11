@@ -44,8 +44,8 @@ export const userRepository = {
       where: { email, isArchived: false },
     }),
 
-  create: (data: CreateUserDto) =>
-    prisma.user.create({
+  create: (data: CreateUserDto, tx: Tx = prisma) =>
+    tx.user.create({
       data: {
         firebaseUid: data.firebaseUid,
         email: data.email,
@@ -98,8 +98,8 @@ export const userRepository = {
       where: { tenantId, role, isActive: true, isArchived: false, id: { not: excludeUserId } },
     }),
 
-  reactivate: (id: string) =>
-    prisma.user.update({
+  reactivate: (id: string, tx: Tx = prisma) =>
+    tx.user.update({
       where: { id },
       data: { isArchived: false, isActive: true },
     }),

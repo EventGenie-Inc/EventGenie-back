@@ -12,6 +12,12 @@
 --  should do. Nothing here or there is run by the app or by an agent.
 --
 --    psql "$PROD_DATABASE_URL" -f scripts/sql/payments-cutover-1-check.sql
+--
+--  Ticket 14, Round 2: the free plan is FREE (renamed from SPARK in
+--  place; SPARK is now the paid Spark plan). Run this only on a database
+--  that has the Round 2 migrations (20261209190000_ticket_14_rename_spark_to_free
+--  and after). Before them FREE isn't a value and the script stops with an
+--  error rather than giving wrong lists.
 -- ─────────────────────────────────────────
 
 BEGIN TRANSACTION READ ONLY;
@@ -34,7 +40,7 @@ ORDER BY "name";
 --    the tier a test payment gave them. Decide per tenant in step 2.
 SELECT "id", "name", "subscriptionTier", "subscriptionPeriod", "paystackSubscriptionCode", "customTierId"
 FROM "Tenant"
-WHERE "subscriptionTier" <> 'SPARK' AND "paystackSubscriptionCode" IS NOT NULL
+WHERE "subscriptionTier" <> 'FREE' AND "paystackSubscriptionCode" IS NOT NULL
 ORDER BY "name";
 
 -- 3. Tenants with a payout subaccount (test-mode codes): must re-onboard in

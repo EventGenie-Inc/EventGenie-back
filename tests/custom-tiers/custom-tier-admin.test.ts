@@ -26,7 +26,7 @@ const asSuper = () => headersFor(superAdmin);
 const newTenant = async () => {
   const tenant = await createTenant();
   tenantIds.push(tenant.id);
-  await prisma.tenant.update({ where: { id: tenant.id }, data: { subscriptionTier: 'SPARK' } });
+  await prisma.tenant.update({ where: { id: tenant.id }, data: { subscriptionTier: 'FREE' } });
   const admin = await createActor('TENANT_ADMIN', tenant.id);
   return { tenantId: tenant.id, email: tenant.email, admin };
 };
@@ -114,7 +114,7 @@ describe('assigning a custom tier', () => {
     expect(off.status).toBe(200);
     const me = await request(app).get('/api/tenants/me').set(headersFor(a.admin));
     expect(me.body.data.customTier).toBeNull();
-    expect(me.body.data.planSettings.maxEvents).toBe(1); // Spark
+    expect(me.body.data.planSettings.maxEvents).toBe(1); // Free
   });
 
   it('refuses an end date in the past', async () => {
@@ -167,7 +167,7 @@ describe('assigning a custom tier', () => {
     const confirmed = await assign(tenantId, { customTierId: tier.id, confirmSubscriptionCancelled: true });
     expect(confirmed.status).toBe(200);
     const after = (await prisma.tenant.findUnique({ where: { id: tenantId } }))!;
-    expect(after).toMatchObject({ customTierId: tier.id, subscriptionTier: 'SPARK', paystackSubscriptionCode: null, subscriptionPeriod: null });
+    expect(after).toMatchObject({ customTierId: tier.id, subscriptionTier: 'FREE', paystackSubscriptionCode: null, subscriptionPeriod: null });
   });
 
   it('a subscription already cancelled at period end does not block it', async () => {
@@ -181,7 +181,7 @@ describe('assigning a custom tier', () => {
     expect((await assign(tenantId, { customTierId: tier.id })).status).toBe(200);
   });
 
-  it('new sign-ups stay on Spark: a tenant created as usual has no custom tier', async () => {
+  it('new sign-ups stay on Free: a tenant created as usual has no custom tier', async () => {
     const { admin } = await newTenant();
     const me = await request(app).get('/api/tenants/me').set(headersFor(admin));
     expect(me.body.data.customTier).toBeNull();
@@ -195,7 +195,9 @@ describe('custom tiers are never offered for purchase', () => {
     const { admin } = await newTenant();
     const res = await request(app).get('/api/subscriptions/plans').set(headersFor(admin));
     expect(res.status).toBe(200);
-    expect(Object.keys(res.body.data.prices).sort()).toEqual(['CELEBRATE', 'ELEVATE', 'SPARK']);
+    // Ticket 14 Round 2: the standard tiers are FREE, SPARK, CELEBRATE and ELEVATE.
+    expect(Object.keys(res.body.data.prices).sort()).toEqual(['CELEBRATE', 'ELEVATE', 'FREE', 'SPARK']);
+    expect(Object.keys(res.body.data.offered).sort()).toEqual(['CELEBRATE', 'ELEVATE', 'SPARK']);
     expect(JSON.stringify(res.body)).not.toContain(tier.name);
     expect(JSON.stringify(res.body)).not.toContain(tier.id);
   });
@@ -205,7 +207,7 @@ describe('custom tiers are never offered for purchase', () => {
     customTierIds.push(tier.id);
     const { tenantId, admin } = await newTenant();
     const init = vi.spyOn(paystackClient, 'initializeTransaction');
-    for (const body of [{ tier: tier.id, period: 'MONTHLY' }, { tier: tier.name, period: 'MONTHLY' }, { tier: 'SPARK', period: 'MONTHLY' }]) {
+    for (const body of [{ tier: tier.id, period: 'MONTHLY' }, { tier: tier.name, period: 'MONTHLY' }, { tier: 'FREE', period: 'MONTHLY' }]) {
       const res = await request(app).post('/api/subscriptions/subscribe').set(headersFor(admin)).send(body);
       expect(res.status).toBe(422);
       expect(res.body.code).toBe('SUBSCRIPTION_PLAN_UNKNOWN');
@@ -232,7 +234,7 @@ describe('the tenant is emailed 7 days before its custom tier ends', () => {
     const mail = sentEmails().filter((m) => m.to === soon.email);
     expect(mail).toHaveLength(1);
     expect(mail[0]!.subject).toContain(`Your ${tier.name} plan ends on`);
-    expect(mail[0]!.text).toContain('Spark');
+    expect(mail[0]!.text).toContain('Free');
     expect(sentEmails().some((m) => m.to === later.email)).toBe(false);
 
     const second = await customTierEndingService.sweep(new Date(), { tenantIds: [soon.tenantId, later.tenantId] });

@@ -134,11 +134,11 @@ describe('tier limits', () => {
   it('all four refuse a decimal or negative with 422; blank sets unlimited', async () => {
     actingAs = superAdmin;
     // The test database may hold no tier configs (the seed never runs
-    // there): make a SPARK row for this test if there isn't one, and put
+    // there): make a FREE row for this test if there isn't one, and put
     // back exactly what was there afterwards.
-    const existing = await prisma.subscriptionTierConfig.findUnique({ where: { tier: 'SPARK' } });
+    const existing = await prisma.subscriptionTierConfig.findUnique({ where: { tier: 'FREE' } });
     const before =
-      existing ?? (await prisma.subscriptionTierConfig.create({ data: { tier: 'SPARK', maxEvents: 3, maxGuestsPerEvent: 100, maxSmsPerMonth: 0, maxVendorSpaces: 0 } }));
+      existing ?? (await prisma.subscriptionTierConfig.create({ data: { tier: 'FREE', maxEvents: 3, maxGuestsPerEvent: 100, maxSmsPerMonth: 0, maxVendorSpaces: 0 } }));
     const labels = {
       maxEvents: 'Max events',
       maxGuestsPerEvent: 'Max guests / event',
@@ -148,22 +148,22 @@ describe('tier limits', () => {
     try {
       for (const [field, label] of Object.entries(labels)) {
         for (const value of [1.5, -1]) {
-          const res = await request(app).put('/api/subscription-tiers/SPARK').set(superHeaders).send({ [field]: value });
+          const res = await request(app).put('/api/subscription-tiers/FREE').set(superHeaders).send({ [field]: value });
           expect(res.status, `${field}=${value}`).toBe(422);
           expect(res.body.message).toBe(`Enter a whole number of 0 or more for ${label}, or leave it blank for unlimited.`);
         }
       }
-      expect(await prisma.subscriptionTierConfig.findUniqueOrThrow({ where: { tier: 'SPARK' } })).toEqual(before);
+      expect(await prisma.subscriptionTierConfig.findUniqueOrThrow({ where: { tier: 'FREE' } })).toEqual(before);
 
-      const blank = await request(app).put('/api/subscription-tiers/SPARK').set(superHeaders).send({ maxEvents: '  ' });
+      const blank = await request(app).put('/api/subscription-tiers/FREE').set(superHeaders).send({ maxEvents: '  ' });
       expect(blank.status).toBe(200);
       expect(blank.body.data.maxEvents).toBeNull();
     } finally {
       if (!existing) {
-        await prisma.subscriptionTierConfig.delete({ where: { tier: 'SPARK' } });
+        await prisma.subscriptionTierConfig.delete({ where: { tier: 'FREE' } });
       } else {
         await prisma.subscriptionTierConfig.update({
-          where: { tier: 'SPARK' },
+          where: { tier: 'FREE' },
           data: {
             maxEvents: before.maxEvents,
             maxGuestsPerEvent: before.maxGuestsPerEvent,

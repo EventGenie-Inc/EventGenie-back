@@ -248,12 +248,13 @@ describe('restoring', () => {
     expect((await prisma.memoryItem.findUniqueOrThrow({ where: { id: photo.id } })).isArchived).toBe(true);
   });
 
-  it("respects the plan's event limit with EVENT_LIMIT_REACHED, as creating does", async () => {
+  it("respects the plan's event limit with EVENT_LIMIT_REACHED, as publishing does", async () => {
     const tenant = await createTenant();
     tenantIds.push(tenant.id);
     const admin = await createActor('TENANT_ADMIN', tenant.id);
-    await newEvent(tenant.id, admin.id); // live
-    const ev = await newEvent(tenant.id, admin.id);
+    // Both published with a day ahead: active (Ticket 14, Round 3).
+    await newEvent(tenant.id, admin.id, { daysAgo: -10 }); // live
+    const ev = await newEvent(tenant.id, admin.id, { daysAgo: -10 });
     await archivedDaysAgo(ev, 1);
 
     eventLimit = 1;
@@ -272,9 +273,9 @@ describe('restoring', () => {
     expect(launch.body.message).not.toMatch(/plan/i);
     vi.stubEnv('FEATURES_DISABLED', '');
 
-    const create = await request(app).post('/api/events').set(headersFor(admin)).send({ name: 'One too many', hostName: 'Host' });
-    expect(create.status).toBe(403);
-    expect(create.body.code).toBe('EVENT_LIMIT_REACHED');
+    // A draft can still be created at the limit (Ticket 14, Round 3).
+    const create = await request(app).post('/api/events').set(headersFor(admin)).send({ name: 'A draft at the limit', hostName: 'Host' });
+    expect(create.status).toBe(201);
 
     eventLimit = 2;
     expect((await restoreViaApi(ev)).status).toBe(200);

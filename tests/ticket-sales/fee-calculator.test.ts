@@ -48,6 +48,7 @@ describe('the worked example', () => {
       unitPriceCents: 20_000,
       quantity: 1,
       subtotalCents: 20_000,
+      commissionBps: 200,
       commissionCents: 400,
       platformFixedFeeCents: 0,
       processingFeeCents: 824,
@@ -59,10 +60,69 @@ describe('the worked example', () => {
     expect(paystackFeeCents(21_224, DEFAULTS)).toBe(824);
   });
 
-  it('reads the same values from the environment by default (PLATFORM_COMMISSION_PERCENT 2, Paystack 2.9% + R1 + 15% VAT)', () => {
-    vi.stubEnv('PLATFORM_COMMISSION_PERCENT', '2');
-    expect(getTicketFeeConfig()).toEqual(DEFAULTS);
-    expect(calculateTicketOrderFees({ unitPriceCents: 20_000, quantity: 1 }).totalCents).toBe(21_224);
+  it("reads Paystack's fee from the environment by default (2.9% + R1 + 15% VAT); the commission is the caller's", () => {
+    expect(getTicketFeeConfig(200)).toEqual(DEFAULTS);
+    expect(calculateTicketOrderFees({ unitPriceCents: 20_000, quantity: 1 }, getTicketFeeConfig(200)).totalCents).toBe(21_224);
+  });
+});
+
+// ─────────────────────────────────────────
+//  THE PLAN'S RATE (Ticket 9, Round A2): 0, 2% and 5% on prices with odd
+//  cents. The expected numbers were worked out by a separate brute force
+//  (the smallest T with T − Paystack's fee ≥ subtotal + commission, the
+//  commission rounded half up), not by the calculator.
+// ─────────────────────────────────────────
+describe('commission rates of 0, 200 and 500 basis points', () => {
+  // [bps, subtotal, commission, guest total]
+  const CASES: [number, number, number, number][] = [
+    [0, 1_001, 0, 1_156],
+    [0, 12_345, 0, 12_891],
+    [0, 99_999, 0, 103_569],
+    [200, 1_001, 20, 1_177], // 20.02 → 20
+    [200, 12_345, 247, 13_147], // 246.9 → 247
+    [200, 20_000, 400, 21_224], // the worked example
+    [200, 99_999, 2_000, 105_638], // 1999.98 → 2000
+    [500, 1_099, 55, 1_314], // 54.95 → 55: half up
+    [500, 12_345, 617, 13_529], // 617.25 → 617
+    [500, 333_333, 16_667, 362_195], // 16666.65 → 16667
+  ];
+
+  it.each(CASES)('%i bps on %i cents: commission %i, the guest pays %i, the organiser the full price', (bps, subtotal, commission, total) => {
+    const f = calculateTicketOrderFees({ unitPriceCents: subtotal, quantity: 1 }, { ...DEFAULTS, commissionBasisPoints: bps });
+    expect(f.commissionBps).toBe(bps);
+    // The guest's all-in total.
+    expect(f.totalCents).toBe(total);
+    // The organiser's full ticket price, untouched by the rate.
+    expect(f.organiserShareCents).toBe(subtotal);
+    expect(f.totalCents - f.transactionChargeCents).toBe(subtotal);
+    // e-velope's share: its commission, plus the processing it passes on.
+    expect(f.commissionCents).toBe(commission);
+    expect(f.transactionChargeCents).toBe(total - subtotal);
+    expect(f.processingFeeCents).toBe(total - subtotal - commission);
+    expect(f.totalCents - paystackFeeCents(f.totalCents, DEFAULTS) - subtotal).toBeGreaterThanOrEqual(commission);
+  });
+
+  it('a higher rate never costs the organiser anything, only the guest', () => {
+    const at = (bps: number) => calculateTicketOrderFees({ unitPriceCents: 12_345, quantity: 3 }, { ...DEFAULTS, commissionBasisPoints: bps });
+    expect(at(0).organiserShareCents).toBe(37_035);
+    expect(at(500).organiserShareCents).toBe(37_035);
+    expect(at(500).totalCents).toBeGreaterThan(at(200).totalCents);
+    expect(at(200).totalCents).toBeGreaterThan(at(0).totalCents);
+  });
+
+  it('getTicketFeeConfig refuses a rate outside 0 to 1000 or not whole', () => {
+    for (const bad of [-1, 1_001, 2.5, Number.NaN]) expect(() => getTicketFeeConfig(bad)).toThrow(/0 to 1000/);
+    expect(getTicketFeeConfig(0).commissionBasisPoints).toBe(0);
+    expect(getTicketFeeConfig(1_000).commissionBasisPoints).toBe(1_000);
+  });
+
+  it('PLATFORM_COMMISSION_PERCENT is ignored: the rate passed in is the rate used', () => {
+    vi.stubEnv('PLATFORM_COMMISSION_PERCENT', '7');
+    expect(getTicketFeeConfig(200).commissionBasisPoints).toBe(200);
+    expect(calculateTicketOrderFees({ unitPriceCents: 20_000, quantity: 1 }, getTicketFeeConfig(200)).totalCents).toBe(21_224);
+    // Unset or malformed, nothing fails either.
+    vi.stubEnv('PLATFORM_COMMISSION_PERCENT', 'garbage');
+    expect(getTicketFeeConfig(500).commissionBasisPoints).toBe(500);
   });
 });
 
@@ -120,11 +180,10 @@ describe('the order is grossed up as a whole', () => {
 
 describe('configuration', () => {
   it('PLATFORM_TICKET_FIXED_FEE_CENTS is added once per order, on top of the commission, and grossed up', () => {
-    vi.stubEnv('PLATFORM_COMMISSION_PERCENT', '2');
     vi.stubEnv('PLATFORM_TICKET_FIXED_FEE_CENTS', '500');
-    const config = getTicketFeeConfig();
+    const config = getTicketFeeConfig(200);
     expect(config.platformFixedFeeCents).toBe(500);
-    const withFee = calculateTicketOrderFees({ unitPriceCents: 20_000, quantity: 3 });
+    const withFee = calculateTicketOrderFees({ unitPriceCents: 20_000, quantity: 3 }, config);
     const without = calculateTicketOrderFees({ unitPriceCents: 20_000, quantity: 3 }, DEFAULTS);
     expect(withFee.platformFixedFeeCents).toBe(500);
     expect(withFee.organiserShareCents).toBe(60_000);
@@ -134,25 +193,23 @@ describe('configuration', () => {
   });
 
   it("Paystack's percentage, flat fee and VAT are configuration", () => {
-    vi.stubEnv('PLATFORM_COMMISSION_PERCENT', '2');
     vi.stubEnv('PAYSTACK_LOCAL_CARD_FEE_PERCENT', '3.5');
     vi.stubEnv('PAYSTACK_LOCAL_CARD_FLAT_FEE_CENTS', '200');
     vi.stubEnv('PAYSTACK_FEE_VAT_PERCENT', '0');
-    const config = getTicketFeeConfig();
+    const config = getTicketFeeConfig(200);
     expect(config).toMatchObject({ paystackFeeBasisPoints: 350, paystackFlatFeeCents: 200, paystackVatBasisPoints: 0 });
-    const f = calculateTicketOrderFees({ unitPriceCents: 20_000, quantity: 1 });
+    const f = calculateTicketOrderFees({ unitPriceCents: 20_000, quantity: 1 }, config);
     // 21348 − (⌈747.18⌉ + 200) = 20400.
     expect(f.totalCents).toBe(21_348);
     expect(f.organiserShareCents).toBe(20_000);
   });
 
   it('a malformed setting stops the calculation rather than guessing', () => {
-    vi.stubEnv('PLATFORM_COMMISSION_PERCENT', '2');
     vi.stubEnv('PLATFORM_TICKET_FIXED_FEE_CENTS', '5.5');
-    expect(() => getTicketFeeConfig()).toThrow(/PLATFORM_TICKET_FIXED_FEE_CENTS/);
+    expect(() => getTicketFeeConfig(200)).toThrow(/PLATFORM_TICKET_FIXED_FEE_CENTS/);
     vi.stubEnv('PLATFORM_TICKET_FIXED_FEE_CENTS', '0');
     vi.stubEnv('PAYSTACK_LOCAL_CARD_FEE_PERCENT', '2.9%');
-    expect(() => getTicketFeeConfig()).toThrow(/PAYSTACK_LOCAL_CARD_FEE_PERCENT/);
+    expect(() => getTicketFeeConfig(200)).toThrow(/PAYSTACK_LOCAL_CARD_FEE_PERCENT/);
   });
 
   it('refuses a price or quantity that is not whole', () => {

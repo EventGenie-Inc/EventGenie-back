@@ -56,9 +56,9 @@ export const centsToDecimalString = (cents: number): string => {
 
 // Integer-safe application of a basis-point rate (1% = 100 basis
 // points) to a cents amount — e.g. commission = applyBasisPoints(
-// ticketPriceCents, getPlatformCommissionBasisPoints() ). basisPoints
-// itself is parsed from configuration as an integer in
-// payments.config.ts (never a float percent multiplied in directly),
+// ticketPriceCents, plan.ticketCommissionBps ). basisPoints
+// itself is an integer plan setting (ticket-commission.util.ts)
+// (never a float percent multiplied in directly),
 // so the only rounding step anywhere in this computation is the single,
 // unavoidable one below — not a compounding one.
 export const applyBasisPoints = (amountCents: number, basisPoints: number): number =>

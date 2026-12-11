@@ -28,6 +28,8 @@ import {
 } from '../event-day/event-day-validation.util.js';
 import { resolveTicketType, toStoredTicketType } from '../ticket/ticket-validation.util.js';
 import { ticketRepository } from '../ticket/ticket.repository.js';
+import { guestRepository } from '../guest/guest.repository.js';
+import { assertTicketQuantityWithinCeiling } from '../guest/guest-ceiling.util.js';
 import { ticketSalesCounts } from '../ticket/ticket-sales-count.util.js';
 import { ticketHasSalesError } from '../ticket/ticket.service.js';
 import { assertDaysRemovable } from '../ticket/ticket-day-guard.util.js';
@@ -261,6 +263,17 @@ const planTickets = async (eventId: string, resultingDays: ResultingDay[], input
   plan.archives = removedRows(saved, input);
   const withSales = saved.find((t) => plan.archives.includes(t.id) && (counts.get(t.id)?.sold ?? 0) > 0);
   if (withSales) throw ticketHasSalesError(withSales.name);
+  // The safety cap at setup (decision D1, guest-ceiling.util.ts): judged on
+  // the types this save leaves, refused only if it raises the total. Here
+  // for its place among the other refusals; judged again inside the write,
+  // under the event's row lock (D8, event-full-update.repository.ts).
+  const before = saved.reduce((sum, t) => sum + (t.totalQuantity ?? 0), 0);
+  const after =
+    saved
+      .filter((t) => !plan.archives.includes(t.id))
+      .reduce((sum, t) => sum + ((plan.updates.find((u) => u.id === t.id)?.data.totalQuantity ?? t.totalQuantity) ?? 0), 0) +
+    plan.creates.reduce((sum, t) => sum + (t.totalQuantity ?? 0), 0);
+  if (after > before) assertTicketQuantityWithinCeiling(await guestRepository.countAllForEvent(eventId), before, after);
   return plan;
 };
 

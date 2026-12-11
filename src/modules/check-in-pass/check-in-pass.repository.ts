@@ -22,6 +22,8 @@ const partySelect = {
   isArchived: true,
   pendingApproval: true,
   registrationDeclinedAt: true,
+  // A purchase-created guest holds tickets, never RSVP passes (check-in-pass-kinds.ts).
+  source: true,
   invites: {
     where: { isArchived: false },
     select: { status: true, attendances: { select: { eventDayId: true } } },
@@ -104,7 +106,7 @@ export const checkInPassRepository = {
   ): Promise<RsvpParty | null> => {
     const guest = await tx.guest.findUnique({
       where: { id: guestId },
-      select: { id: true, eventId: true, firstName: true, surname: true, isArchived: true, pendingApproval: true, registrationDeclinedAt: true },
+      select: { id: true, eventId: true, firstName: true, surname: true, isArchived: true, pendingApproval: true, registrationDeclinedAt: true, source: true },
     });
     if (!guest) return null;
     const plusOnes = await tx.guest.findMany({

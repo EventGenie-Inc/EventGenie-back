@@ -97,7 +97,7 @@ const setup = async () => {
   return { tenant, organiser, draftEvent, publish, materialize };
 };
 
-// SPARK, the fixture tenant's plan, allows neither PUBLIC nor PAID, so with
+// FREE, the fixture tenant's plan, allows neither PUBLIC nor PAID, so with
 // the flag ON these get the plan's 403. With it OFF they must get the 422
 // instead: the flag is checked first, and no upgrade pitch for a feature
 // that isn't on offer reaches the tenant.

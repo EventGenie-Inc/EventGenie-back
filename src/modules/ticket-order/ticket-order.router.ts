@@ -26,6 +26,23 @@ router.post('/checkout', ticketCheckoutIpLimiter, ticketCheckoutEmailLimiter, as
   } catch (err) { next(err); }
 });
 
+// POST /api/ticket-orders/quote { shareToken, items }: the cart's exact
+// all-in total (Ticket 9, Round B). Nothing is held.
+router.post('/quote', ticketCheckoutIpLimiter, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.status(200).json({ status: 'ok', data: await ticketOrderService.quote(req.body ?? {}) });
+  } catch (err) { next(err); }
+});
+
+// GET /api/ticket-orders/refund-policy?ref=RP-…: the policy an order was
+// sold under (Ticket 9, Round B), for the link on each ticket. By the
+// order's policy reference only: never a value that can admit someone.
+router.get('/refund-policy', ticketOrderIpLimiter, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.status(200).json({ status: 'ok', data: await ticketOrderService.refundPolicy(req.query['ref']) });
+  } catch (err) { next(err); }
+});
+
 // POST /api/ticket-orders/status { token, refresh? }
 router.post('/status', ticketOrderIpLimiter, ticketOrderTokenLimiter, async (req: Request, res: Response, next: NextFunction) => {
   try {

@@ -1,0 +1,11 @@
+-- Ticket 14, Round 2 (a): the free plan is renamed from SPARK to FREE
+-- (decision D-R2, Levy, 9 Dec). See docs/changelog/2026-12-09-1821-ticket-14-round-2.md.
+--
+-- RENAME VALUE changes the label only: every row holding the value (tenants,
+-- pending tiers, the SPARK settings row, grants and granted events) reads FREE
+-- from now on, with nothing else changed. Column defaults point at the value,
+-- so Tenant.subscriptionTier's default becomes FREE too.
+--
+-- Stored text that says SPARK (audit history, ledger payloads such as
+-- SETTLED_ON_SPARK) is history and is not rewritten.
+ALTER TYPE "SubscriptionTier" RENAME VALUE 'SPARK' TO 'FREE';

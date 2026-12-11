@@ -9,7 +9,9 @@ import { fakeCloudinary } from '../helpers/fake-cloudinary.js';
 import { sentEmails, clearSentEmails } from '../helpers/sent-emails.js';
 import { fakeSms } from '../helpers/fake-sms.js';
 import { subscriptionTierConfigRepository } from '../../src/modules/subscription-tier-config/subscription-tier-config.repository.js';
+import { saveTierConfigs, writeTierConfig } from '../helpers/tier-config.js';
 import { guestRepository } from '../../src/modules/guest/guest.repository.js';
+import { eventRepository } from '../../src/modules/event/event.repository.js';
 import { addLeftoverTemplateDesign } from '../helpers/design-card.js';
 
 // ─────────────────────────────────────────
@@ -19,8 +21,8 @@ import { addLeftoverTemplateDesign } from '../helpers/design-card.js';
 //  moved by the same number of days, its own cover and design files, and
 //  guests only when asked (never their replies). Invitations, RSVPs,
 //  check-ins, media, documents, tickets, passes, reminders, short links,
-//  share tokens and feedback stay behind. It counts against the plan's
-//  event limit under the creation lock, and is all or nothing.
+//  share tokens and feedback stay behind. A draft never counts against the
+//  plan's event limit (Ticket 14, Round 3). It is all or nothing.
 // ─────────────────────────────────────────
 
 let admin: Actor;
@@ -28,7 +30,14 @@ let member: Actor;
 let tenantId: string;
 const tenantIds: string[] = [];
 
+// withLimits lays its limits over the real ELEVATE row, so there must be one:
+// written as the no-row fallback reads (nothing else changes), and put back
+// as found after.
+let restoreTiers: () => Promise<void> = async () => undefined;
+
 beforeAll(async () => {
+  restoreTiers = await saveTierConfigs(['ELEVATE']);
+  await writeTierConfig('ELEVATE');
   const tenant = await createTenant();
   tenantId = tenant.id;
   tenantIds.push(tenantId);
@@ -48,6 +57,7 @@ afterAll(async () => {
   await prisma.event.updateMany({ where: { id: { in: eventIds } }, data: { coverFileId: null } });
   await prisma.storedFile.deleteMany({ where: { tenantId: { in: tenantIds } } });
   await deleteTenantsDeep(tenantIds);
+  await restoreTiers();
 }, 120_000);
 
 beforeEach(() => {
@@ -454,35 +464,21 @@ describe('guests', () => {
 });
 
 describe('the plan\'s event limit', () => {
-  it('refuses with EVENT_LIMIT_REACHED, creating and copying nothing', async () => {
+  // Ticket 14, Round 3: a duplicate is a draft, and drafts never count, so
+  // it is never refused for the event limit (checked when it's published).
+  it('a duplicate at the limit (even 0) is made, as a draft, and counts nothing', async () => {
     const source = await buildSource();
-    const active = await prisma.event.count({ where: { tenantId, isArchived: false, eventPass: null } });
-    withLimits({ maxEvents: active });
-    const name = `Over the limit ${randomUUID()}`;
-    const res = await duplicate(source.event.id, { name, firstDate: NEW_FIRST });
-    expect(res.status).toBe(403);
-    expect(res.body.code).toBe('EVENT_LIMIT_REACHED');
-    expect(await prisma.event.count({ where: { name } })).toBe(0);
-    expect(fakeCloudinary.callsTo('upload')).toEqual([]);
-  }, 60_000);
-
-  it('two duplicates at once with room for one: exactly one is created (checked under the creation lock)', async () => {
-    const source = await buildSource();
-    const active = await prisma.event.count({ where: { tenantId, isArchived: false, eventPass: null } });
-    withLimits({ maxEvents: active + 1 });
+    withLimits({ maxEvents: 0 });
+    const before = await eventRepository.countActive(tenantId);
     const tag = randomUUID();
     const results = await Promise.all([
-      duplicate(source.event.id, { name: `Race A ${tag}`, firstDate: NEW_FIRST }),
-      duplicate(source.event.id, { name: `Race B ${tag}`, firstDate: NEW_FIRST }),
+      duplicate(source.event.id, { name: `Copy A ${tag}`, firstDate: NEW_FIRST }),
+      duplicate(source.event.id, { name: `Copy B ${tag}`, firstDate: NEW_FIRST }),
     ]);
-    expect(results.map((r) => r.status).sort()).toEqual([201, 403]);
-    expect(results.find((r) => r.status === 403)!.body.code).toBe('EVENT_LIMIT_REACHED');
-    expect(await prisma.event.count({ where: { name: { contains: tag } } })).toBe(1);
-    // The loser's copied files are requested for deletion.
-    const loserFiles = await prisma.storedFile.findMany({
-      where: { tenantId, eventId: null, kind: { in: ['COVER', 'INVITATION_DESIGN'] }, uploadedByUserId: admin.id, status: { in: ['SIGNED', 'UPLOADED'] } },
-    });
-    expect(loserFiles).toEqual([]);
+    expect(results.map((r) => r.status)).toEqual([201, 201]);
+    const copies = await prisma.event.findMany({ where: { name: { contains: tag } } });
+    expect(copies.map((c) => c.status)).toEqual(['DRAFT', 'DRAFT']);
+    expect(await eventRepository.countActive(tenantId)).toBe(before);
   }, 60_000);
 });
 

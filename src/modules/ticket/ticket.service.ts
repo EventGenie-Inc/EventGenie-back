@@ -1,5 +1,6 @@
-import { type PlatformRole } from '@prisma/client';
-import prisma from '../../shared/prisma/prisma.client.js';
+import { type PlatformRole, type Prisma } from '@prisma/client';
+import { guestRepository } from '../guest/guest.repository.js';
+import { assertTicketQuantityWithinCeiling, ticketQuantityTotal } from '../guest/guest-ceiling.util.js';
 import { ticketRepository, type TicketRow } from './ticket.repository.js';
 import { type TicketTypeInput, type TicketTypeView } from './ticket.types.js';
 import { resolveTicketType, toStoredTicketType, TICKET_ERROR_CODES } from './ticket-validation.util.js';
@@ -52,6 +53,21 @@ export const toTicketTypeView = (row: TicketRow, count: TicketSalesCount): Ticke
 
 const viewOf = async (row: TicketRow): Promise<TicketTypeView> => toTicketTypeView(row, await ticketSalesCount(row.id));
 
+// The safety cap at setup (decision D1, guest-ceiling.util.ts): a write that
+// raises the event's total ticket quantity must leave guests + tickets
+// within it. Under the event's row lock (the one guest additions take), so
+// two saves, or a save and a guest import, can't both pass.
+const withTicketCeilingCheck = <T>(
+  eventId: string,
+  totalAfter: (before: number) => number,
+  write: (tx: Prisma.TransactionClient) => Promise<T>
+): Promise<T> =>
+  guestRepository.withEventGuestLock(eventId, async (tx) => {
+    const before = await ticketQuantityTotal(eventId, tx);
+    assertTicketQuantityWithinCeiling(await guestRepository.countAllForEvent(eventId, tx), before, totalAfter(before));
+    return write(tx);
+  });
+
 export const ticketService = {
 
   // The list, and capacityWarnings: each day (by date) whose venue capacity
@@ -87,7 +103,9 @@ export const ticketService = {
       sold: 0,
       nextSortOrder: await ticketRepository.nextSortOrder(eventId),
     });
-    return viewOf(await ticketRepository.create(eventId, userId, write));
+    return viewOf(
+      await withTicketCeilingCheck(eventId, (before) => before + (write.totalQuantity ?? 0), (tx) => ticketRepository.create(eventId, userId, write, tx))
+    );
   },
 
   // A change re-checks the whole type; one that changes nothing saves as is
@@ -97,7 +115,13 @@ export const ticketService = {
     const { sold } = await ticketSalesCount(id);
     const { write, changed } = resolveTicketType(data ?? {}, toStoredTicketType(ticket), { eventDays: event.eventDays, sold, nextSortOrder: ticket.sortOrder });
     if (!changed) return viewOf(ticket);
-    return viewOf(await prisma.$transaction((tx) => ticketRepository.update(id, userId, write, tx)));
+    return viewOf(
+      await withTicketCeilingCheck(
+        eventId,
+        (before) => before - (ticket.totalQuantity ?? 0) + (write.totalQuantity ?? 0),
+        (tx) => ticketRepository.update(id, userId, write, tx)
+      )
+    );
   },
 
   // A type with sales can't be deleted, only hidden.

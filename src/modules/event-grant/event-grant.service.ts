@@ -70,7 +70,7 @@ const DELIVERY_LEASE_MS = 15 * 60 * 1000;
 export const EVENT_GRANT_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 const EVENT_GRANT_SWEEP_FIRST_RUN_DELAY_MS = 4 * 60 * 1000;
 const SWEEP_BATCH = 50;
-const STANDARD_TIERS: readonly SubscriptionTier[] = ['SPARK', 'CELEBRATE', 'ELEVATE'];
+const STANDARD_TIERS: readonly SubscriptionTier[] = ['FREE', 'CELEBRATE', 'ELEVATE'];
 
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -199,7 +199,7 @@ export const eventGrantService = {
     let grantedCustomTierId: string | null = null;
     if (hasTier) {
       if (typeof b.grantedTier !== 'string' || !STANDARD_TIERS.includes(b.grantedTier as SubscriptionTier)) {
-        throw new HttpError(422, 'grantedTier must be SPARK, CELEBRATE or ELEVATE.', CODES.PLAN_REQUIRED);
+        throw new HttpError(422, 'grantedTier must be FREE, CELEBRATE or ELEVATE.', CODES.PLAN_REQUIRED);
       }
       grantedTier = b.grantedTier as SubscriptionTier;
     } else {

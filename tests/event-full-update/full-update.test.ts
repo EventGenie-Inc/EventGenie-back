@@ -360,9 +360,9 @@ describe('one invalid part refuses the whole request and changes nothing', () =>
   }, 60000);
 
   it('a new custom question on a plan without them is the tier refusal, and nothing is written', async () => {
-    const saved = await prisma.subscriptionTierConfig.findUnique({ where: { tier: 'SPARK' } });
-    await prisma.subscriptionTierConfig.upsert({ where: { tier: 'SPARK' }, create: { tier: 'SPARK', customRsvpFieldsEnabled: false }, update: { customRsvpFieldsEnabled: false } });
-    await prisma.tenant.update({ where: { id: owner.tenantId! }, data: { subscriptionTier: 'SPARK' } });
+    const saved = await prisma.subscriptionTierConfig.findUnique({ where: { tier: 'FREE' } });
+    await prisma.subscriptionTierConfig.upsert({ where: { tier: 'FREE' }, create: { tier: 'FREE', customRsvpFieldsEnabled: false }, update: { customRsvpFieldsEnabled: false } });
+    await prisma.tenant.update({ where: { id: owner.tenantId! }, data: { subscriptionTier: 'FREE' } });
     try {
       const s = await seed();
       const before = await snapshot(s.eventId);
@@ -373,9 +373,9 @@ describe('one invalid part refuses the whole request and changes nothing', () =>
       await prisma.tenant.update({ where: { id: owner.tenantId! }, data: { subscriptionTier: 'ELEVATE' } });
       if (saved) {
         const { tier: _t, ...values } = saved;
-        await prisma.subscriptionTierConfig.upsert({ where: { tier: 'SPARK' }, create: saved, update: values });
+        await prisma.subscriptionTierConfig.upsert({ where: { tier: 'FREE' }, create: saved, update: values });
       } else {
-        await prisma.subscriptionTierConfig.deleteMany({ where: { tier: 'SPARK' } });
+        await prisma.subscriptionTierConfig.deleteMany({ where: { tier: 'FREE' } });
       }
     }
   }, 60000);

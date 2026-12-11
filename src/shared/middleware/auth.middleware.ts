@@ -58,8 +58,8 @@ declare global {
 //  person needs in order to accept use
 //  authenticateAllowingPendingTerms instead:
 //  /api/terms/* and GET /api/tenants/me.
-//  (/api/auth/* and /api/config/features
-//  never use either.) Fails closed: a new
+//  (/api/auth/* and /api/config/* never
+//  use either.) Fails closed: a new
 //  route gets the check unless it opts out.
 // ─────────────────────────────────────────
 const authenticateWith = (opts: { requireTerms: boolean }) => async (

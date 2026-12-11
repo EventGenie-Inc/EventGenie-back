@@ -32,28 +32,28 @@ import {
 //  - progress counts include texts.
 // ─────────────────────────────────────────
 
-let savedSpark: SubscriptionTierConfig | null = null;
+let savedFree: SubscriptionTierConfig | null = null;
 
 beforeAll(async () => {
-  // The fixtures' tenants are on SPARK; SMS on it, unlimited, for this file.
-  savedSpark = await prisma.subscriptionTierConfig.findUnique({ where: { tier: 'SPARK' } });
+  // The fixtures' tenants are on FREE; SMS on it, unlimited, for this file.
+  savedFree = await prisma.subscriptionTierConfig.findUnique({ where: { tier: 'FREE' } });
   await prisma.subscriptionTierConfig.upsert({
-    where: { tier: 'SPARK' },
-    create: { tier: 'SPARK', maxEvents: null, maxGuestsPerEvent: null, maxSmsPerMonth: null, maxVendorSpaces: null, smsEnabled: true },
+    where: { tier: 'FREE' },
+    create: { tier: 'FREE', maxEvents: null, maxGuestsPerEvent: null, maxSmsPerMonth: null, maxVendorSpaces: null, smsEnabled: true },
     update: { smsEnabled: true, maxSmsPerMonth: null },
   });
 });
 
 // Put back what was there; a row this file created goes (other tests read
-// a missing SPARK row as "no SMS").
+// a missing FREE row as "no SMS").
 afterAll(async () => {
-  if (savedSpark) {
+  if (savedFree) {
     await prisma.subscriptionTierConfig.update({
-      where: { tier: 'SPARK' },
-      data: { smsEnabled: savedSpark.smsEnabled, maxSmsPerMonth: savedSpark.maxSmsPerMonth },
+      where: { tier: 'FREE' },
+      data: { smsEnabled: savedFree.smsEnabled, maxSmsPerMonth: savedFree.maxSmsPerMonth },
     });
   } else {
-    await prisma.subscriptionTierConfig.deleteMany({ where: { tier: 'SPARK' } });
+    await prisma.subscriptionTierConfig.deleteMany({ where: { tier: 'FREE' } });
   }
 });
 

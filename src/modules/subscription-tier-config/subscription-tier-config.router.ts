@@ -21,7 +21,7 @@ router.get('/', async (_req: Request, res: Response, next: NextFunction) => {
 });
 
 // GET /api/subscription-tiers/:tier
-// tier param: SPARK | CELEBRATE | ELEVATE
+// tier param: FREE | SPARK | CELEBRATE | ELEVATE
 router.get('/:tier', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const tier = req.params['tier'] as SubscriptionTier;

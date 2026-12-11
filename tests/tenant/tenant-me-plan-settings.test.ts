@@ -13,10 +13,10 @@ import prisma from '../../src/shared/prisma/prisma.client.js';
 //  is left out.
 //
 //  The test database holds no tier configs unless a test writes them; this
-//  file puts SPARK and ELEVATE back as it found them.
+//  file puts FREE and ELEVATE back as it found them.
 // ─────────────────────────────────────────
 
-const TIERS: SubscriptionTier[] = ['SPARK', 'ELEVATE'];
+const TIERS: SubscriptionTier[] = ['FREE', 'ELEVATE'];
 let saved: SubscriptionTierConfig[] = [];
 let tenantId: string;
 let admin: Actor;
@@ -33,7 +33,7 @@ beforeAll(async () => {
   saved = await prisma.subscriptionTierConfig.findMany({ where: { tier: { in: TIERS } } });
   tenantId = (await createTenant()).id;
   admin = await createActor('TENANT_ADMIN', tenantId);
-  await onTier('SPARK');
+  await onTier('FREE');
 }, 60000);
 
 afterAll(async () => {
@@ -54,14 +54,19 @@ afterEach(() => {
 });
 
 describe('GET /api/tenants/me — planSettings', () => {
-  it('changing a setting for SPARK changes what /me returns', async () => {
+  it('changing a setting for FREE changes what /me returns', async () => {
     installFirebaseMock();
-    await onTier('SPARK');
-    const sparkRow = {
+    await onTier('FREE');
+    const freeRow = {
       maxEvents: 1,
       maxGuestsPerEvent: 50,
       maxSmsPerMonth: 0,
       maxVendorSpaces: 0,
+      // Ticket 14 Round 1: organisation settings, empty (unlimited) until set.
+      maxSeats: null,
+      emailCredits: null,
+      reminderRoundsPerPeriod: null,
+      announcementsPerPeriod: null,
       maxMemoryHubBytesPerEvent: 0,
       maxDocumentBytesPerEvent: 500 * 1024 * 1024,
       maxDocumentBytesPerFile: 5 * 1024 * 1024,
@@ -75,9 +80,10 @@ describe('GET /api/tenants/me — planSettings', () => {
       vendorPriorityPlacement: false,
       qrCheckInEnabled: true,
       invitationDesignsEnabled: false,
+      eventCalendarEnabled: false,
     };
-    await prisma.subscriptionTierConfig.upsert({ where: { tier: 'SPARK' }, create: { tier: 'SPARK', ...sparkRow }, update: sparkRow });
-    expect(await me()).toEqual(sparkRow);
+    await prisma.subscriptionTierConfig.upsert({ where: { tier: 'FREE' }, create: { tier: 'FREE', ...freeRow }, update: freeRow });
+    expect(await me()).toEqual(freeRow);
 
     const switchedOn = {
       maxGuestsPerEvent: 300,
@@ -95,21 +101,27 @@ describe('GET /api/tenants/me — planSettings', () => {
       qrCheckInEnabled: false,
       // Elevate only at launch; a super admin can switch it on for any tier.
       invitationDesignsEnabled: true,
+      // Celebrate and above at launch; a super admin can switch it on for any tier.
+      eventCalendarEnabled: true,
     };
-    await prisma.subscriptionTierConfig.update({ where: { tier: 'SPARK' }, data: switchedOn });
-    expect(await me()).toEqual({ ...sparkRow, ...switchedOn });
+    await prisma.subscriptionTierConfig.update({ where: { tier: 'FREE' }, data: switchedOn });
+    expect(await me()).toEqual({ ...freeRow, ...switchedOn });
   }, 60000);
 
   it('with no config row, the same fallback the server enforces with', async () => {
     installFirebaseMock();
     await prisma.subscriptionTierConfig.deleteMany({ where: { tier: { in: TIERS } } });
 
-    await onTier('SPARK');
+    await onTier('FREE');
     expect(await me()).toEqual({
       maxEvents: null,
       maxGuestsPerEvent: null,
       maxSmsPerMonth: null,
       maxVendorSpaces: null,
+      maxSeats: null,
+      emailCredits: null,
+      reminderRoundsPerPeriod: null,
+      announcementsPerPeriod: null,
       maxMemoryHubBytesPerEvent: null,
       // Documents: unlimited per event, the upload route's 20 MB ceiling per document.
       maxDocumentBytesPerEvent: null,
@@ -126,6 +138,8 @@ describe('GET /api/tenants/me — planSettings', () => {
       qrCheckInEnabled: true,
       // Invitation designs: off without a row, like every newer switch.
       invitationDesignsEnabled: false,
+      // The events calendar: without a row, on except Free (its starting values).
+      eventCalendarEnabled: false,
     });
 
     await onTier('ELEVATE');
@@ -136,20 +150,22 @@ describe('GET /api/tenants/me — planSettings', () => {
       vendorPriorityPlacement: true,
       // No tier is named in code: without its row, Elevate doesn't have it either.
       invitationDesignsEnabled: false,
+      // The calendar has a no-row starting value: on except Free.
+      eventCalendarEnabled: true,
     });
-    await onTier('SPARK');
+    await onTier('FREE');
   }, 60000);
 
   it('a switched-off feature’s settings are left out', async () => {
     installFirebaseMock();
-    await onTier('SPARK');
-    vi.stubEnv('FEATURES_DISABLED', 'vendors,sms,ticketing,publicEvents,documentFields,qrCheckIn,invitationDesigns');
+    await onTier('FREE');
+    vi.stubEnv('FEATURES_DISABLED', 'vendors,sms,ticketing,publicEvents,documentFields,qrCheckIn,invitationDesigns,eventCalendar');
     const settings = await me();
-    for (const key of ['maxVendorSpaces', 'vendorMarketplace', 'vendorPriorityPlacement', 'maxSmsPerMonth', 'smsEnabled', 'paidTicketingEnabled', 'publicEventsEnabled', 'maxDocumentBytesPerEvent', 'maxDocumentBytesPerFile', 'qrCheckInEnabled', 'invitationDesignsEnabled']) {
+    for (const key of ['maxVendorSpaces', 'vendorMarketplace', 'vendorPriorityPlacement', 'maxSmsPerMonth', 'smsEnabled', 'paidTicketingEnabled', 'publicEventsEnabled', 'maxDocumentBytesPerEvent', 'maxDocumentBytesPerFile', 'qrCheckInEnabled', 'invitationDesignsEnabled', 'eventCalendarEnabled']) {
       expect(settings).not.toHaveProperty(key);
     }
     expect(Object.keys(settings).sort()).toEqual(
-      ['customRsvpFieldsEnabled', 'guestExportEnabled', 'maxEvents', 'maxGuestsPerEvent', 'maxMemoryHubBytesPerEvent', 'memoryHubEnabled'].sort()
+      ['customRsvpFieldsEnabled', 'guestExportEnabled', 'maxEvents', 'maxGuestsPerEvent', 'maxMemoryHubBytesPerEvent', 'memoryHubEnabled', 'maxSeats', 'emailCredits', 'reminderRoundsPerPeriod', 'announcementsPerPeriod'].sort()
     );
   }, 60000);
 });

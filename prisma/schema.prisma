@@ -17,6 +17,9 @@ datasource db {
 // ─────────────────────────────────────────
 
 enum SubscriptionTier {
+  // FREE: the free plan (was SPARK until Ticket 14 Round 2, renamed in place).
+  // SPARK: the paid Spark plan, sold like Celebrate and Elevate.
+  FREE
   SPARK
   CELEBRATE
   ELEVATE
@@ -31,7 +34,7 @@ enum SubscriptionStatus {
 // Billing period for a PAID subscription — orthogonal to
 // SubscriptionStatus above (platform-level lockout by a Super Admin;
 // see STEERING.md's terminology table) and to SubscriptionTier (which
-// plan). Null/meaningless for SPARK, which is free and unmetered.
+// plan). Null/meaningless for FREE, which is free and unmetered.
 enum SubscriptionPeriod {
   MONTHLY
   ANNUAL
@@ -337,7 +340,7 @@ model Tenant {
   name               String
   slug               String             @unique
   email              String             @unique
-  subscriptionTier   SubscriptionTier   @default(SPARK)
+  subscriptionTier   SubscriptionTier   @default(FREE)
   subscriptionStatus SubscriptionStatus @default(ACTIVE)
   isArchived         Boolean            @default(false)
   createdAt          DateTime           @default(now())
@@ -376,7 +379,7 @@ model Tenant {
   // sent us, or is our own derivation of what that implies.
   subscriptionPeriod                    SubscriptionPeriod?
   // When the CURRENT paid period ends — the next scheduled renewal date
-  // while active, or the date access reverts to SPARK once cancelled.
+  // while active, or the date access reverts to FREE once cancelled.
   // Sourced from Paystack's own `next_payment_date` at subscription
   // create/renewal time, never computed by adding an interval ourselves
   // (a card can be charged a day late; trust what Paystack reports).
@@ -393,13 +396,13 @@ model Tenant {
   // subscription at the boundary, and Paystack has no documented
   // future-dated subscription start — see the batch report's proration
   // section. Surfaced back to the tenant so they know what to
-  // resubscribe to; effective tier still falls to SPARK at period end
+  // resubscribe to; effective tier still falls to FREE at period end
   // regardless of this value.
   subscriptionPendingTierAfterPeriodEnd SubscriptionTier?
   // Set the moment a renewal charge fails (webhook charge.failed for
   // this subscription); cleared the moment a charge succeeds again.
   // Non-null AND older than 5 days is what resolveEffectiveTier reads as
-  // "grace has lapsed, fall to SPARK" — derived at read time, never
+  // "grace has lapsed, fall to FREE" — derived at read time, never
   // swept by a job (this codebase has none — same reasoning as
   // event-status.util.ts's COMPLETED derivation and the ticketing
   // batch's hold-expiry sweep).
@@ -468,7 +471,24 @@ model Tenant {
   // templates. Never a grant's recipient, never on a custom tier.
   isInternal                   Boolean             @default(false)
 
-  users                   User[]
+  // ── Ticket 14, Round 1 ──
+  // The account's creator: the person who signed the organisation up (set
+  // at sign-up). Existing organisations were backfilled by
+  // 20261209170000_ticket_14_round_1 (the tenant admin with the
+  // organisation's sign-up email, else the earliest tenant admin, else
+  // none). Nothing reads it for a decision yet: from Ticket 14's later
+  // rounds the creator never takes a seat and is never locked out. Null for
+  // the internal organisation and for any the super admin still has to set.
+  creatorUserId                String?             @unique
+  creator                      User?               @relation("TenantCreator", fields: [creatorUserId], references: [id], onDelete: SetNull)
+  // The date whose day of the month (and time, in South African time) the
+  // organisation's credit periods turn on: a paid plan's billing date, or
+  // the custom tier's assignment date. On Free (no paid plan, no custom
+  // tier) the periods count from sign-up (createdAt) whatever this says.
+  // Read only through credit-period.util.ts; nothing sends against it yet.
+  creditPeriodAnchorAt         DateTime?
+
+  users                   User[]              @relation("TenantUsers")
   events                  Event[]
   vendorSpaces            VendorSpace[]
   vendorRestoreRequests   VendorRestoreRequest[]
@@ -486,6 +506,10 @@ model Tenant {
   customTierRequests      CustomTierRequest[]
   eventGrantRecipients    EventGrantRecipient[]
   payoutAccountChanges PayoutAccountChange[]
+  // Ticket 9, Round B: the organisation's acceptances of the Ticketing
+  // Terms, and the super admin's ticketing controls (one row, or none).
+  ticketingTermsAcceptances TicketingTermsAcceptance[]
+  ticketingControl          TenantTicketingControl?
 }
 
 // ─────────────────────────────────────────
@@ -504,7 +528,9 @@ model User {
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
 
-  tenant           Tenant?           @relation(fields: [tenantId], references: [id])
+  tenant           Tenant?           @relation("TenantUsers", fields: [tenantId], references: [id])
+  // The organisation this user created (Tenant.creatorUserId), if any.
+  createdTenant    Tenant?           @relation("TenantCreator")
   // Many-to-many — replaces the old single vendorSpaceId FK (Vendor Space
   // Follow-up batch). A person may legitimately manage more than one
   // vendor business; the join table also allows several users on one
@@ -786,6 +812,13 @@ model Event {
   grantsAsSource           EventGrant[]              @relation("EventGrantSource")
   ticketOrders             TicketOrder[]
   issuedTickets            IssuedTicket[]
+  // Ticket 9, Round B: the organiser's refund and cancellation policy for
+  // ticket buyers (30 to 2,000 characters). Needed to switch sales on; may
+  // be changed while sales run (audited). Each order keeps its own copy
+  // (TicketOrder.refundPolicyText). Null until set.
+  ticketRefundPolicy          String?
+  ticketRefundPolicyUpdatedAt DateTime?
+  hostingConfirmations        EventHostingConfirmation[]
 }
 
 // ─────────────────────────────────────────
@@ -870,6 +903,12 @@ model EventDay {
 //  meant to be filled in later, at RSVP time, not here.
 // ─────────────────────────────────────────
 
+// How a guest came to be on the event, where that changes the rules. Only
+// one value so far; null on Guest.source means none of them.
+enum GuestSource {
+  TICKET_PURCHASE
+}
+
 model Guest {
   id               String    @id @default(cuid())
   eventId          String
@@ -903,8 +942,18 @@ model Guest {
   registrationApprovedAt DateTime?
   registrationDeclinedAt DateTime?
   registrationDecidedBy  String?
+  // Ticket 9, Round A (docs/changelog/2026-12-06-1100-ticket-9-round-a.md):
+  // TICKET_PURCHASE for a guest created by a confirmed ticket order (the
+  // buyer, buyer-guest.service.ts). Null for everyone else: an organiser's
+  // guest, a self-registrant (selfRegisteredAt) or a plus-one. A
+  // purchase-created guest's places come from their tickets only: never
+  // counted as an RSVP, nor toward the plan's guest limit or the 5,000
+  // guest ceiling (the ticket types' quantities are, guest-ceiling.util.ts).
+  source                 GuestSource?
 
   event                  Event                  @relation(fields: [eventId], references: [id])
+  // Confirmed ticket orders bought by this guest (TicketOrder.guestId).
+  ticketOrders           TicketOrder[]
   invites                Invite[]
   memoryItems            MemoryItem[]           @relation("MemoryItemUploadedByGuest")
   hostGuest              Guest?                 @relation("GuestPlusOnes", fields: [hostGuestId], references: [id])
@@ -2076,6 +2125,15 @@ model SubscriptionTierConfig {
   // safety ceiling). null = unlimited (one document: the ceiling).
   maxDocumentBytesPerEvent  BigInt?
   maxDocumentBytesPerFile   Int?
+  // Ticket 14 (Round 1: settings only, nothing enforces them yet). null =
+  // unlimited, 0 = none (CHECK >= 0). Seats: tenant and event admins plus
+  // open team invitations, never super admins or the creator. Email credits
+  // and SMS credits (maxSmsPerMonth above, the SMS share) per credit period
+  // (credit-period.util.ts); reminder rounds and announcements per period.
+  maxSeats                  Int?
+  emailCredits              Int?
+  reminderRoundsPerPeriod   Int?
+  announcementsPerPeriod    Int?
   emailEnabled              Boolean          @default(true)
   smsEnabled                Boolean          @default(false)
   vendorMarketplace         Boolean          @default(false)
@@ -2100,8 +2158,33 @@ model SubscriptionTierConfig {
   // The invitation design editor (CANVAS designs). Elevate only at launch
   // (20261126090000_canvas_designs); off on a tier with no row.
   invitationDesignsEnabled  Boolean          @default(false)
+  // The events calendar (GET /api/events/calendar): organisation-wide, read
+  // from the tenant's plan only, so an Event Pass never grants it. On for
+  // Celebrate and Elevate (20261207090000_event_calendar_setting); a tier
+  // with no row: on except Spark (tier-capabilities.util.ts).
+  eventCalendarEnabled      Boolean          @default(false)
+  // e-velope's commission on ticket sales for events on this tier, in basis
+  // points (200 = 2%), 0 to 1000 (CHECK). Read through resolveEventPlan;
+  // stored on each TicketOrder at checkout (Ticket 9, Round A2).
+  ticketCommissionBps       Int              @default(200)
   isAvailable               Boolean          @default(true)
   updatedAt                 DateTime         @updatedAt
+}
+
+// ─────────────────────────────────────────
+//  EVENT PASS TIER SETTINGS (Ticket 9, Round A2)
+//
+//  One row per pass tier. A pass's features still come from the standard
+//  tier it maps to (EVENT_PASS_GRANTED_TIER) and its guest number from
+//  EVENT_PASS_GUEST_CAP; this holds the settings a pass has of its own,
+//  edited by the super admin (/api/admin/event-pass-tiers).
+// ─────────────────────────────────────────
+model EventPassTierConfig {
+  passTier            EventPassTier @id
+  // e-velope's ticket commission on an event with this pass active, in
+  // basis points (200 = 2%), 0 to 1000 (CHECK).
+  ticketCommissionBps Int           @default(200)
+  updatedAt           DateTime      @updatedAt
 }
 
 // ─────────────────────────────────────────
@@ -2128,6 +2211,11 @@ model CustomTier {
   maxMemoryHubBytesPerEvent BigInt?
   maxDocumentBytesPerEvent  BigInt?
   maxDocumentBytesPerFile   Int?
+  // Ticket 14: the same four settings as SubscriptionTierConfig.
+  maxSeats                  Int?
+  emailCredits              Int?
+  reminderRoundsPerPeriod   Int?
+  announcementsPerPeriod    Int?
   emailEnabled              Boolean  @default(true)
   smsEnabled                Boolean  @default(false)
   vendorMarketplace         Boolean  @default(false)
@@ -2140,6 +2228,13 @@ model CustomTier {
   vendorPriorityPlacement   Boolean  @default(false)
   qrCheckInEnabled          Boolean  @default(true)
   invitationDesignsEnabled  Boolean  @default(false)
+  // The events calendar. Existing tiers were switched on by its migration
+  // (20261207090000_event_calendar_setting); a new one starts off.
+  eventCalendarEnabled      Boolean  @default(false)
+  // Ticket commission in basis points (200 = 2%), 0 to 1000 (CHECK). Null:
+  // the rate of the standard tier the tenant's billing state gives
+  // (effective-plan.util.ts). Existing tiers were set to 200.
+  ticketCommissionBps       Int?
   isActive                  Boolean  @default(true)
   createdAt                 DateTime @default(now())
   updatedAt                 DateTime @updatedAt
@@ -3241,6 +3336,11 @@ model TicketOrder {
   processingFeeCents    Int
   totalCents            Int
   transactionChargeCents Int
+  // The commission rate the order was priced at, in basis points: the
+  // event's plan's rate when checkout started (Ticket 9, Round A2). Never
+  // changed after; a later rate change applies to new orders only. Orders
+  // from before it were backfilled to 200 (the environment's 2%).
+  commissionBps         Int
   currency              String            @default("ZAR")
   // The organisation's live payout subaccount at checkout: the split.
   subaccountCode        String
@@ -3260,15 +3360,32 @@ model TicketOrder {
   disputeStatus         String?
   confirmationEmailClaimedAt DateTime?
   confirmationEmailSentAt    DateTime?
+  // The buyer as a guest of the event (Ticket 9, Round A): set when the
+  // payment is confirmed, never before. The live guest with the buyer's
+  // email, or one created for them (Guest.source TICKET_PURCHASE). Null on
+  // an order never confirmed, and on orders confirmed before 2026-12-06.
+  guestId               String?
+  // Ticket 9, Round B: what the buyer was shown at checkout, as it stood
+  // then (never updated): the seller of record (the organisation's name)
+  // and the event's refund and cancellation policy. Null on older orders.
+  sellerName            String?
+  refundPolicyText      String?
+  // The order's public reference for its refund policy page ("RP-…",
+  // policy-ref.util.ts): opens that page only, never the order, a ticket or
+  // a check-in. Set at checkout; older orders were given one.
+  policyRef             String?           @unique
   createdAt             DateTime          @default(now())
   updatedAt             DateTime          @updatedAt
 
-  event    Event                @relation(fields: [eventId], references: [id])
-  items    TicketOrderItem[]
-  payments TicketOrderPayment[]
-  tickets  IssuedTicket[]
+  event         Event                @relation(fields: [eventId], references: [id])
+  guest         Guest?               @relation(fields: [guestId], references: [id])
+  items         TicketOrderItem[]
+  payments      TicketOrderPayment[]
+  tickets       IssuedTicket[]
+  refundRecords TicketRefundRecord[]
 
   @@unique([eventId, idempotencyKey])
+  @@index([guestId])
   @@index([eventId, status])
   @@index([requestFingerprint, status])
   @@index([status, holdExpiresAt])
@@ -3312,7 +3429,9 @@ model TicketOrderPayment {
 
 // One admission: a ticket bought in a paid order. It is its own check-in
 // pass (CheckInPassKind TICKET): one QR, valid once on each admitted venue
-// day. Not named: the buyer forwards it.
+// day. Named for its buyer ("Lerato Mokoena · Ticket 2 of 3", the order's
+// buyerName and indexInOrder), but the buyer may still forward it: each
+// code admits one person.
 model IssuedTicket {
   id                String             @id @default(cuid())
   orderId           String
@@ -3327,8 +3446,15 @@ model IssuedTicket {
   voidedAt          DateTime?
   cancelReason      String?
   cancelledByUserId String?
+  // Ticket 9, Round B: why the organiser cancelled it (REFUNDED: they
+  // refunded the buyer themselves, details on its refund record; OTHER).
+  // Null on tickets cancelled before, and on Paystack refunds and lost
+  // chargebacks (their status says it).
+  cancelReasonCode  TicketCancelReasonCode?
+  refundRecordId    String?
   createdAt         DateTime           @default(now())
 
+  refundRecord TicketRefundRecord? @relation(fields: [refundRecordId], references: [id], onDelete: SetNull)
   order      TicketOrder     @relation(fields: [orderId], references: [id])
   event      Event           @relation(fields: [eventId], references: [id])
   ticketType Ticket          @relation(fields: [ticketTypeId], references: [id])
@@ -3352,4 +3478,100 @@ model TicketCheckIn {
 
   @@unique([issuedTicketId, eventDayId])
   @@index([eventDayId])
+}
+
+// ─────────────────────────────────────────
+//  TICKET 9, ROUND B: WHAT THE LAWYER REQUIRES
+//  (docs/changelog/2026-12-06-1529-ticket-9-round-b.md). Additive only.
+//  The Ticketing Terms' version and wording, and the hosting
+//  confirmation's, live in src/modules/ticketing-terms/ticketing-terms.config.ts.
+// ─────────────────────────────────────────
+
+// Why the organiser cancelled a ticket.
+enum TicketCancelReasonCode {
+  OTHER
+  REFUNDED
+}
+
+// An organisation's acceptance of one version of the Ticketing Terms, with
+// its four declarations, by one of its Tenant Admins. Append-only: the
+// first acceptance of a version is kept. Ticket sales are switched on only
+// with a row for the current version. The person is kept as id and email,
+// with no foreign key: the record outlives the account.
+model TicketingTermsAcceptance {
+  id                               String       @id @default(cuid())
+  tenantId                         String
+  version                          String
+  userId                           String
+  userEmail                        String
+  role                             PlatformRole
+  // Each declaration as accepted: all four must be true to accept.
+  bankingDetailsAccurate           Boolean
+  responsibleForRefundsAndDisputes Boolean
+  meetsCpaAndPopiaDuties           Boolean
+  keepsRefundRecords               Boolean
+  ipAddress                        String?
+  acceptedAt                       DateTime     @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, version])
+}
+
+// An event's confirmation that the organiser is allowed to host it, needed
+// to switch its ticket sales on. Append-only; the latest counts.
+model EventHostingConfirmation {
+  id          String       @id @default(cuid())
+  eventId     String
+  // The confirmation wording's version (ticketing-terms.config.ts).
+  version     String
+  userId      String
+  userEmail   String
+  role        PlatformRole
+  ipAddress   String?
+  confirmedAt DateTime     @default(now())
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId, confirmedAt])
+}
+
+// A refund the organiser made themselves, recorded when cancelling tickets
+// with the reason code REFUNDED: one per cancel, covering its tickets, so
+// an amount is never counted once per ticket. Every detail is optional.
+model TicketRefundRecord {
+  id               String    @id @default(cuid())
+  orderId          String
+  eventId          String
+  amountCents      Int?
+  refundedOn       DateTime? @db.Date
+  methodNote       String?
+  reason           String
+  recordedByUserId String
+  createdAt        DateTime  @default(now())
+
+  order   TicketOrder    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  tickets IssuedTicket[]
+
+  @@index([eventId, createdAt])
+}
+
+// The super admin's ticketing controls on one organisation (no row: none).
+// Each is on while its time is set, with its reason and who set it (every
+// change is also in the audit log). Restricted means paused and blocked
+// while on; undoing it leaves a pause or block set on its own as it was.
+model TenantTicketingControl {
+  tenantId                  String    @id
+  salesPausedAt             DateTime?
+  salesPausedReason         String?
+  salesPausedByUserId       String?
+  paidEventsBlockedAt       DateTime?
+  paidEventsBlockedReason   String?
+  paidEventsBlockedByUserId String?
+  restrictedAt              DateTime?
+  restrictedReason          String?
+  restrictedByUserId        String?
+  updatedAt                 DateTime  @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 }

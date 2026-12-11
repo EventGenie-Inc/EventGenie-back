@@ -24,7 +24,7 @@ afterAll(async () => {
 const createTenant = async (email: string) => {
   const suffix = randomUUID();
   const tenant = await prisma.tenant.create({
-    data: { name: `Lookup ${suffix}`, slug: `lookup-${suffix}`, email, subscriptionTier: 'SPARK', subscriptionStatus: 'ACTIVE' },
+    data: { name: `Lookup ${suffix}`, slug: `lookup-${suffix}`, email, subscriptionTier: 'FREE', subscriptionStatus: 'ACTIVE' },
   });
   createdTenantIds.push(tenant.id);
   return tenant;

@@ -191,7 +191,7 @@ describe('3. the latest subscription payment', () => {
 
     await sendWebhook('refund.processed', { id: 'rf_latest', transaction_reference: reference, amount: CELEBRATE_M, currency: 'ZAR' });
     const verified = await request(app).post('/api/subscriptions/verify').set(headersFor(t.admin));
-    expect(verified.body.data).toMatchObject({ tier: 'SPARK', latestPayment: { status: 'REFUNDED' } });
+    expect(verified.body.data).toMatchObject({ tier: 'FREE', latestPayment: { status: 'REFUNDED' } });
     expect(verified.body.data.latestPayment.takenBackAt).not.toBeNull();
   }, 60000);
 
