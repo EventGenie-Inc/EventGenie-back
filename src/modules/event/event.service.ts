@@ -6,7 +6,7 @@ import { eventRepository } from './event.repository.js';
 import { type CreateEventDto, type UpdateEventDto } from './event.types.js';
 import { type PlatformRole, type EventStatus, type EventTicketing, type EventVisibility } from '@prisma/client';
 import { HttpError } from '../../shared/errors/http-error.js';
-import { assertEventCreatable, assertEventRestorable, assertEventUpdatable, assertWithinEventLimit } from '../subscription-tier-config/event-tier-enforcement.util.js';
+import { assertEventCreatable, assertEventPublishable, assertEventRestorable, assertEventUpdatable } from '../subscription-tier-config/event-tier-enforcement.util.js';
 import { withMediaRetention } from './event-media-retention.util.js';
 import { withEffectiveStatus, assertEventIsPublished, type EventDayLike } from './event-status.util.js';
 import { type EntitlementDerivableEvent } from '../event-pass/event-entitlement.util.js';
@@ -349,9 +349,7 @@ export const eventService = {
       data,
       await isCreatorLocked(userId),
       coverFileId,
-      coverFileId ? (tx, eventId) => storedFileService.attach(tx, coverFileId, { eventId }) : undefined,
-      // Counted again under the tenant's event-creation lock.
-      (tx) => assertWithinEventLimit(tenantId, tx)
+      coverFileId ? (tx, eventId) => storedFileService.attach(tx, coverFileId, { eventId }) : undefined
     );
   },
 
@@ -427,8 +425,11 @@ export const eventService = {
   //  place, which is what makes "just flip isArchived back" sufficient
   //  here.
   //
-  //  Restoring makes it active again, so it is held to the plan's event
-  //  limit (403 EVENT_LIMIT_REACHED). Restoring before its Memory Hub media
+  //  Restoring a published, unfinished event makes it active again, so it
+  //  is held to the plan's event limit (403 EVENT_LIMIT_REACHED), counted
+  //  under the tenant's event-limit lock in the same transaction as the
+  //  restore; a draft, cancelled or finished one restores freely (Ticket 14,
+  //  Round 3). Restoring before its Memory Hub media
   //  is purged cancels the purge (archivedAt cleared); after, the event
   //  comes back without its media (media-retention.service.ts).
   // ─────────────────────────────────────────
@@ -437,8 +438,11 @@ export const eventService = {
     // to find an event that is currently archived and un-archive it.
     const event = await eventService.getById(id, requestingRole, tenantId, true);
     if (!event.isArchived) return event;
-    await assertEventRestorable(event);
-    await eventRepository.reactivate(id, userId);
+    await prisma.$transaction(async (tx) => {
+      await eventRepository.lockEventCreation(tx, event.tenantId);
+      await assertEventRestorable(event, tx);
+      await eventRepository.reactivate(id, userId, tx);
+    });
     // A super admin action (the route is requireSuperAdmin): audit-logged.
     if (requestingRole === 'SUPER_ADMIN') {
       await adminAuditService.record({
@@ -543,7 +547,17 @@ export const eventService = {
     // No plan or payout check for a paid event here: those are the ticket
     // sales switch's, when sales are switched on (STEERING "Ticket sales").
 
-    await eventRepository.updateStatus(id, userId, 'PUBLISHED');
+    // The plan's active-event limit (Ticket 14, Round 3, decision 3): a
+    // published event becomes active, so it is counted here, not at create.
+    // Under the tenant's event-limit lock, in the same transaction as the
+    // status change, so two publishes at once can't both pass a limit only
+    // one fits. 403 EVENT_LIMIT_REACHED. An Event Pass or granted event, or
+    // one whose days have all passed, doesn't count and is never refused.
+    await prisma.$transaction(async (tx) => {
+      await eventRepository.lockEventCreation(tx, event.tenantId);
+      await assertEventPublishable(event, tx);
+      await eventRepository.updateStatus(id, userId, 'PUBLISHED', undefined, tx);
+    });
     return eventService.getById(id, requestingRole, tenantId);
   },
 

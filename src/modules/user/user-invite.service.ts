@@ -18,6 +18,7 @@ import {
   parseAssignmentEventIds,
 } from './user.service.js';
 import { buildTeamInviteEmail, TEAM_INVITE_TTL_DAYS } from './user-invite-email.util.js';
+import { withinSeatLimit } from '../subscription-tier-config/seat-tier-enforcement.util.js';
 import { type CreateTeamInviteDto, type AcceptTeamInviteDto } from './user.types.js';
 
 // ─────────────────────────────────────────
@@ -179,7 +180,14 @@ export const userInviteService = {
     const { rawToken, tokenHash, expiresAt } = mintToken();
     let invite;
     try {
-      invite = await userInviteRepository.create({ tenantId: scopedTenantId, email, role, eventIds, tokenHash, expiresAt, invitedByUserId: inviterId });
+      // A pending invitation takes a seat (Ticket 14, Round 3): refused at
+      // the plan's seat limit, 403 SEAT_LIMIT_REACHED, under the tenant's
+      // team lock.
+      invite = await userRepository.withTenantTeamLock(scopedTenantId, (tx) =>
+        withinSeatLimit(scopedTenantId, tx, () =>
+          userInviteRepository.create({ tenantId: scopedTenantId, email, role, eventIds, tokenHash, expiresAt, invitedByUserId: inviterId }, tx)
+        )
+      );
     } catch (err) {
       // Two invites to one address at once: the partial unique index (see
       // the team_members migration) stops the second.
@@ -202,7 +210,13 @@ export const userInviteService = {
     if (await userRepository.findByEmail(invite.email)) throw userEmailTakenError();
 
     const { rawToken, tokenHash, expiresAt } = mintToken();
-    if (!(await userInviteRepository.rotateToken(invite.id, tokenHash, expiresAt))) {
+    // Resending an EXPIRED invitation makes it pending again, so it takes a
+    // seat again: held to the plan's seat limit like a new one (Ticket 14,
+    // Round 3). Resending a pending one changes no count.
+    const rotated = await userRepository.withTenantTeamLock(scopedTenantId, (tx) =>
+      withinSeatLimit(scopedTenantId, tx, () => userInviteRepository.rotateToken(invite.id, tokenHash, expiresAt, tx))
+    );
+    if (!rotated) {
       throw new HttpError(409, 'This invitation was accepted or revoked a moment ago.');
     }
     const emailSent = await sendInviteEmail({ email: invite.email, tenantId: scopedTenantId, inviterId, role: invite.role, rawToken });

@@ -7,12 +7,13 @@ import { createCustomTier, onCustomTier, deleteCustomTierFixtures } from '../cus
 import { resolveTenantPlan } from '../../src/modules/subscription-tier-config/effective-plan.util.js';
 
 // ─────────────────────────────────────────
-//  Ticket 14, Round 1: nothing is enforced yet
+//  Ticket 14, Round 1: not enforced yet
 //
-//  An organisation whose plan says 0 for all four new settings (no seats, no
-//  email credits, no reminder rounds, no announcements) still invites and
-//  adds team members past the limit, sends invitations, reminds and
-//  announces exactly as before. Enforcement comes in later rounds.
+//  An organisation whose plan says 0 for email credits, reminder rounds and
+//  announcements still sends invitations, reminds and announces exactly as
+//  before. Enforcement comes in later rounds. Seats are enforced since
+//  Round 3 (ticket-14-seats.test.ts), so this plan leaves them unlimited:
+//  team invitations and a directly added member go through.
 // ─────────────────────────────────────────
 
 const tenantIds: string[] = [];
@@ -26,7 +27,7 @@ beforeAll(async () => {
   tenantIds.push(tenantId);
   admin = await createActor('TENANT_ADMIN', tenantId);
   await prisma.tenant.update({ where: { id: tenantId }, data: { creatorUserId: admin.id } });
-  const tier = await createCustomTier({ maxSeats: 0, emailCredits: 0, reminderRoundsPerPeriod: 0, announcementsPerPeriod: 0 });
+  const tier = await createCustomTier({ maxSeats: null, emailCredits: 0, reminderRoundsPerPeriod: 0, announcementsPerPeriod: 0 });
   customTierIds.push(tier.id);
   await onCustomTier(tenantId, tier.id);
 
@@ -55,14 +56,14 @@ beforeEach(() => {
 
 const post = (path: string, body: object) => request(app).post(path).set(headersFor(admin)).send(body);
 
-it('the plan really says 0 for all four', async () => {
+it('the plan really says 0 for the three (seats unlimited)', async () => {
   const tenant = await prisma.tenant.findUniqueOrThrow({ where: { id: tenantId } });
   const plan = await resolveTenantPlan(tenant);
-  expect(plan.values).toMatchObject({ maxSeats: 0, emailCredits: 0, reminderRoundsPerPeriod: 0, announcementsPerPeriod: 0 });
+  expect(plan.values).toMatchObject({ maxSeats: null, emailCredits: 0, reminderRoundsPerPeriod: 0, announcementsPerPeriod: 0 });
 }, 60_000);
 
-describe('with every new setting at 0', () => {
-  it('team invitations and a directly added member still go through, past maxSeats', async () => {
+describe('with email credits, reminder rounds and announcements at 0', () => {
+  it('team invitations and a directly added member go through (seats unlimited)', async () => {
     for (const role of ['EVENT_ADMIN', 'TENANT_ADMIN']) {
       const res = await post('/api/users/invites', { email: `t14-seat-${randomUUID()}@test.invalid`, role });
       expect(res.status, JSON.stringify(res.body)).toBe(201);

@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import request from 'supertest';
 import { type Prisma, type SubscriptionTier, type SubscriptionTierConfig } from '@prisma/client';
 import app from '../../src/app.js';
-import { assertEventCreatable, assertEventUpdatable } from '../../src/modules/subscription-tier-config/event-tier-enforcement.util.js';
+import { assertEventCreatable, assertEventUpdatable, assertWithinEventLimit } from '../../src/modules/subscription-tier-config/event-tier-enforcement.util.js';
 import { assertGuestsCreatable } from '../../src/modules/subscription-tier-config/guest-tier-enforcement.util.js';
 import { assertGuestExportEnabled } from '../../src/modules/subscription-tier-config/guest-export-tier-enforcement.util.js';
 import { assertSmsSendable } from '../../src/modules/subscription-tier-config/sms-tier-enforcement.util.js';
@@ -157,7 +157,10 @@ const expectLaunchWording = async (status: number, fn: () => Promise<unknown>) =
 describe('payments off — every tier refusal is worded without plans, upgrades or prices', () => {
   it('events: the active-event limit, public events, paid ticketing and custom RSVP questions', async () => {
     await setConfig('FREE', { maxEvents: 0 });
-    await expectLaunchWording(403, () => assertEventCreatable(tenantId, {}));
+    // Checked at publish since Ticket 14, Round 3 (creating a draft is never
+    // refused).
+    await expect(assertEventCreatable(tenantId, {})).resolves.toBeUndefined();
+    await expectLaunchWording(403, () => assertWithinEventLimit(tenantId));
 
     await setConfig('FREE', {});
     // The verb and pronoun agree with the feature's name: plural names
