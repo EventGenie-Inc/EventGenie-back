@@ -59,8 +59,8 @@ export interface ClientTenantDetailDto extends ClientTenantDto {
   // Plan usage (Ticket 14, Round 3). eventLimit: the active events
   // (published, not finished or cancelled; Event Pass and granted events
   // never count) and maxEvents. seatLimit: the seats in use (active tenant
-  // and event admins other than the creator, plus unexpired pending team
-  // invitations) and maxSeats; absent while the teamMembers feature is off.
+  // admins, event admins and vendor admins other than the creator, plus
+  // unexpired pending team invitations; Round 3b added vendor admins) and maxSeats; absent while the teamMembers feature is off.
   // limit null = unlimited, as vendorSpaceLimit.
   eventLimit: PlanUsageDto;
   seatLimit?: PlanUsageDto;

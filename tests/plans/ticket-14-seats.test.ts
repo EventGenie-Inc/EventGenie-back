@@ -14,7 +14,9 @@ import { countSeats, resolveCreatorUserId } from '../../src/modules/subscription
 //  maxSeats (empty = unlimited, 0 = none beyond the creator). A seat is an
 //  active tenant admin or event admin, plus each unexpired pending team
 //  invitation. Never: the account's creator, super admins, suspended
-//  members, expired (or revoked, or accepted) invitations, vendors.
+//  members, expired (or revoked, or accepted) invitations, vendor listings
+//  and records. Vendor admins (EVENT_VENDOR users) count since Round 3b
+//  (Levy, 11 Dec), with the same rules as tenant and event admins.
 //  Checked, 403 SEAT_LIMIT_REACHED, wherever a seat is added: inviting,
 //  resending an expired invitation, creating a member directly,
 //  reactivating a suspended member, a role change into a seat.
@@ -22,6 +24,8 @@ import { countSeats, resolveCreatorUserId } from '../../src/modules/subscription
 
 const tenantIds: string[] = [];
 const customTierIds: string[] = [];
+const vendorSpaceIds: string[] = [];
+const strayUserIds: string[] = [];
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 // A tenant on its own custom tier with this seat limit, and its creator (a
@@ -95,12 +99,16 @@ beforeEach(() => installFirebaseMock());
 afterEach(() => vi.unstubAllEnvs());
 
 afterAll(async () => {
+  const spaces = await prisma.vendorSpace.findMany({ where: { OR: [{ tenantId: { in: tenantIds } }, { id: { in: vendorSpaceIds } }] }, select: { id: true } });
+  await prisma.vendorSpaceUser.deleteMany({ where: { vendorSpaceId: { in: spaces.map((s) => s.id) } } });
+  await prisma.vendorSpace.deleteMany({ where: { id: { in: spaces.map((s) => s.id) } } });
+  await prisma.user.deleteMany({ where: { id: { in: strayUserIds } } });
   await deleteCustomTierFixtures({ tenantIds, customTierIds });
   await deleteTenantsDeep(tenantIds);
 }, 180_000);
 
 describe('what counts as a seat', () => {
-  it('active tenant and event admins and unexpired pending invitations; never the creator, suspended members, vendors, super admins, or expired, revoked and accepted invitations', async () => {
+  it('active tenant, event and vendor admins and unexpired pending invitations; never the creator, suspended members, super admins, or expired, revoked and accepted invitations', async () => {
     const { tenantId, creator } = await setup(null);
     expect(await countSeats(tenantId)).toBe(0); // the creator alone
 
@@ -108,21 +116,21 @@ describe('what counts as a seat', () => {
     await createActor('EVENT_ADMIN', tenantId);
     await addInvite(tenantId, creator.id);
     await addInvite(tenantId, creator.id, { role: 'TENANT_ADMIN' });
-    expect(await countSeats(tenantId)).toBe(4);
+    await createActor('EVENT_VENDOR', tenantId); // a vendor admin (Round 3b)
+    expect(await countSeats(tenantId)).toBe(5);
 
     const suspended = await createActor('EVENT_ADMIN', tenantId);
     await suspend(suspended.id);
-    await createActor('EVENT_VENDOR', tenantId);
     const superAdmin = await createActor('SUPER_ADMIN', null); // no tenant: never this tenant's seat
     await addInvite(tenantId, creator.id, { expired: true });
     await addInvite(tenantId, creator.id, { revoked: true });
     await addInvite(tenantId, creator.id, { accepted: true });
-    expect(await countSeats(tenantId)).toBe(4);
+    expect(await countSeats(tenantId)).toBe(5);
     await prisma.user.delete({ where: { id: superAdmin.id } });
 
     // The creator is never a seat, whatever their role.
-    await prisma.user.update({ where: { id: creator.id }, data: { role: 'EVENT_ADMIN' } });
-    expect(await countSeats(tenantId)).toBe(4);
+    await prisma.user.update({ where: { id: creator.id }, data: { role: 'EVENT_VENDOR' } });
+    expect(await countSeats(tenantId)).toBe(5);
   }, 60_000);
 
   it('with no creator recorded, the earliest active tenant admin stands in (decision 8)', async () => {
@@ -165,15 +173,29 @@ describe('refused at the limit, 403 SEAT_LIMIT_REACHED, nothing written', () => 
     expect(await prisma.user.findUniqueOrThrow({ where: { id: away.id } })).toMatchObject({ isArchived: true, isActive: false });
   }, 60_000);
 
-  it('a role change into a seat (a vendor made an admin); a change between seat roles is never refused', async () => {
+  it('a role change into a seat is refused; a change between seat roles (vendor admin included) never is', async () => {
     const { tenantId, creator } = await setup(1);
     const admin = await createActor('EVENT_ADMIN', tenantId); // the one seat
-    const vendor = await createActor('EVENT_VENDOR', tenantId);
-    expectSeatRefusal(await changeRole(creator, vendor.id, 'EVENT_ADMIN'));
-    expect((await prisma.user.findUniqueOrThrow({ where: { id: vendor.id } })).role).toBe('EVENT_VENDOR');
+    // Every tenant role takes a seat since Round 3b, so the only change into
+    // one left is from a role that doesn't: a row with SUPER_ADMIN and this
+    // tenant (not a state the app makes; it exercises the check), changed by
+    // a super admin into a vendor admin.
+    const superAdmin = await createActor('SUPER_ADMIN', null);
+    const odd = await createActor('SUPER_ADMIN', tenantId);
+    try {
+      expectSeatRefusal(await changeRole(superAdmin, odd.id, 'EVENT_VENDOR'));
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: odd.id } })).role).toBe('SUPER_ADMIN');
+    } finally {
+      await prisma.user.deleteMany({ where: { id: { in: [superAdmin.id, odd.id] } } });
+    }
 
     const promoted = await changeRole(creator, admin.id, 'TENANT_ADMIN');
     expect(promoted.status, JSON.stringify(promoted.body)).toBe(200);
+    const vendored = await changeRole(creator, admin.id, 'EVENT_VENDOR');
+    expect(vendored.status, JSON.stringify(vendored.body)).toBe(200);
+    const back = await changeRole(creator, admin.id, 'EVENT_ADMIN');
+    expect(back.status, JSON.stringify(back.body)).toBe(200);
+    expect(await countSeats(tenantId)).toBe(1);
   }, 60_000);
 
   it('resending an expired invitation (it would take a seat again); resending a pending one is fine', async () => {
@@ -258,9 +280,9 @@ describe('empty and 0', () => {
     expect(await countSeats(tenantId)).toBe(0);
     expectSeatRefusal(await invite(creator));
     expectSeatRefusal(await createDirect(creator));
-    // A vendor isn't a seat: still allowed.
-    const vendor = await createDirect(creator, 'EVENT_VENDOR');
-    expect(vendor.status, JSON.stringify(vendor.body)).toBe(201);
+    // A vendor admin is a seat too (Round 3b).
+    expectSeatRefusal(await createDirect(creator, 'EVENT_VENDOR'));
+    expect(await prisma.user.count({ where: { tenantId, role: 'EVENT_VENDOR' } })).toBe(0);
   }, 60_000);
 
   it('the creator reactivated takes no seat, and a member over a lowered limit can still change role', async () => {
@@ -277,6 +299,93 @@ describe('empty and 0', () => {
     await prisma.customTier.update({ where: { id: tierId }, data: { maxSeats: 0 } });
     const demoted = await changeRole(creator, other.id, 'EVENT_ADMIN');
     expect(demoted.status, JSON.stringify(demoted.body)).toBe(200);
+  }, 60_000);
+});
+
+describe('vendor admins (Round 3b)', () => {
+  // A vendor space, as a tenant admin creates one (a vendor listing), and
+  // optionally its managers.
+  const addSpace = async (tenantId: string | null, createdBy: string, managers: string[] = []) => {
+    const space = await prisma.vendorSpace.create({
+      data: { tenantId, name: `Space ${randomUUID().slice(0, 8)}`, email: `space-${randomUUID()}@test.invalid`, latitude: -33.9, longitude: 18.4, createdBy, updatedBy: createdBy },
+    });
+    vendorSpaceIds.push(space.id);
+    for (const userId of managers) await prisma.vendorSpaceUser.create({ data: { vendorSpaceId: space.id, userId, createdBy } });
+    return space;
+  };
+
+  it('an active vendor admin counts; a suspended one does not; an invitation to the role counts', async () => {
+    const { tenantId, creator } = await setup(null);
+    const vendor = await createActor('EVENT_VENDOR', tenantId);
+    expect(await countSeats(tenantId)).toBe(1);
+    await suspend(vendor.id);
+    expect(await countSeats(tenantId)).toBe(0);
+    // A pending invitation row naming the role counts, an expired one not.
+    // (The team invite route doesn't offer the role: see below.)
+    await prisma.teamInvite.create({
+      data: { tenantId, email: `vendor-${randomUUID()}@test.invalid`, role: 'EVENT_VENDOR', eventIds: [], tokenHash: randomUUID(), expiresAt: new Date(Date.now() + 7 * DAY_MS), invitedByUserId: creator.id, lastSentAt: new Date() },
+    });
+    await prisma.teamInvite.create({
+      data: { tenantId, email: `vendor-${randomUUID()}@test.invalid`, role: 'EVENT_VENDOR', eventIds: [], tokenHash: randomUUID(), expiresAt: new Date(Date.now() - DAY_MS), invitedByUserId: creator.id, lastSentAt: new Date() },
+    });
+    expect(await countSeats(tenantId)).toBe(1);
+    expect((await me(creator)).body.data.seatLimit).toEqual({ limit: null, currentCount: 1 });
+  }, 60_000);
+
+  it('vendor listings and records never count: spaces, a manager of two spaces counts once, a vendor with no organisation is no seat', async () => {
+    const { tenantId, creator } = await setup(null);
+    await addSpace(tenantId, creator.id);
+    await addSpace(tenantId, creator.id);
+    expect(await countSeats(tenantId)).toBe(0);
+
+    const vendor = await createActor('EVENT_VENDOR', tenantId);
+    await addSpace(tenantId, creator.id, [vendor.id]);
+    await addSpace(tenantId, creator.id, [vendor.id]);
+    expect(await countSeats(tenantId)).toBe(1);
+
+    // A platform-level vendor (no tenant) linked to this tenant's space.
+    const platformVendor = await createActor('EVENT_VENDOR', null);
+    strayUserIds.push(platformVendor.id);
+    await addSpace(tenantId, creator.id, [platformVendor.id]);
+    expect(await countSeats(tenantId)).toBe(1);
+  }, 60_000);
+
+  it('adding one at the limit is refused at each point: direct create, reactivate, role change; inviting to the role stays unavailable', async () => {
+    const { tenantId, creator } = await setup(1);
+    await createActor('EVENT_ADMIN', tenantId); // the one seat
+
+    // Direct create.
+    expectSeatRefusal(await createDirect(creator, 'EVENT_VENDOR'));
+    expect(await prisma.user.count({ where: { tenantId, role: 'EVENT_VENDOR' } })).toBe(0);
+
+    // Reactivate.
+    const away = await createActor('EVENT_VENDOR', tenantId);
+    await suspend(away.id);
+    expectSeatRefusal(await reactivate(creator, away.id));
+    expect(await prisma.user.findUniqueOrThrow({ where: { id: away.id } })).toMatchObject({ isArchived: true, isActive: false });
+
+    // Role change into it: from the one role that holds no seat (see the
+    // role change test above).
+    const superAdmin = await createActor('SUPER_ADMIN', null);
+    const odd = await createActor('SUPER_ADMIN', tenantId);
+    try {
+      expectSeatRefusal(await changeRole(superAdmin, odd.id, 'EVENT_VENDOR'));
+    } finally {
+      await prisma.user.deleteMany({ where: { id: { in: [superAdmin.id, odd.id] } } });
+    }
+
+    // Inviting: the team invite route doesn't offer the vendor role (vendors
+    // join through their vendor space), so it is refused before any seat
+    // check, and nothing is written.
+    const invited = await invite(creator, 'EVENT_VENDOR');
+    expect(invited.status).toBe(422);
+    expect(await prisma.teamInvite.count({ where: { tenantId } })).toBe(0);
+
+    // With room again (the seat freed), each goes through.
+    await prisma.customTier.update({ where: { id: (await prisma.tenant.findUniqueOrThrow({ where: { id: tenantId } })).customTierId! }, data: { maxSeats: 3 } });
+    expect((await createDirect(creator, 'EVENT_VENDOR')).status).toBe(201);
+    expect((await reactivate(creator, away.id)).status).toBe(200);
+    expect(await countSeats(tenantId)).toBe(3);
   }, 60_000);
 });
 
