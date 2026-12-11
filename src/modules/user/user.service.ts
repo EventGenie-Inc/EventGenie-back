@@ -241,7 +241,8 @@ export const userService = {
       ...(resolvedTenantId !== undefined && { tenantId: resolvedTenantId }),
     };
     try {
-      // A tenant admin or event admin takes a seat (Ticket 14, Round 3):
+      // A tenant admin, event admin or vendor admin takes a seat (Ticket 14,
+      // Rounds 3 and 3b):
       // refused at the plan's seat limit, 403 SEAT_LIMIT_REACHED, under the
       // tenant's team lock. Whoever asks, a super admin included.
       if (!resolvedTenantId) return await userRepository.create(createData);
@@ -267,9 +268,11 @@ export const userService = {
   // - assignments belong to EVENT_ADMIN only, so a change to any other
   //   role clears them in the same transaction (a TENANT_ADMIN is never
   //   locked, and a later demotion must not silently bring old ones back);
-  // - a change into a role that takes a seat (an active vendor made an
-  //   admin) is held to the plan's seat limit, 403 SEAT_LIMIT_REACHED
-  //   (Ticket 14, Round 3), in the same transaction.
+  // - a change that adds a seat is held to the plan's seat limit, 403
+  //   SEAT_LIMIT_REACHED (Ticket 14, Round 3), in the same transaction.
+  //   Every tenant role takes a seat since Round 3b (vendor admins too), so
+  //   this is the case where the change moves who stands in as the creator
+  //   (seat-tier-enforcement.util.ts).
   update: async (id: string, requestingRole: PlatformRole, tenantId: string | null, requesterId: string, data: UpdateUserDto) => {
     const target = await userService.getById(id, requestingRole, tenantId);
     const changes: UpdateUserDto = {
@@ -335,7 +338,8 @@ export const userService = {
     return archived;
   },
 
-  // A reactivated tenant admin or event admin takes a seat again: held to
+  // A reactivated tenant admin, event admin or vendor admin takes a seat
+  // again (Rounds 3 and 3b): held to
   // the plan's seat limit, 403 SEAT_LIMIT_REACHED (Ticket 14, Round 3), under
   // the tenant's team lock.
   reactivate: async (id: string, requestingRole: PlatformRole, tenantId: string | null) => {

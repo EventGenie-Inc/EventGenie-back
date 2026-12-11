@@ -12,11 +12,21 @@ import { launchLimitMessage, tierRefusalMessage } from './tier-refusal-wording.u
 //  account's creator.
 //
 //  A seat is:
-//  - an active (not suspended) TENANT_ADMIN or EVENT_ADMIN of the tenant;
-//  - an unexpired pending invitation to join the team (not accepted, not
-//    revoked, expiresAt still ahead).
+//  - an active (not suspended) TENANT_ADMIN, EVENT_ADMIN or EVENT_VENDOR
+//    (a vendor admin, who manages a vendor space) of the tenant: a user
+//    whose tenantId is the tenant's. Vendor admins since Round 3b (Levy,
+//    11 Dec), replacing decision 2's "vendors never count" for people;
+//  - an unexpired pending invitation to one of those roles (not accepted,
+//    not revoked, expiresAt still ahead). Team invitations don't offer the
+//    vendor role today (user-invite.service.ts refuses it), so in practice
+//    these are admin invitations.
 //  Never a seat: the account's creator (Tenant.creatorUserId), super admins
-//  (no tenant), suspended members, expired invitations, vendors.
+//  (no tenant), suspended members, expired invitations, and vendor
+//  listings and records themselves (VendorSpace, VendorService): a vendor
+//  admin counts once, through their own user, however many spaces they
+//  manage. A vendor admin with no tenant (a platform-level space's) is no
+//  organisation's seat, and linking a user to a space (VendorSpaceUser)
+//  changes no count.
 //
 //  One count (countSeats) and one check (withinSeatLimit), used at every
 //  point that can add a seat: inviting to the team and resending an expired
@@ -27,7 +37,7 @@ import { launchLimitMessage, tierRefusalMessage } from './tier-refusal-wording.u
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
-export const SEAT_ROLES: readonly PlatformRole[] = ['TENANT_ADMIN', 'EVENT_ADMIN'];
+export const SEAT_ROLES: readonly PlatformRole[] = ['TENANT_ADMIN', 'EVENT_ADMIN', 'EVENT_VENDOR'];
 export const takesSeatRole = (role: PlatformRole): boolean => SEAT_ROLES.includes(role);
 
 // Refusal at the seat limit: 403, told apart from the other tier 403s.
