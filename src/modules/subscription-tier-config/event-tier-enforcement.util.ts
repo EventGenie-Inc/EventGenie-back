@@ -3,7 +3,8 @@ import { tenantRepository } from '../tenant/tenant.repository.js';
 import { eventRepository } from '../event/event.repository.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { type EntitlementDerivableEvent } from '../event-pass/event-entitlement.util.js';
-import { resolveEventPlan, resolveTenantPlan, type ResolvedPlan } from './effective-plan.util.js';
+import { resolveEffectiveStatus, type EventDayLike } from '../event/event-status.util.js';
+import { resolveEventPlan, resolveTenantPlan, type ResolvedPlan, type TenantPlanState } from './effective-plan.util.js';
 import { launchLimitMessage, launchUnavailableMessage, tierRefusalMessage } from './tier-refusal-wording.util.js';
 
 export interface EventTierCheckInput {
@@ -53,30 +54,43 @@ export const paidTicketingRefusal = (plan: Pick<ResolvedPlan, 'name' | 'customTi
     plan
   );
 
-// The plan's active-event limit, on creating an event and on restoring an
-// archived one: told apart from the other tier 403s.
+// The plan's active-event limit, on publishing an event and on restoring an
+// archived published one: told apart from the other tier 403s.
 export const EVENT_LIMIT_REACHED = 'EVENT_LIMIT_REACHED';
 
-// Called before creating a new event (POST /api/events and event-draft
-// materialize). CREATION-TIME: correctly bound by the tenant's CURRENT
-// effective tier (Subscription Billing batch) — a lapsed tenant cannot
-// start a sixth event or a new PUBLIC/PAID one, exactly as a tenant who
-// never upgraded couldn't. This never touches an event that already
-// exists, so it cannot break one.
+// Called before creating a new event (POST /api/events, the wizard's
+// materialize, duplicating an event). CREATION-TIME: bound by the tenant's
+// CURRENT effective tier (Subscription Billing batch) — a lapsed tenant
+// cannot start a new PUBLIC/PAID one, exactly as a tenant who never
+// upgraded couldn't. This never touches an event that already exists, so
+// it cannot break one.
+//
+// No event limit here (Ticket 14, Round 3, decision 3): a new event is
+// always a draft, drafts never count, so one can always be created. The
+// limit is checked where an event becomes active (assertEventPublishable,
+// assertEventRestorable).
 export const assertEventCreatable = async (tenantId: string, input: EventTierCheckInput): Promise<void> => {
   const tenant = await tenantRepository.findById(tenantId);
   if (!tenant) throw new HttpError(404, 'Tenant not found');
 
   if (asksForCapability(input)) assertCapabilityGates(await resolveTenantPlan(tenant), input);
-  await assertWithinEventLimit(tenantId);
 };
 
+// What becomes active, and so counts, once published or restored: not
+// finished (by its days, as resolveEffectiveStatus derives it), and neither
+// an Event Pass event nor a granted one (eventRepository.countActive).
+export interface EventLimitCandidate {
+  eventPass: unknown;
+  eventGrantId: string | null;
+  eventDays: EventDayLike[];
+}
+export const countsTowardsEventLimit = (event: EventLimitCandidate): boolean =>
+  !event.eventPass && !event.eventGrantId && resolveEffectiveStatus({ status: 'PUBLISHED', eventDays: event.eventDays }) === 'PUBLISHED';
+
 // The plan's active-event limit alone, against the tenant's current
-// effective tier: 403 EVENT_LIMIT_REACHED. assertEventCreatable runs it
-// first, with every other refusal; each create path (POST /api/events, the
-// wizard's materialize, duplicating an event) runs it AGAIN inside its
-// write, with `tx`, after taking the tenant's event-creation lock
-// (eventRepository.lockEventCreation), so two creations at once can't both
+// effective tier: 403 EVENT_LIMIT_REACHED. Run by publishing (below), with
+// `tx`, after taking the tenant's event-limit lock
+// (eventRepository.lockEventCreation), so two publishes at once can't both
 // pass a limit only one of them fits.
 //
 // maxEvents is read from the tenant's effective plan (a standard tier's
@@ -93,7 +107,7 @@ export const assertWithinEventLimit = async (tenantId: string, tx?: Prisma.Trans
       throw new HttpError(
         403,
         tierRefusalMessage(
-          `The ${plan.name} plan allows a maximum of ${maxEvents} active event(s). Archive an existing event or upgrade your plan to create another.`,
+          `The ${plan.name} plan allows a maximum of ${maxEvents} active event(s). Archive an existing event or upgrade your plan to publish another.`,
           launchLimitMessage(`You've reached the limit of ${maxEvents} active event(s)`, 'Archive an event you no longer need'),
           plan
         ),
@@ -103,22 +117,34 @@ export const assertWithinEventLimit = async (tenantId: string, tx?: Prisma.Trans
   }
 };
 
+// Called by publishing (event.service.ts's publish), inside its write, after
+// the event-limit lock: a draft that becomes active is held to maxEvents.
+// One that wouldn't count once published (an Event Pass or granted event,
+// or one whose days have all passed) is never refused.
+export const assertEventPublishable = async (event: EventLimitCandidate & { tenantId: string }, tx: Prisma.TransactionClient): Promise<void> => {
+  if (!countsTowardsEventLimit(event)) return;
+  await assertWithinEventLimit(event.tenantId, tx);
+};
+
 // Called before restoring an archived event (event.service.ts's reactivate,
-// a super admin action): restoring makes it active again, so it is held to
-// the same maxEvents as creating one, against the tenant's current
-// effective tier. An event that has ever held an Event Pass isn't counted
-// as active (countActive), so restoring one never reaches the limit, and
-// neither is a granted event (custom tiers). Worded for whoever restores it,
-// never for a guest.
-export const assertEventRestorable = async (event: { tenantId: string; eventPass: unknown; eventGrantId: string | null }): Promise<void> => {
-  if (event.eventPass || event.eventGrantId) return;
+// a super admin action), inside its write, after the event-limit lock.
+// Restoring makes it active again only if it is published and not finished
+// (`status` is the EFFECTIVE status, as eventService.getById gives it): a
+// draft, a cancelled or a finished event restores freely. An Event Pass or
+// granted event never counts. Against the tenant's current effective tier.
+// Worded for whoever restores it, never for a guest.
+export const assertEventRestorable = async (
+  event: EventLimitCandidate & { tenantId: string; status: string },
+  tx?: Prisma.TransactionClient
+): Promise<void> => {
+  if (event.status !== 'PUBLISHED' || !countsTowardsEventLimit(event)) return;
   const tenant = await tenantRepository.findById(event.tenantId);
   if (!tenant) throw new HttpError(404, 'Tenant not found');
 
   const plan = await resolveTenantPlan(tenant);
   const maxEvents = plan.values.maxEvents;
   if (maxEvents == null) return;
-  if ((await eventRepository.countActive(event.tenantId)) < maxEvents) return;
+  if ((await eventRepository.countActive(event.tenantId, tx)) < maxEvents) return;
 
   throw new HttpError(
     403,
@@ -129,6 +155,14 @@ export const assertEventRestorable = async (event: { tenantId: string; eventPass
     ),
     EVENT_LIMIT_REACHED
   );
+};
+
+// The active events and the limit, for the tenant's plan usage
+// (GET /api/tenants/me's eventLimit). The same count and limit
+// assertWithinEventLimit enforces. limit null = unlimited.
+export const resolveActiveEventUsage = async (tenant: TenantPlanState & { id: string }): Promise<{ limit: number | null; currentCount: number }> => {
+  const [plan, currentCount] = await Promise.all([resolveTenantPlan(tenant), eventRepository.countActive(tenant.id)]);
+  return { limit: plan.values.maxEvents, currentCount };
 };
 
 // Called before updating an existing event (PUT /api/events/:id). No

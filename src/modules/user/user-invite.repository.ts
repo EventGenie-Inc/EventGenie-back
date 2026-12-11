@@ -1,5 +1,7 @@
 import prisma from '../../shared/prisma/prisma.client.js';
-import { type PlatformRole } from '@prisma/client';
+import { type PlatformRole, type Prisma } from '@prisma/client';
+
+type Tx = Prisma.TransactionClient;
 
 // TeamInvite rows: invitations to join a tenant (user-invite.service.ts).
 // Prisma queries only. Every by-id read takes the tenant it must belong to.
@@ -42,8 +44,8 @@ export const userInviteRepository = {
     tokenHash: string;
     expiresAt: Date;
     invitedByUserId: string;
-  }) =>
-    prisma.teamInvite.create({
+  }, tx: Tx = prisma) =>
+    tx.teamInvite.create({
       data: { ...data, lastSentAt: new Date() },
       include: inviteInclude,
     }),
@@ -51,8 +53,8 @@ export const userInviteRepository = {
   // Resend: a new token (the old link stops matching) and a new expiry.
   // Only an open invite is rotated; the caller checked, and the where
   // clause re-checks so a concurrent accept/revoke can't be undone.
-  rotateToken: async (id: string, tokenHash: string, expiresAt: Date) => {
-    const { count } = await prisma.teamInvite.updateMany({
+  rotateToken: async (id: string, tokenHash: string, expiresAt: Date, tx: Tx = prisma) => {
+    const { count } = await tx.teamInvite.updateMany({
       where: { id, acceptedAt: null, revokedAt: null },
       data: { tokenHash, expiresAt, lastSentAt: new Date() },
     });

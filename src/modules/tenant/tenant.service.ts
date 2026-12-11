@@ -6,6 +6,8 @@ import { withEffectiveStatus } from '../event/event-status.util.js';
 import { withMediaRetention } from '../event/event-media-retention.util.js';
 import { withEffectiveTier } from '../subscription/effective-tier.util.js';
 import { resolveVendorSpaceLimit } from '../vendor/vendor-tier-enforcement.util.js';
+import { resolveActiveEventUsage } from '../subscription-tier-config/event-tier-enforcement.util.js';
+import { resolveSeatUsage } from '../subscription-tier-config/seat-tier-enforcement.util.js';
 import { planSettingsFromValues } from '../subscription-tier-config/plan-settings.util.js';
 import { isCustomTierCurrent, resolveTenantPlan } from '../subscription-tier-config/effective-plan.util.js';
 import { customTierRepository } from '../custom-tier/custom-tier.repository.js';
@@ -108,9 +110,17 @@ export const tenantService = {
     const plan = await resolveTenantPlan(tenant);
     const planSettings = planSettingsFromValues(plan.values);
     const client = toClientTenant(effectiveTenant, plan.customTier);
+    // Plan usage (Ticket 14, Round 3): the active events and the seats in
+    // use, each with its limit, from the same count and limit the checks
+    // enforce (eventRepository.countActive, countSeats). Seats only with the
+    // teamMembers feature, as planSettings shows maxSeats.
+    const usage = {
+      eventLimit: await resolveActiveEventUsage(tenant),
+      ...(isFeatureEnabled('teamMembers') && { seatLimit: await resolveSeatUsage(tenant) }),
+    };
     // A switched-off feature's limit is never shown to a tenant: with
     // vendors off there is no vendorSpaceLimit at all.
-    if (!isFeatureEnabled('vendors')) return { ...client, planSettings };
+    if (!isFeatureEnabled('vendors')) return { ...client, planSettings, ...usage };
 
     const [limitInfo, currentCount] = await Promise.all([
       resolveVendorSpaceLimit(tenant),
@@ -120,6 +130,7 @@ export const tenantService = {
     return {
       ...client,
       planSettings,
+      ...usage,
       vendorSpaceLimit: {
         limit: limitInfo.limit, // null = unlimited; present whenever the vendors feature is on
         currentCount,

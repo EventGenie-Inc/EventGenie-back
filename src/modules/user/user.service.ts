@@ -16,6 +16,7 @@ import { eventAssignmentLock } from '../event-assignment/event-assignment-lock.u
 import { userInviteRepository } from './user-invite.repository.js';
 import { type SetAssignmentsDto } from './user.types.js';
 import { assertNotInternalTenant } from '../tenant/internal-tenant.util.js';
+import { withinSeatLimit } from '../subscription-tier-config/seat-tier-enforcement.util.js';
 
 // One email, one account, platform-wide. Thrown by POST /api/users and by
 // team invitations (create, resend, accept), both from the pre-check and
@@ -232,14 +233,21 @@ export const userService = {
     // a generic 500): the client marks the email field from the code.
     if (existing) throw userEmailTakenError();
 
+    const createData: CreateUserDto = {
+      firebaseUid: data.firebaseUid,
+      email,
+      username: data.username,
+      role: data.role,
+      ...(resolvedTenantId !== undefined && { tenantId: resolvedTenantId }),
+    };
     try {
-      return await userRepository.create({
-        firebaseUid: data.firebaseUid,
-        email,
-        username: data.username,
-        role: data.role,
-        ...(resolvedTenantId !== undefined && { tenantId: resolvedTenantId }),
-      });
+      // A tenant admin or event admin takes a seat (Ticket 14, Round 3):
+      // refused at the plan's seat limit, 403 SEAT_LIMIT_REACHED, under the
+      // tenant's team lock. Whoever asks, a super admin included.
+      if (!resolvedTenantId) return await userRepository.create(createData);
+      return await userRepository.withTenantTeamLock(resolvedTenantId, (tx) =>
+        withinSeatLimit(resolvedTenantId, tx, () => userRepository.create(createData, tx))
+      );
     } catch (err) {
       // Two creations of one email at the same moment both pass the check
       // above; the unique index stops the second. Same 409, not a 500.
@@ -258,7 +266,10 @@ export const userService = {
   //   is 409, checked under the tenant's team lock (user.repository.ts);
   // - assignments belong to EVENT_ADMIN only, so a change to any other
   //   role clears them in the same transaction (a TENANT_ADMIN is never
-  //   locked, and a later demotion must not silently bring old ones back).
+  //   locked, and a later demotion must not silently bring old ones back);
+  // - a change into a role that takes a seat (an active vendor made an
+  //   admin) is held to the plan's seat limit, 403 SEAT_LIMIT_REACHED
+  //   (Ticket 14, Round 3), in the same transaction.
   update: async (id: string, requestingRole: PlatformRole, tenantId: string | null, requesterId: string, data: UpdateUserDto) => {
     const target = await userService.getById(id, requestingRole, tenantId);
     const changes: UpdateUserDto = {
@@ -288,8 +299,10 @@ export const userService = {
         const others = await userRepository.countOtherActiveWithRole(tx, targetTenantId, 'TENANT_ADMIN', id);
         if (others === 0) throw new HttpError(409, LAST_TENANT_ADMIN_DEMOTE_MESSAGE);
       }
-      if (changes.role !== 'EVENT_ADMIN') await eventAssignmentRepository.deleteAllForUser(tx, id);
-      return userRepository.update(id, changes, tx);
+      return withinSeatLimit(targetTenantId, tx, async () => {
+        if (changes.role !== 'EVENT_ADMIN') await eventAssignmentRepository.deleteAllForUser(tx, id);
+        return userRepository.update(id, changes, tx);
+      });
     });
   },
 
@@ -322,11 +335,19 @@ export const userService = {
     return archived;
   },
 
+  // A reactivated tenant admin or event admin takes a seat again: held to
+  // the plan's seat limit, 403 SEAT_LIMIT_REACHED (Ticket 14, Round 3), under
+  // the tenant's team lock.
   reactivate: async (id: string, requestingRole: PlatformRole, tenantId: string | null) => {
     // Must look up including archived — the whole point of reactivate is
     // to find a user that is currently archived and un-archive them.
     const user = await userService.getById(id, requestingRole, tenantId, true);
-    const reactivated = await userRepository.reactivate(id);
+    const userTenantId = user.tenantId;
+    const reactivated = userTenantId
+      ? await userRepository.withTenantTeamLock(userTenantId, (tx) =>
+          withinSeatLimit(userTenantId, tx, () => userRepository.reactivate(id, tx))
+        )
+      : await userRepository.reactivate(id);
     await reactivateFirebaseAccount(user.firebaseUid);
     return reactivated;
   },

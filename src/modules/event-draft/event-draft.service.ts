@@ -7,7 +7,7 @@ import { eventAssignmentRepository } from '../event-assignment/event-assignment.
 import { HttpError } from '../../shared/errors/http-error.js';
 import { type UpsertEventDraftDto } from './event-draft.types.js';
 import { type EventVisibility, type EventTicketing, type RsvpFieldType } from '@prisma/client';
-import { assertEventCreatable, assertWithinEventLimit } from '../subscription-tier-config/event-tier-enforcement.util.js';
+import { assertEventCreatable } from '../subscription-tier-config/event-tier-enforcement.util.js';
 import { resolveNewDay, findDuplicateDayLabel } from '../event-day/event-day-validation.util.js';
 import { resolveTicketType } from '../ticket/ticket-validation.util.js';
 import { assertTicketQuantityWithinCeiling } from '../guest/guest-ceiling.util.js';
@@ -263,11 +263,9 @@ export const eventDraftService = {
     // transaction (eventService.create does the same; see isCreatorLocked).
     const assignCreator = await isCreatorLocked(userId);
 
+    // No event limit: the event is created as a draft, and drafts never
+    // count (Ticket 14, Round 3). The limit is checked when it's published.
     const result = await prisma.$transaction(async (tx) => {
-      // Counted again under the tenant's event-creation lock, so two
-      // creations at once can't both pass the plan's event limit.
-      await eventRepository.lockEventCreation(tx, tenantId);
-      await assertWithinEventLimit(tenantId, tx);
       const event = await tx.event.create({
         data: {
           tenantId,

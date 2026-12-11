@@ -105,8 +105,9 @@ describe('granting to chosen tenants', () => {
   it('each gets its own draft copy with the granted feature set, not counted against its event limit, and an email', async () => {
     const a = await freeTenant();
     const b = await freeTenant();
-    // A is at Free's limit of 1 active event already.
-    await prisma.event.create({ data: { tenantId: a.tenantId, createdByUserId: a.admin.id, name: 'Own event', createdBy: a.admin.id, updatedBy: a.admin.id } });
+    // A is at Free's limit of 1 active event already (published, no days:
+    // never finishes).
+    await prisma.event.create({ data: { tenantId: a.tenantId, createdByUserId: a.admin.id, name: 'Own event', status: 'PUBLISHED', createdBy: a.admin.id, updatedBy: a.admin.id } });
 
     const res = await grant({ sourceEventId: templateId, name: 'Freshers week', firstDate: '2027-04-01', grantedTier: 'CELEBRATE', tenantIds: [a.tenantId, b.tenantId] });
     expect(res.status).toBe(201);
