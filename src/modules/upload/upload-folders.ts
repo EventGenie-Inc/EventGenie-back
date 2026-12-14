@@ -78,6 +78,25 @@ export const tenantCoverFolder = (tenantId: string): string => `${storageEnv()}/
 // A company logo given with an event's feedback: the company's, not the event's.
 export const feedbackLogoFolder = (tenantId: string): string => `${storageEnv()}/t/${tenantId}/feedback-logo`;
 
+// A vendor space's images, the event shape with `v` for the owner:
+//   <env>/t/<tenantId>/v/<vendorSpaceId>/<kind>/<uuid>
+// The space is the owner; a service's or product's own id is on its
+// StoredFile row, as an event's files name their event and nothing deeper.
+// A listing image uploaded before its space exists (a new space) goes in the
+// tenant's listing folder, like a new event's cover.
+export const VENDOR_FILE_SEGMENTS = {
+  VENDOR_SPACE: 'listing',
+  VENDOR_SERVICE: 'service',
+  VENDOR_PRODUCT: 'product',
+} as const;
+
+export type VendorFileKind = keyof typeof VENDOR_FILE_SEGMENTS;
+
+export const vendorFileFolder = (tenantId: string, vendorSpaceId: string, kind: VendorFileKind): string =>
+  `${storageEnv()}/t/${tenantId}/v/${vendorSpaceId}/${VENDOR_FILE_SEGMENTS[kind]}`;
+
+export const tenantVendorListingFolder = (tenantId: string): string => `${storageEnv()}/t/${tenantId}/vendor-listing`;
+
 export const memoryHubFolder = (tenantId: string, eventId: string): string => eventFileFolder(tenantId, eventId, 'MEMORY_ITEM');
 export const invitationDesignFolder = (tenantId: string, eventId: string): string => eventFileFolder(tenantId, eventId, 'INVITATION_DESIGN');
 export const designAssetFolder = (tenantId: string, eventId: string): string => eventFileFolder(tenantId, eventId, 'DESIGN_ASSET');

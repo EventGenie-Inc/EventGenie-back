@@ -6,7 +6,8 @@ import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
 import { assertMemoryHubAccessible, assertMemoryHubQuotaAvailable } from '../memory-hub/memory-hub-tier-enforcement.util.js';
 import { assertMemoryItemMediaTypeAvailable } from '../memory-hub/memory-item-limits.util.js';
 import { storedFileService, type UploadedBy } from '../storage/stored-file.service.js';
-import { type RequestUploadSignatureDto, type UploadSignatureResponse } from './upload.types.js';
+import { isVendorUploadPurpose, type RequestUploadSignatureDto, type UploadSignatureResponse } from './upload.types.js';
+import { vendorImagesService } from '../vendor/vendor-images.service.js';
 
 // ─────────────────────────────────────────
 //  UPLOAD SERVICE
@@ -40,6 +41,17 @@ export const uploadService = {
     data: RequestUploadSignatureDto,
     userId: string
   ): Promise<UploadSignatureResponse> => {
+    // A vendor space's images: vendor-images.service.ts (whose roles,
+    // spaces and organisation it checks itself).
+    if (isVendorUploadPurpose(data.purpose)) {
+      return vendorImagesService.requestUploadSignature(requestingRole, requestingTenantId, userId, { ...data, purpose: data.purpose });
+    }
+    // Everything else here is an event's upload: never a vendor's
+    // (upload.router.ts refuses them first; checked again before any event
+    // is looked up, so a vendor learns nothing about which events exist).
+    if (requestingRole === 'EVENT_VENDOR') {
+      throw new HttpError(403, 'You do not have permission to access this resource');
+    }
     if (data.purpose === 'MEMORY_ITEM') {
       return uploadService.requestOrganiserMemoryItemSignature(requestingRole, requestingTenantId, data, userId);
     }

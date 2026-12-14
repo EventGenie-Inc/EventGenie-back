@@ -3,9 +3,13 @@ import { vendorService } from './vendor.service.js';
 import { authenticate } from '../../shared/middleware/auth.middleware.js';
 import {
   requireEventAdminOrVendor,
+  requireRole,
   requireTenantAdmin,
   requireVendorSpaceOwner,
 } from '../../shared/middleware/role.middleware.js';
+import { vendorRestoreRequestLimiter } from '../../shared/middleware/rate-limit.middleware.js';
+import { PlatformRole } from '@prisma/client';
+import { vendorRestoreService } from './vendor-restore.service.js';
 import { requireFeature } from '../../shared/middleware/feature.middleware.js';
 import { type AuthenticatedRequest } from '../../shared/types/common.types.js';
 import { HttpError } from '../../shared/errors/http-error.js';
@@ -135,19 +139,42 @@ router.delete('/:id', requireVendorSpaceOwner('id'), async (req: Request, res: R
   } catch (err) { next(err); }
 });
 
-// POST /api/vendors/:id/reactivate
+// ─────────────────────────────────────────
+//  RESTORING AN ARCHIVED SPACE (vendor-restore.service.ts)
 //
-// Self-service restore (TENANT_ADMIN of the owning tenant, or
-// SUPER_ADMIN) — NOT gated by requireVendorSpaceOwner, because that
-// middleware's own lookup filters isArchived:false and would 404 an
-// archived space before this route ever ran. requireTenantAdmin is a
-// role-shape check only; the real tenant-ownership check happens inside
-// vendorService.reactivateSpace via its own includeArchived lookup.
-router.post('/:id/reactivate', requireTenantAdmin, async (req: Request, res: Response, next: NextFunction) => {
+//  A tenant admin, an event admin or a member vendor asks; a super admin
+//  approves or rejects (/api/admin/vendor-restore-requests, or restores
+//  directly with POST /api/admin/vendors/:id/reactivate). Not behind
+//  requireVendorSpaceOwner, whose lookup hides archived spaces: the service
+//  holds each caller to their organisation's spaces, a vendor to the ones
+//  they are a member of (404 otherwise).
+//
+//  GET    /:id/restore-eligibility     whether restoring would fit the plan now
+//  POST   /:id/restore-request         { message? } 201 new, 200 the pending one
+//  POST   /:id/cancel-restore-request  the pending request, cancelled
+// ─────────────────────────────────────────
+const requireRestoreRequester = requireRole(PlatformRole.TENANT_ADMIN, PlatformRole.EVENT_ADMIN, PlatformRole.EVENT_VENDOR);
+
+router.get('/:id/restore-eligibility', requireRestoreRequester, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;
-    const space = await vendorService.reactivateSpace(req.params['id'] as string, auth.user.id, auth.user.role, auth.user.tenantId);
-    res.status(200).json({ status: 'ok', data: space });
+    res.status(200).json({ status: 'ok', data: await vendorRestoreService.eligibility(req.params['id'] as string, auth.user) });
+  } catch (err) { next(err); }
+});
+
+router.post('/:id/restore-request', requireRestoreRequester, vendorRestoreRequestLimiter, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    const result = await vendorRestoreService.request(req.params['id'] as string, auth.user, req.body);
+    res.status(result.created ? 201 : 200).json({ status: 'ok', data: result.request });
+  } catch (err) { next(err); }
+});
+
+router.post('/:id/cancel-restore-request', requireRestoreRequester, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    await vendorRestoreService.cancel(req.params['id'] as string, auth.user);
+    res.status(200).json({ status: 'ok', data: null });
   } catch (err) { next(err); }
 });
 

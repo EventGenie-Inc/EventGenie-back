@@ -16,6 +16,11 @@ export const ADMIN_AUDIT_ACTIONS = {
   // Events
   EVENT_RESTORED: 'EVENT_RESTORED',
   EVENT_MEDIA_PURGED: 'EVENT_MEDIA_PURGED',
+  // A super admin's decisions on vendor spaces only: a tenant's own restore
+  // requests, image edits and refusals are never logged here (Levy, 2026-12-13).
+  VENDOR_RESTORE_REQUEST_APPROVED: 'VENDOR_RESTORE_REQUEST_APPROVED',
+  VENDOR_RESTORE_REQUEST_REJECTED: 'VENDOR_RESTORE_REQUEST_REJECTED',
+  VENDOR_SPACE_RESTORED: 'VENDOR_SPACE_RESTORED',
   EVENT_GRANTED: 'EVENT_GRANTED',
   // A grant made (platform-wide; each tenant's copy is its own EVENT_GRANTED).
   EVENT_GRANT_CREATED: 'EVENT_GRANT_CREATED',

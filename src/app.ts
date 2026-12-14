@@ -30,6 +30,7 @@ import memoryHubRouter from './modules/memory-hub/memory-hub.router.js';
 import memoryHubDownloadRouter from './modules/memory-hub/memory-hub-download.router.js';
 import memoryHubPublicRouter from './modules/memory-hub/memory-hub-public.router.js';
 import vendorRouter from './modules/vendor/vendor.router.js';
+import vendorAdminRouter from './modules/vendor/vendor-admin.router.js';
 import subscriptionTierConfigRouter from './modules/subscription-tier-config/subscription-tier-config.router.js';
 import rsvpFieldRouter from './modules/rsvp-field/rsvp-field.router.js';
 import rsvpResponseRouter from './modules/rsvp-response/rsvp-response.router.js';
@@ -399,6 +400,7 @@ app.use('/api/admin/feedback', feedbackAdminRouter);
 //  Guards are per route, so other /api/admin/* paths pass through.
 // ─────────────────────────────────────────
 app.use('/api/admin', adminConsoleRouter);
+app.use('/api/admin', vendorAdminRouter);
 
 // ─────────────────────────────────────────
 //  ARCHIVED-EVENT MEDIA (super admin only; anyone else gets the global 404)

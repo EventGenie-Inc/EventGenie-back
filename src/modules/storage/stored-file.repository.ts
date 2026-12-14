@@ -24,6 +24,17 @@ export interface NewStoredFile {
   uploadedByInviteId?: string | null;
   // A starter design's file (STARTER_ASSET, STARTER_RENDER).
   starterId?: string | null;
+  // A vendor image's owners (VENDOR_SPACE, VENDOR_SERVICE, VENDOR_PRODUCT).
+  vendorSpaceId?: string | null;
+  vendorServiceId?: string | null;
+  productId?: string | null;
+}
+
+// A vendor image's owners, set when it is attached.
+export interface VendorFileOwner {
+  vendorSpaceId: string;
+  vendorServiceId?: string | null;
+  productId?: string | null;
 }
 
 export interface ClaimedFile {
@@ -57,18 +68,25 @@ export const storedFileRepository = {
   // the meantime.
   attach: async (
     id: string,
-    owner: { eventId: string | null; draftId: string | null; fromDraftId?: string | null },
+    owner: { eventId: string | null; draftId: string | null; fromDraftId?: string | null; vendor?: VendorFileOwner | null },
     now: Date,
     db: Db = prisma
   ): Promise<boolean> => {
     const from: Prisma.StoredFileWhereInput[] = [{ status: { in: ['SIGNED', 'UPLOADED'] } }];
     if (owner.fromDraftId) from.push({ status: 'ATTACHED', draftId: owner.fromDraftId });
+    const vendor = owner.vendor
+      ? { vendorSpaceId: owner.vendor.vendorSpaceId, vendorServiceId: owner.vendor.vendorServiceId ?? null, productId: owner.vendor.productId ?? null }
+      : {};
     const { count } = await db.storedFile.updateMany({
       where: { id, OR: from },
-      data: { status: 'ATTACHED', attachedAt: now, eventId: owner.eventId, draftId: owner.draftId },
+      data: { status: 'ATTACHED', attachedAt: now, eventId: owner.eventId, draftId: owner.draftId, ...vendor },
     });
     return count === 1;
   },
+
+  // The ids of the files matching `where` still kept (not yet requested).
+  findIdsOpenForDeletion: async (where: Prisma.StoredFileWhereInput, db: Db = prisma): Promise<string[]> =>
+    (await db.storedFile.findMany({ where: { AND: [where, { status: { in: OPEN_FOR_DELETION } }] }, select: { id: true } })).map((f) => f.id),
 
   // Marks every file matching `where` that is still kept for deletion.
   // The worker deletes it (storage-deletion.worker.ts). Returns the count.

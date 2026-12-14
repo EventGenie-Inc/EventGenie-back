@@ -15,6 +15,12 @@ import { type PlatformRole } from '@prisma/client';
 import { resolveTenantScope, isTenantScopeEmptyForList } from '../../shared/utils/tenant-scope.util.js';
 import { plansWithCapability } from '../subscription-tier-config/effective-plan.util.js';
 import { assertNotInternalTenant } from '../tenant/internal-tenant.util.js';
+import { vendorImagesService } from './vendor-images.service.js';
+
+// The organisation a service's or product's images are stored under: its
+// space's (null for a platform-level space, which can't hold images).
+const spaceTenantId = async (vendorSpaceId: string): Promise<string | null> =>
+  (await vendorRepository.findSpaceRow(vendorSpaceId))?.tenantId ?? null;
 
 // The tiers whose vendor spaces rank first in discovery: a tier setting
 // (vendorPriorityPlacement), read once per search.
@@ -199,32 +205,56 @@ export const vendorService = {
 
     // Never the internal organisation's: discovery would show it to tenants.
     await assertNotInternalTenant(resolvedTenantId);
+    // Refused before any image is measured; checked again below, under the
+    // lock, where it counts.
     await assertVendorSpaceCreatable(resolvedTenantId);
 
-    return vendorRepository.createSpace(userId, { ...data, ...(resolvedTenantId !== null && { tenantId: resolvedTenantId }) });
+    // Listing images: accepted first, outside the transaction (Cloudinary).
+    const images = await vendorImagesService.planImages(data, { kind: 'VENDOR_SPACE', tenantId: resolvedTenantId, vendorSpaceId: null }, null);
+    const now = new Date();
+
+    // Under the organisation's vendor-space lock, as restoring takes it, so
+    // a create and a restore (or two creates) at once can't both pass a
+    // limit only one fits.
+    return vendorRepository.withTransaction(async (tx) => {
+      if (resolvedTenantId) {
+        await vendorRepository.lockVendorSpaces(tx, resolvedTenantId);
+        await assertVendorSpaceCreatable(resolvedTenantId, tx);
+      }
+      const space = await vendorRepository.createSpace(
+        userId,
+        { ...data, ...(resolvedTenantId !== null && { tenantId: resolvedTenantId }) },
+        images?.images,
+        tx
+      );
+      if (images) await vendorImagesService.applyImages(tx, images, 'VENDOR_SPACE', resolvedTenantId, { vendorSpaceId: space.id }, now);
+      return space;
+    });
   },
 
   updateSpace: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: UpdateVendorSpaceDto) => {
-    await vendorService.getSpaceById(id, requestingRole, tenantId); // throws 404 if wrong tenant
-    return vendorRepository.updateSpace(id, userId, data);
+    const current = await vendorService.getSpaceById(id, requestingRole, tenantId); // throws 404 if wrong tenant
+    const images = await vendorImagesService.planImages(data, { kind: 'VENDOR_SPACE', tenantId: current.tenantId, vendorSpaceId: id }, current);
+    if (!images) return vendorRepository.updateSpace(id, userId, data);
+    return vendorRepository.withTransaction(async (tx) => {
+      const space = await vendorRepository.updateSpace(id, userId, data, images.images, tx);
+      await vendorImagesService.applyImages(tx, images, 'VENDOR_SPACE', current.tenantId, { vendorSpaceId: id });
+      return space;
+    });
   },
 
+  // Archived, with archivedAt: its images go 30 days later (storage
+  // retention, rule 6) unless it is restored first; its unsaved uploads go
+  // now. Restoring is a request a super admin decides, or a super admin's
+  // own restore (vendor-restore.service.ts).
   archiveSpace: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null) => {
     await vendorService.getSpaceById(id, requestingRole, tenantId);
-    return vendorRepository.archiveSpace(id, userId);
-  },
-
-  // Self-service restore (TENANT_ADMIN of the owning tenant, or
-  // SUPER_ADMIN) — mirrors Guest/Invite's precedent (already
-  // self-service, transitively tenant-scoped) rather than Event/User/
-  // Tenant's precedent (SUPER_ADMIN-only "support" action), since vendor
-  // space management is already self-service at every other step.
-  reactivateSpace: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null) => {
-    // Must look up including archived — the whole point of reactivate is
-    // to find a vendor space that is currently archived and un-archive it.
-    await vendorService.getSpaceById(id, requestingRole, tenantId, true);
-    await vendorRepository.reactivateSpace(id, userId);
-    return vendorService.getSpaceById(id, requestingRole, tenantId, true);
+    const now = new Date();
+    return vendorRepository.withTransaction(async (tx) => {
+      const space = await vendorRepository.archiveSpace(id, userId, now, tx);
+      await vendorImagesService.requestUnsavedForArchive(tx, { vendorSpaceId: id }, now);
+      return space;
+    });
   },
 
   // ── Vendor User Assignment (VendorSpaceUser join table) ───────────
@@ -326,18 +356,42 @@ export const vendorService = {
   },
 
   createService: async (vendorSpaceId: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: CreateVendorServiceDto) => {
-    await vendorService.getSpaceById(vendorSpaceId, requestingRole, tenantId);
-    return vendorRepository.createService(vendorSpaceId, userId, data);
+    const space = await vendorService.getSpaceById(vendorSpaceId, requestingRole, tenantId);
+    const images = await vendorImagesService.planImages(data, { kind: 'VENDOR_SERVICE', tenantId: space.tenantId, vendorSpaceId, vendorServiceId: null }, null);
+    if (!images) return vendorRepository.createService(vendorSpaceId, userId, data);
+    return vendorRepository.withTransaction(async (tx) => {
+      const service = await vendorRepository.createService(vendorSpaceId, userId, data, images.images, tx);
+      await vendorImagesService.applyImages(tx, images, 'VENDOR_SERVICE', space.tenantId, { vendorSpaceId, vendorServiceId: service.id });
+      return service;
+    });
   },
 
   updateService: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: UpdateVendorServiceDto) => {
-    await vendorService.getServiceById(id, requestingRole, tenantId);
-    return vendorRepository.updateService(id, userId, data);
+    const current = await vendorService.getServiceById(id, requestingRole, tenantId);
+    const ownerTenantId = await spaceTenantId(current.vendorSpaceId);
+    const images = await vendorImagesService.planImages(
+      data,
+      { kind: 'VENDOR_SERVICE', tenantId: ownerTenantId, vendorSpaceId: current.vendorSpaceId, vendorServiceId: id },
+      current
+    );
+    if (!images) return vendorRepository.updateService(id, userId, data);
+    return vendorRepository.withTransaction(async (tx) => {
+      const service = await vendorRepository.updateService(id, userId, data, images.images, tx);
+      await vendorImagesService.applyImages(tx, images, 'VENDOR_SERVICE', ownerTenantId, { vendorSpaceId: current.vendorSpaceId, vendorServiceId: id });
+      return service;
+    });
   },
 
+  // As a space's archive: archivedAt starts its images' (and its products')
+  // 30 days; its unsaved uploads go now.
   archiveService: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null) => {
-    await vendorService.getServiceById(id, requestingRole, tenantId);
-    return vendorRepository.archiveService(id, userId);
+    const service = await vendorService.getServiceById(id, requestingRole, tenantId);
+    const now = new Date();
+    return vendorRepository.withTransaction(async (tx) => {
+      const archived = await vendorRepository.archiveService(id, userId, now, tx);
+      await vendorImagesService.requestUnsavedForArchive(tx, { vendorSpaceId: service.vendorSpaceId, vendorServiceId: id }, now);
+      return archived;
+    });
   },
 
   reactivateService: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null) => {
@@ -364,19 +418,47 @@ export const vendorService = {
     return product;
   },
 
+  // A product's images come only from our uploader (imageUrls with their
+  // imagePublicIds); a bare list of links is no longer saved.
   createProduct: async (vendorServiceId: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: CreateProductDto) => {
-    await vendorService.getServiceById(vendorServiceId, requestingRole, tenantId);
-    return vendorRepository.createProduct(vendorServiceId, userId, data);
+    const service = await vendorService.getServiceById(vendorServiceId, requestingRole, tenantId);
+    const ownerTenantId = await spaceTenantId(service.vendorSpaceId);
+    const images = await vendorImagesService.planImages(
+      data,
+      { kind: 'VENDOR_PRODUCT', tenantId: ownerTenantId, vendorSpaceId: service.vendorSpaceId, vendorServiceId, productId: null },
+      null
+    );
+    if (!images) return vendorRepository.createProduct(vendorServiceId, userId, data);
+    return vendorRepository.withTransaction(async (tx) => {
+      const product = await vendorRepository.createProduct(vendorServiceId, userId, data, images.images, tx);
+      await vendorImagesService.applyImages(tx, images, 'VENDOR_PRODUCT', ownerTenantId, { vendorSpaceId: service.vendorSpaceId, vendorServiceId, productId: product.id });
+      return product;
+    });
   },
 
   updateProduct: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: UpdateProductDto) => {
-    await vendorService.getProductById(id, requestingRole, tenantId);
-    return vendorRepository.updateProduct(id, userId, data);
+    const current = await vendorService.getProductById(id, requestingRole, tenantId);
+    const service = await vendorService.getServiceById(current.vendorServiceId, requestingRole, tenantId);
+    const ownerTenantId = await spaceTenantId(service.vendorSpaceId);
+    const owner = { vendorSpaceId: service.vendorSpaceId, vendorServiceId: current.vendorServiceId, productId: id };
+    const images = await vendorImagesService.planImages(data, { kind: 'VENDOR_PRODUCT', tenantId: ownerTenantId, ...owner }, current);
+    if (!images) return vendorRepository.updateProduct(id, userId, data);
+    return vendorRepository.withTransaction(async (tx) => {
+      const product = await vendorRepository.updateProduct(id, userId, data, images.images, tx);
+      await vendorImagesService.applyImages(tx, images, 'VENDOR_PRODUCT', ownerTenantId, owner);
+      return product;
+    });
   },
 
   archiveProduct: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null) => {
-    await vendorService.getProductById(id, requestingRole, tenantId);
-    return vendorRepository.archiveProduct(id, userId);
+    const product = await vendorService.getProductById(id, requestingRole, tenantId);
+    const service = await vendorService.getServiceById(product.vendorServiceId, requestingRole, tenantId);
+    const now = new Date();
+    return vendorRepository.withTransaction(async (tx) => {
+      const archived = await vendorRepository.archiveProduct(id, userId, now, tx);
+      await vendorImagesService.requestUnsavedForArchive(tx, { vendorSpaceId: service.vendorSpaceId, productId: id }, now);
+      return archived;
+    });
   },
 
   reactivateProduct: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null) => {

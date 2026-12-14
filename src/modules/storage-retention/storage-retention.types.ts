@@ -23,6 +23,13 @@ export const STORAGE_RETENTION_SWEEP_FIRST_RUN_DELAY_MS = 5 * 60 * 1000;
 export const ITEM_DELETION_BATCH_SIZE = 100;
 export const ITEM_DELETION_MAX_BATCHES_PER_RUN = 10;
 
+// An archived vendor space's, service's or product's images: kept this long
+// after archiving (Levy, 2026-12-13: the same 30 days as an archived event's
+// media), then deleted unless it was restored. Owners claimed per run, per
+// kind of owner.
+export const VENDOR_IMAGE_RETENTION_DAYS = 30;
+export const VENDOR_IMAGE_PURGES_PER_RUN = 100;
+
 export type RemindedReason = Extract<DocumentRetentionReason, 'FINISHED' | 'CANCELLED'>;
 
 export const retentionDaysFor = (reason: RemindedReason): number =>
@@ -72,4 +79,6 @@ export interface StorageRetentionSweepResult {
   // Per archived event: documents its media purge left, requested now.
   archivedEventDocuments: { eventId: string; requestedCount: number }[];
   reminders: { eventId: string; reason: RemindedReason; recipientCount: number; failedCount: number }[];
+  // Archived vendor spaces, services and products whose images were requested.
+  vendorImagePurges: { owner: 'SPACE' | 'SERVICE' | 'PRODUCT'; id: string; requestedCount: number }[];
 }
