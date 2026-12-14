@@ -50,14 +50,15 @@ export const resolveVendorSpaceLimit = async (tenant: TenantPlanState): Promise<
 //  plan a vendor refusal names: never one to upgrade to (Levy, 2026-12-13).
 // ─────────────────────────────────────────
 
-const marketplaceRefusal = (plan: ResolvedPlan, toDoWhat: string): HttpError =>
+const marketplaceRefusal = (plan: ResolvedPlan, toDoWhat: string, code?: string): HttpError =>
   new HttpError(
     403,
     tierRefusalMessage(
       `The ${plan.name} plan doesn't include the vendor marketplace. Upgrade your plan to ${toDoWhat}.`,
       launchUnavailableMessage('The vendor marketplace'),
       plan
-    )
+    ),
+    code
   );
 
 type SpaceAction = 'create' | 'restore' | 'restoreForOrganisation';
@@ -174,6 +175,20 @@ export const assertVendorImagesAvailable = async (tenantId: string): Promise<voi
   if (!tenant) throw new HttpError(404, 'Tenant not found');
   const plan = await resolveTenantPlan(tenant);
   if (!plan.values.vendorMarketplace) throw marketplaceRefusal(plan, 'add images to a vendor listing');
+};
+
+// Before a vendor admin is invited, or their invitation resent
+// (user-invite.service.ts), or created directly (user.service.ts create,
+// worded 'add a vendor admin'): the same gate, worded for the invitation, with
+// VENDOR_MARKETPLACE_UNAVAILABLE so the team screen can tell it from the
+// seat limit's 403.
+export const assertVendorAdminInvitable = async (tenantId: string, toDoWhat = 'invite a vendor admin'): Promise<void> => {
+  const tenant = await tenantRepository.findById(tenantId);
+  if (!tenant) throw new HttpError(404, 'Tenant not found');
+  const plan = await resolveTenantPlan(tenant);
+  if (!plan.values.vendorMarketplace) {
+    throw marketplaceRefusal(plan, toDoWhat, VENDOR_ERROR_CODES.MARKETPLACE_UNAVAILABLE);
+  }
 };
 
 // Called before EVENT-SCOPED discovery (vendor.service.ts's

@@ -16,6 +16,19 @@ import { resolveTenantScope, isTenantScopeEmptyForList } from '../../shared/util
 import { plansWithCapability } from '../subscription-tier-config/effective-plan.util.js';
 import { assertNotInternalTenant } from '../tenant/internal-tenant.util.js';
 import { vendorImagesService } from './vendor-images.service.js';
+import { deriveVendorArea, parseListingSwitch, parseVendorArea } from './vendor-area.util.js';
+import { userInviteService } from '../user/user-invite.service.js';
+import { isUniqueViolationOfIndex } from '../../shared/utils/prisma-error.util.js';
+
+// The space (and service) in the URL a service or product must belong to:
+// /api/vendors/:vendorSpaceId/services/:serviceId/... A record of another
+// space is the same 404 as one that doesn't exist, so a vendor admin linked
+// to one space can't reach a sibling space's services and products through
+// it (the vendor admin rule, 2026-12-14). Optional for internal callers.
+export interface VendorRouteScope {
+  vendorSpaceId: string;
+  vendorServiceId?: string;
+}
 
 // The organisation a service's or product's images are stored under: its
 // space's (null for a platform-level space, which can't hold images).
@@ -42,15 +55,48 @@ const priorityPlans = () => plansWithCapability('vendorPriorityPlacement');
 //  can manage it (their tenant-scoped lookups will never match a null
 //  tenantId). Only SUPER_ADMIN can create, edit, or assign users to one.
 //
-//  DISCOVERY RESULTS deliberately include full vendor contact details
-//  (email, phoneNumber) — recorded decision, not an oversight: without
-//  in-app messaging there is no other way for an organiser to reach a
-//  vendor they've found. Known, accepted tradeoff: any CELEBRATE/ELEVATE
-//  tenant can retrieve every vendor's contact info across the platform
-//  via these endpoints — a scrapeable directory. Revisit when in-app
-//  messaging exists, or if discovery abuse appears. Do not "fix" this
-//  by stripping fields here without re-raising it first.
+//  DISCOVERY RESULTS are the public listing only (vendor.repository.ts's
+//  publicListingSelect): name, description, area, images, services and
+//  products, an area (suburb and city) instead of the street address,
+//  coordinates rounded to 2 places, and the email, phone number or website
+//  only when the space switches it on. No user record or internal id beyond
+//  the listing's own (Levy, 2026-12-14, replacing the earlier decision that
+//  discovery carried the vendor's email and phone number).
 // ─────────────────────────────────────────
+// The public listing fields of a space's create or update (Levy,
+// 2026-12-14): the area (blank or absent: derived from the address; on an
+// update, re-derived when the address changes and the space has none yet)
+// and the contact switches. Anything not sent is left out.
+const listingFields = (
+  data: { area?: unknown; address?: string; showEmail?: unknown; showPhone?: unknown; showWebsite?: unknown },
+  current?: { area: string | null; address: string | null }
+) => {
+  const typed = parseVendorArea(data.area);
+  let area: string | null | undefined;
+  if (current === undefined) {
+    area = typed ?? deriveVendorArea(data.address);
+  } else if (typed !== undefined) {
+    area = typed ?? deriveVendorArea(data.address ?? current.address);
+  } else if (data.address !== undefined && !current.area) {
+    area = deriveVendorArea(data.address);
+  }
+  const showEmail = parseListingSwitch(data.showEmail, 'showEmail');
+  const showPhone = parseListingSwitch(data.showPhone, 'showPhone');
+  const showWebsite = parseListingSwitch(data.showWebsite, 'showWebsite');
+  return {
+    ...(area !== undefined && { area }),
+    ...(showEmail !== undefined && { showEmail }),
+    ...(showPhone !== undefined && { showPhone }),
+    ...(showWebsite !== undefined && { showWebsite }),
+  };
+};
+
+// The body without its raw listing fields (only the checked ones are written).
+const withoutListingFields = <T extends { area?: unknown; showEmail?: unknown; showPhone?: unknown; showWebsite?: unknown }>(data: T) => {
+  const { area: _area, showEmail: _email, showPhone: _phone, showWebsite: _website, ...rest } = data;
+  return rest;
+};
+
 export const vendorService = {
 
   // ── Vendor Space ──────────────────────────
@@ -63,8 +109,14 @@ export const vendorService = {
   // list/404 from these two like anyone else without a tenant; their own
   // spaces are unaffected — those come from getMySpaces below (GET
   // /api/vendors/mine), scoped by VendorSpaceUser membership, not tenantId.
-  getAllSpaces: (requestingRole: PlatformRole, tenantId: string | null, includeArchived = false) => {
+  // A vendor admin gets only the spaces they are linked to in their own
+  // organisation (the vendor admin rule, vendor.repository.ts), not every
+  // space of it.
+  getAllSpaces: (requestingRole: PlatformRole, tenantId: string | null, includeArchived = false, userId?: string) => {
     if (requestingRole === 'SUPER_ADMIN') return vendorRepository.findAllSpaces(undefined, includeArchived);
+    if (requestingRole === 'EVENT_VENDOR') {
+      return userId ? vendorRepository.findSpacesForUser({ id: userId, tenantId }, includeArchived) : Promise.resolve([]);
+    }
     if (isTenantScopeEmptyForList(requestingRole, tenantId)) return Promise.resolve([]);
     return vendorRepository.findAllSpaces(tenantId ?? undefined, includeArchived);
   },
@@ -105,9 +157,10 @@ export const vendorService = {
     if (requestingRole !== 'EVENT_VENDOR') {
       return vendorService.getSpaceById(id, requestingRole, tenantId);
     }
-    const space = await vendorRepository.findSpaceById(id, false);
-    const membership = space ? await vendorRepository.findMembership(id, userId) : null;
-    if (!space || !membership) throw new HttpError(404, 'Vendor space not found');
+    // The vendor admin rule: linked, in their own organisation, not archived.
+    const allowed = await vendorRepository.findSpaceForVendorAdmin(id, { id: userId, tenantId });
+    const space = allowed ? await vendorRepository.findSpaceById(id, false) : null;
+    if (!space) throw new HttpError(404, 'Vendor space not found');
     return space;
   },
 
@@ -205,6 +258,7 @@ export const vendorService = {
 
     // Never the internal organisation's: discovery would show it to tenants.
     await assertNotInternalTenant(resolvedTenantId);
+    const listing = listingFields(data);
     // Refused before any image is measured; checked again below, under the
     // lock, where it counts.
     await assertVendorSpaceCreatable(resolvedTenantId);
@@ -223,7 +277,7 @@ export const vendorService = {
       }
       const space = await vendorRepository.createSpace(
         userId,
-        { ...data, ...(resolvedTenantId !== null && { tenantId: resolvedTenantId }) },
+        { ...withoutListingFields(data), ...listing, ...(resolvedTenantId !== null && { tenantId: resolvedTenantId }) },
         images?.images,
         tx
       );
@@ -234,10 +288,11 @@ export const vendorService = {
 
   updateSpace: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: UpdateVendorSpaceDto) => {
     const current = await vendorService.getSpaceById(id, requestingRole, tenantId); // throws 404 if wrong tenant
+    const fields = { ...withoutListingFields(data), ...listingFields(data, current) };
     const images = await vendorImagesService.planImages(data, { kind: 'VENDOR_SPACE', tenantId: current.tenantId, vendorSpaceId: id }, current);
-    if (!images) return vendorRepository.updateSpace(id, userId, data);
+    if (!images) return vendorRepository.updateSpace(id, userId, fields);
     return vendorRepository.withTransaction(async (tx) => {
-      const space = await vendorRepository.updateSpace(id, userId, data, images.images, tx);
+      const space = await vendorRepository.updateSpace(id, userId, fields, images.images, tx);
       await vendorImagesService.applyImages(tx, images, 'VENDOR_SPACE', current.tenantId, { vendorSpaceId: id });
       return space;
     });
@@ -297,7 +352,39 @@ export const vendorService = {
       throw new HttpError(409, 'This user is already assigned to this vendor space');
     }
 
-    return vendorRepository.assignVendorUser(vendorSpaceId, targetUserId, actingUserId);
+    // A link is not a seat (seat-tier-enforcement.util.ts counts the person,
+    // once): no seat check here. Two assigns at once: the unique link stops
+    // the second, the same 409.
+    try {
+      return await vendorRepository.assignVendorUser(vendorSpaceId, targetUserId, actingUserId);
+    } catch (err) {
+      if (isUniqueViolationOfIndex(err, 'VendorSpaceUser_vendorSpaceId_userId_key')) throw new HttpError(409, 'This user is already assigned to this vendor space');
+      throw err;
+    }
+  },
+
+  // GET /api/vendors/:vendorSpaceId/users: the space's vendor admins (each
+  // with ACTIVE or SUSPENDED) and the open invitations naming it (PENDING
+  // or EXPIRED, as the team list shows them). Tenant admins of the space's
+  // organisation and super admins (the route); a platform-level space has
+  // no invitations.
+  listVendorAdmins: async (vendorSpaceId: string, requestingRole: PlatformRole, requestingTenantId: string | null) => {
+    const space = await vendorService.getSpaceById(vendorSpaceId, requestingRole, requestingTenantId);
+    const [links, invitations] = await Promise.all([
+      vendorRepository.findMembersOfSpace(vendorSpaceId),
+      space.tenantId ? userInviteService.listForVendorSpace(space.tenantId, vendorSpaceId) : Promise.resolve([]),
+    ]);
+    return {
+      members: links.map((link) => ({
+        id: link.user.id,
+        username: link.user.username,
+        email: link.user.email,
+        role: link.user.role,
+        status: link.user.isActive && !link.user.isArchived ? ('ACTIVE' as const) : ('SUSPENDED' as const),
+        linkedAt: link.createdAt,
+      })),
+      invitations,
+    };
   },
 
   unassignVendorUser: async (
@@ -324,11 +411,10 @@ export const vendorService = {
     return vendorRepository.unassignVendorUser(vendorSpaceId, targetUserId);
   },
 
-  // Self-service: "which spaces do I personally manage" — no tenant
-  // scoping needed, membership itself is the scope (a vendor user's
-  // memberships were only ever created within their own tenant's
-  // spaces, enforced above at assign time).
-  getMySpaces: (userId: string) => vendorRepository.findSpacesForUser(userId),
+  // Self-service: "which spaces do I personally manage": the vendor admin
+  // rule (linked, in their own organisation). Assign already refuses a
+  // link across organisations; the rule holds even if one existed.
+  getMySpaces: (userId: string, tenantId: string | null) => vendorRepository.findSpacesForUser({ id: userId, tenantId }),
 
   // ── Vendor Service ────────────────────────
   // VendorService has no tenantId of its own — ownership is transitive
@@ -341,9 +427,12 @@ export const vendorService = {
     return vendorRepository.findAllServices(vendorSpaceId, includeArchived);
   },
 
-  getServiceById: async (id: string, requestingRole: PlatformRole, tenantId: string | null, includeArchived = false) => {
+  getServiceById: async (id: string, requestingRole: PlatformRole, tenantId: string | null, includeArchived = false, scope?: VendorRouteScope) => {
     const service = await vendorRepository.findServiceById(id, includeArchived);
     if (!service) throw new HttpError(404, 'Vendor service not found');
+    // Held to the URL's space (VendorRouteScope): another space's service is
+    // the same 404.
+    if (scope && service.vendorSpaceId !== scope.vendorSpaceId) throw new HttpError(404, 'Vendor service not found');
     // Ownership gate via the parent space — throws 404 if it belongs to
     // a different tenant, indistinguishable from the service not
     // existing. Deliberately uses the DEFAULT (non-archived-required)
@@ -366,8 +455,8 @@ export const vendorService = {
     });
   },
 
-  updateService: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: UpdateVendorServiceDto) => {
-    const current = await vendorService.getServiceById(id, requestingRole, tenantId);
+  updateService: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: UpdateVendorServiceDto, scope?: VendorRouteScope) => {
+    const current = await vendorService.getServiceById(id, requestingRole, tenantId, false, scope);
     const ownerTenantId = await spaceTenantId(current.vendorSpaceId);
     const images = await vendorImagesService.planImages(
       data,
@@ -384,8 +473,8 @@ export const vendorService = {
 
   // As a space's archive: archivedAt starts its images' (and its products')
   // 30 days; its unsaved uploads go now.
-  archiveService: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null) => {
-    const service = await vendorService.getServiceById(id, requestingRole, tenantId);
+  archiveService: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, scope?: VendorRouteScope) => {
+    const service = await vendorService.getServiceById(id, requestingRole, tenantId, false, scope);
     const now = new Date();
     return vendorRepository.withTransaction(async (tx) => {
       const archived = await vendorRepository.archiveService(id, userId, now, tx);
@@ -394,10 +483,10 @@ export const vendorService = {
     });
   },
 
-  reactivateService: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null) => {
-    await vendorService.getServiceById(id, requestingRole, tenantId, true);
+  reactivateService: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, scope?: VendorRouteScope) => {
+    await vendorService.getServiceById(id, requestingRole, tenantId, true, scope);
     await vendorRepository.reactivateService(id, userId);
-    return vendorService.getServiceById(id, requestingRole, tenantId, true);
+    return vendorService.getServiceById(id, requestingRole, tenantId, true, scope);
   },
 
   // ── Product ───────────────────────────────
@@ -406,22 +495,24 @@ export const vendorService = {
   // VendorSpace.tenantId), enforced by gating through getServiceById,
   // which itself cascades into getSpaceById.
 
-  getAllProducts: async (vendorServiceId: string, requestingRole: PlatformRole, tenantId: string | null, includeArchived = false) => {
-    await vendorService.getServiceById(vendorServiceId, requestingRole, tenantId);
+  getAllProducts: async (vendorServiceId: string, requestingRole: PlatformRole, tenantId: string | null, includeArchived = false, scope?: VendorRouteScope) => {
+    await vendorService.getServiceById(vendorServiceId, requestingRole, tenantId, false, scope);
     return vendorRepository.findAllProducts(vendorServiceId, includeArchived);
   },
 
-  getProductById: async (id: string, requestingRole: PlatformRole, tenantId: string | null, includeArchived = false) => {
+  getProductById: async (id: string, requestingRole: PlatformRole, tenantId: string | null, includeArchived = false, scope?: VendorRouteScope) => {
     const product = await vendorRepository.findProductById(id, includeArchived);
     if (!product) throw new HttpError(404, 'Product not found');
-    await vendorService.getServiceById(product.vendorServiceId, requestingRole, tenantId);
+    // Held to the URL's service (and, through it, the URL's space).
+    if (scope?.vendorServiceId && product.vendorServiceId !== scope.vendorServiceId) throw new HttpError(404, 'Product not found');
+    await vendorService.getServiceById(product.vendorServiceId, requestingRole, tenantId, false, scope);
     return product;
   },
 
   // A product's images come only from our uploader (imageUrls with their
   // imagePublicIds); a bare list of links is no longer saved.
-  createProduct: async (vendorServiceId: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: CreateProductDto) => {
-    const service = await vendorService.getServiceById(vendorServiceId, requestingRole, tenantId);
+  createProduct: async (vendorServiceId: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: CreateProductDto, scope?: VendorRouteScope) => {
+    const service = await vendorService.getServiceById(vendorServiceId, requestingRole, tenantId, false, scope);
     const ownerTenantId = await spaceTenantId(service.vendorSpaceId);
     const images = await vendorImagesService.planImages(
       data,
@@ -436,9 +527,9 @@ export const vendorService = {
     });
   },
 
-  updateProduct: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: UpdateProductDto) => {
-    const current = await vendorService.getProductById(id, requestingRole, tenantId);
-    const service = await vendorService.getServiceById(current.vendorServiceId, requestingRole, tenantId);
+  updateProduct: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: UpdateProductDto, scope?: VendorRouteScope) => {
+    const current = await vendorService.getProductById(id, requestingRole, tenantId, false, scope);
+    const service = await vendorService.getServiceById(current.vendorServiceId, requestingRole, tenantId, false, scope);
     const ownerTenantId = await spaceTenantId(service.vendorSpaceId);
     const owner = { vendorSpaceId: service.vendorSpaceId, vendorServiceId: current.vendorServiceId, productId: id };
     const images = await vendorImagesService.planImages(data, { kind: 'VENDOR_PRODUCT', tenantId: ownerTenantId, ...owner }, current);
@@ -450,9 +541,9 @@ export const vendorService = {
     });
   },
 
-  archiveProduct: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null) => {
-    const product = await vendorService.getProductById(id, requestingRole, tenantId);
-    const service = await vendorService.getServiceById(product.vendorServiceId, requestingRole, tenantId);
+  archiveProduct: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, scope?: VendorRouteScope) => {
+    const product = await vendorService.getProductById(id, requestingRole, tenantId, false, scope);
+    const service = await vendorService.getServiceById(product.vendorServiceId, requestingRole, tenantId, false, scope);
     const now = new Date();
     return vendorRepository.withTransaction(async (tx) => {
       const archived = await vendorRepository.archiveProduct(id, userId, now, tx);
@@ -461,9 +552,9 @@ export const vendorService = {
     });
   },
 
-  reactivateProduct: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null) => {
-    await vendorService.getProductById(id, requestingRole, tenantId, true);
+  reactivateProduct: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, scope?: VendorRouteScope) => {
+    await vendorService.getProductById(id, requestingRole, tenantId, true, scope);
     await vendorRepository.reactivateProduct(id, userId);
-    return vendorService.getProductById(id, requestingRole, tenantId, true);
+    return vendorService.getProductById(id, requestingRole, tenantId, true, scope);
   },
 };

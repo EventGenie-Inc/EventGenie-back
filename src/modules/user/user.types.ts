@@ -26,6 +26,9 @@ export interface CreateTeamInviteDto {
   role?: unknown;
   // EVENT_ADMIN only; omitted or empty = every event.
   eventIds?: unknown;
+  // EVENT_VENDOR only, and required: at least one vendor space of the
+  // tenant, linked on acceptance.
+  vendorSpaceIds?: unknown;
 }
 
 // POST /api/team-invites/accept (the Firebase ID token is the Authorization header)

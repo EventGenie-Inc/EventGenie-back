@@ -1296,6 +1296,17 @@ model VendorSpace {
   updatedBy   String
   imageUrls       String[] @default([])
   imagePublicIds  String[] @default([])
+  // The public location (vendor admins, Levy 2026-12-14): suburb and city,
+  // what marketplace search shows instead of the street address. Filled from
+  // the address where possible (vendor-area.util.ts), editable by the
+  // vendor. The exact address and coordinates stay with the space's own
+  // organisation and its vendor admins.
+  area            String?
+  // Public contact switches (all off by default): marketplace search
+  // includes the email, phone number or website only when its switch is on.
+  showEmail       Boolean  @default(false)
+  showPhone       Boolean  @default(false)
+  showWebsite     Boolean  @default(false)
 
   tenant           Tenant?           @relation(fields: [tenantId], references: [id])
   vendorSpaceUsers VendorSpaceUser[]
@@ -2723,6 +2734,10 @@ model TeamInvite {
   // Event ids to assign on acceptance (EVENT_ADMIN only; empty = every
   // event). Re-checked on acceptance: an event archived since is dropped.
   eventIds        String[]
+  // Vendor spaces to link on acceptance (EVENT_VENDOR only; at least one,
+  // each of this tenant). Linked through VendorSpaceUser in the accepting
+  // transaction; a space no longer the tenant's by then is dropped.
+  vendorSpaceIds  String[]     @default([])
   tokenHash       String       @unique
   expiresAt       DateTime
   lastSentAt      DateTime

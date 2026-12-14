@@ -16,6 +16,7 @@ import { eventAssignmentLock } from '../event-assignment/event-assignment-lock.u
 import { userInviteRepository } from './user-invite.repository.js';
 import { type SetAssignmentsDto } from './user.types.js';
 import { assertNotInternalTenant } from '../tenant/internal-tenant.util.js';
+import { assertVendorAdminInvitable } from '../vendor/vendor-tier-enforcement.util.js';
 import { withinSeatLimit } from '../subscription-tier-config/seat-tier-enforcement.util.js';
 
 // One email, one account, platform-wide. Thrown by POST /api/users and by
@@ -28,6 +29,10 @@ export const userEmailTakenError = (message: string = USER_EMAIL_TAKEN_MESSAGE):
   new HttpError(409, message, USER_EMAIL_TAKEN);
 
 export const VENDOR_ROLE_UNAVAILABLE_MESSAGE = "Vendor accounts aren't available yet. Choose a different role for this user.";
+// 422 while the vendors feature is off: creating, inviting, accepting an
+// invitation as, or changing someone to EVENT_VENDOR.
+export const VENDOR_ROLE_UNAVAILABLE = 'VENDOR_ROLE_UNAVAILABLE';
+export const vendorRoleUnavailableError = (): HttpError => new HttpError(422, VENDOR_ROLE_UNAVAILABLE_MESSAGE, VENDOR_ROLE_UNAVAILABLE);
 
 export const LAST_TENANT_ADMIN_DEMOTE_MESSAGE =
   "This is your workspace's only active tenant admin. Make someone else a tenant admin first, then change this person's role.";
@@ -219,7 +224,13 @@ export const userService = {
     // in to, so the role can't be created. Existing vendor users are left
     // alone (switching a flag off never touches data).
     if (data.role === 'EVENT_VENDOR' && !isFeatureEnabled('vendors')) {
-      throw new HttpError(422, VENDOR_ROLE_UNAVAILABLE_MESSAGE);
+      throw vendorRoleUnavailableError();
+    }
+    // And only on a plan with the vendor marketplace, as inviting one is
+    // (Levy, 2026-12-14): 403 VENDOR_MARKETPLACE_UNAVAILABLE, the shared
+    // wording. A platform-level vendor (no organisation) has no plan.
+    if (data.role === 'EVENT_VENDOR' && resolvedTenantId) {
+      await assertVendorAdminInvitable(resolvedTenantId, 'add a vendor admin');
     }
 
     // Stored and compared lowercase and trimmed (shared/utils/email.util.ts).
@@ -262,7 +273,9 @@ export const userService = {
   // (PUT /api/users/:id, PUT /api/team/members/:id/role):
   // - who may assign which role (assertMayAssignRole);
   // - with vendors off, CHANGING someone to EVENT_VENDOR is 422, like
-  //   creating one (re-sending a vendor's own role is not a change);
+  //   creating one (re-sending a vendor's own role is not a change); with
+  //   vendors on, the plan must include the vendor marketplace (403
+  //   VENDOR_MARKETPLACE_UNAVAILABLE), like an invite and a direct create;
   // - a tenant always keeps one active TENANT_ADMIN: demoting the last one
   //   is 409, checked under the tenant's team lock (user.repository.ts);
   // - assignments belong to EVENT_ADMIN only, so a change to any other
@@ -290,7 +303,12 @@ export const userService = {
         targetCurrentRole: target.role,
       });
       if (roleChanges && changes.role === 'EVENT_VENDOR' && !isFeatureEnabled('vendors')) {
-        throw new HttpError(422, VENDOR_ROLE_UNAVAILABLE_MESSAGE);
+        throw vendorRoleUnavailableError();
+      }
+      // Levy, 14 Dec: the plan must include the vendor marketplace, as for an
+      // invite and a direct create (403 VENDOR_MARKETPLACE_UNAVAILABLE).
+      if (roleChanges && changes.role === 'EVENT_VENDOR' && target.tenantId) {
+        await assertVendorAdminInvitable(target.tenantId, 'make someone a vendor admin');
       }
     }
 

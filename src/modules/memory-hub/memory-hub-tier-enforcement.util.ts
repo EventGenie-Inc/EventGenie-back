@@ -55,7 +55,7 @@ export const assertMemoryHubAccessible = async (
       audience === 'guest'
         ? "This event doesn't have a photo album available."
         : tierRefusalMessage(
-            `The ${plan.name} plan does not include Memory Hub. Upgrade to CELEBRATE or ELEVATE to use it.`,
+            `The ${plan.name} plan doesn't include Memory Hub. Upgrade your plan to use it.`,
             launchUnavailableMessage('Memory Hub'),
             plan
           )

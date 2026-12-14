@@ -13,12 +13,14 @@ import { userInviteRepository } from './user-invite.repository.js';
 import { userRepository } from './user.repository.js';
 import {
   userEmailTakenError,
-  VENDOR_ROLE_UNAVAILABLE_MESSAGE,
+  vendorRoleUnavailableError,
   TENANT_ADMIN_ASSIGNMENT_MESSAGE,
   parseAssignmentEventIds,
 } from './user.service.js';
 import { buildTeamInviteEmail, TEAM_INVITE_TTL_DAYS } from './user-invite-email.util.js';
 import { withinSeatLimit } from '../subscription-tier-config/seat-tier-enforcement.util.js';
+import { vendorRepository } from '../vendor/vendor.repository.js';
+import { assertVendorAdminInvitable } from '../vendor/vendor-tier-enforcement.util.js';
 import { type CreateTeamInviteDto, type AcceptTeamInviteDto } from './user.types.js';
 
 // ─────────────────────────────────────────
@@ -43,6 +45,16 @@ import { type CreateTeamInviteDto, type AcceptTeamInviteDto } from './user.types
 //    workspace is suspended: told apart from a route 404, e.g. the
 //    feature switched off), 422 TEAM_INVITE_EXPIRED (vs a 422 for a blank
 //    name), 409 TEAM_INVITE_USED vs 409 USER_EMAIL_TAKEN.
+//
+//  VENDOR ADMINS (2026-12-14): role EVENT_VENDOR with vendorSpaceIds, at
+//  least one, each an active vendor space of this tenant (another
+//  organisation's, an archived or an unknown one: 404 'Vendor space not
+//  found', as an event's). Accepting links the person to them
+//  (VendorSpaceUser) in the accepting transaction. Codes: 422
+//  VENDOR_ROLE_UNAVAILABLE while `vendors` is off (create, resend,
+//  accept), 403 VENDOR_MARKETPLACE_UNAVAILABLE on a plan without the
+//  vendor marketplace (create, resend), 422 TEAM_INVITE_VENDOR_SPACES_REQUIRED
+//  with no space. A pending one is a seat, as any invitation.
 // ─────────────────────────────────────────
 
 export const TEAM_INVITE_CODES = {
@@ -50,10 +62,11 @@ export const TEAM_INVITE_CODES = {
   INVALID: 'TEAM_INVITE_INVALID',
   EXPIRED: 'TEAM_INVITE_EXPIRED',
   USED: 'TEAM_INVITE_USED',
+  VENDOR_SPACES_REQUIRED: 'TEAM_INVITE_VENDOR_SPACES_REQUIRED',
 } as const;
 
 const TEAM_INVITE_TTL_MS = TEAM_INVITE_TTL_DAYS * 24 * 60 * 60 * 1000;
-const INVITABLE_ROLES: PlatformRole[] = ['TENANT_ADMIN', 'EVENT_ADMIN'];
+const INVITABLE_ROLES: PlatformRole[] = ['TENANT_ADMIN', 'EVENT_ADMIN', 'EVENT_VENDOR'];
 const USERNAME_MAX_LENGTH = 100;
 
 export const ACCEPT_EMAIL_HAS_ACCOUNT_MESSAGE =
@@ -67,12 +80,13 @@ const expiredInvite = () =>
 const usedInvite = () =>
   new HttpError(409, 'This invitation has already been accepted. Sign in to continue.', TEAM_INVITE_CODES.USED);
 
-export const roleLabel = (role: PlatformRole): string => (role === 'TENANT_ADMIN' ? 'a tenant admin' : 'an event admin');
+export const roleLabel = (role: PlatformRole): string =>
+  role === 'TENANT_ADMIN' ? 'a tenant admin' : role === 'EVENT_VENDOR' ? 'a vendor admin' : 'an event admin';
 
 type InviteRow = NonNullable<Awaited<ReturnType<typeof userInviteRepository.findById>>>;
 
 // What an admin sees of an invite. Never the token or its hash.
-const toInviteView = (invite: InviteRow, eventNames: Map<string, string>) => ({
+const toInviteView = (invite: InviteRow, eventNames: Map<string, string>, spaceNames: Map<string, string> = new Map()) => ({
   id: invite.id,
   email: invite.email,
   role: invite.role,
@@ -84,6 +98,7 @@ const toInviteView = (invite: InviteRow, eventNames: Map<string, string>) => ({
         ? ('EXPIRED' as const)
         : ('PENDING' as const),
   assignments: invite.eventIds.map((eventId) => ({ eventId, eventName: eventNames.get(eventId) ?? null })),
+  vendorSpaces: invite.vendorSpaceIds.map((vendorSpaceId) => ({ vendorSpaceId, name: spaceNames.get(vendorSpaceId) ?? null })),
   expiresAt: invite.expiresAt,
   lastSentAt: invite.lastSentAt,
   createdAt: invite.createdAt,
@@ -95,23 +110,50 @@ const eventNamesFor = async (tenantId: string, ids: string[]): Promise<Map<strin
     ? new Map((await userInviteRepository.findLiveEventsInTenant(tenantId, [...new Set(ids)])).map((e) => [e.id, e.name]))
     : new Map();
 
+// Vendor space names for invitation views (archived ones still named: an
+// invitation may outlive its space's archive).
+const spaceNamesFor = async (tenantId: string, ids: string[]): Promise<Map<string, string>> =>
+  ids.length
+    ? new Map((await vendorRepository.findSpacesInTenant(tenantId, [...new Set(ids)], true)).map((s) => [s.id, s.name]))
+    : new Map();
+
 const requireTenant = (tenantId: string | null): string => {
   if (!tenantId) throw new HttpError(404, 'Invitation not found');
   return tenantId;
 };
 
 const parseRole = (role: unknown): PlatformRole => {
-  if (role === 'EVENT_VENDOR') {
-    throw new HttpError(
-      422,
-      isFeatureEnabled('vendors') ? 'Vendors join through their vendor space, not as team members.' : VENDOR_ROLE_UNAVAILABLE_MESSAGE
-    );
-  }
   if (typeof role !== 'string' || !INVITABLE_ROLES.includes(role as PlatformRole)) {
-    throw new HttpError(400, "Choose a role for this person: 'TENANT_ADMIN' or 'EVENT_ADMIN'.");
+    throw new HttpError(400, "Choose a role for this person: 'TENANT_ADMIN', 'EVENT_ADMIN' or 'EVENT_VENDOR'.");
   }
   return role as PlatformRole;
 };
+
+// A vendor admin can be invited (or their invitation resent) only while
+// `vendors` is on (422, the same refusal as creating the role directly) and
+// the plan has the vendor marketplace (403, the shared plan wording).
+const assertVendorAdminsAvailable = async (tenantId: string): Promise<void> => {
+  if (!isFeatureEnabled('vendors')) throw vendorRoleUnavailableError();
+  await assertVendorAdminInvitable(tenantId);
+};
+
+// A vendor-admin invitation's spaces: at least one, each an active vendor
+// space of this tenant. Anything else of the right shape is the cross-tenant
+// 404 (unknown, archived and another organisation's look the same).
+const parseInviteVendorSpaceIds = async (tenantId: string, raw: unknown): Promise<string[]> => {
+  if (raw === undefined || raw === null || (Array.isArray(raw) && raw.length === 0)) {
+    throw new HttpError(422, 'Choose at least one vendor space for this vendor admin.', TEAM_INVITE_CODES.VENDOR_SPACES_REQUIRED);
+  }
+  if (!Array.isArray(raw) || raw.some((id) => typeof id !== 'string' || !id.trim())) {
+    throw new HttpError(400, 'vendorSpaceIds must be a list of vendor space ids.');
+  }
+  const ids = [...new Set((raw as string[]).map((id) => id.trim()))];
+  const spaces = await vendorRepository.findSpacesInTenant(tenantId, ids);
+  if (spaces.length !== ids.length) throw new HttpError(404, 'Vendor space not found');
+  return ids;
+};
+
+const hasItems = (raw: unknown): boolean => Array.isArray(raw) && raw.length > 0;
 
 const sendInviteEmail = async (input: {
   email: string;
@@ -158,8 +200,20 @@ export const userInviteService = {
   list: async (tenantId: string | null) => {
     const scopedTenantId = requireTenant(tenantId);
     const invites = await userInviteRepository.findOpenForTenant(scopedTenantId);
-    const names = await eventNamesFor(scopedTenantId, invites.flatMap((i) => i.eventIds));
-    return invites.map((invite) => toInviteView(invite, names));
+    const [names, spaceNames] = await Promise.all([
+      eventNamesFor(scopedTenantId, invites.flatMap((i) => i.eventIds)),
+      spaceNamesFor(scopedTenantId, invites.flatMap((i) => i.vendorSpaceIds)),
+    ]);
+    return invites.map((invite) => toInviteView(invite, names, spaceNames));
+  },
+
+  // The open vendor-admin invitations naming one vendor space (the space's
+  // vendor admins list, vendorService.listVendorAdmins). The caller has
+  // checked the space is the tenant's.
+  listForVendorSpace: async (tenantId: string, vendorSpaceId: string) => {
+    const invites = await userInviteRepository.findOpenForTenantAndVendorSpace(tenantId, vendorSpaceId);
+    const spaceNames = await spaceNamesFor(tenantId, invites.flatMap((i) => i.vendorSpaceIds));
+    return invites.map((invite) => toInviteView(invite, new Map(), spaceNames));
   },
 
   create: async (tenantId: string | null, inviterId: string, data: CreateTeamInviteDto) => {
@@ -167,6 +221,18 @@ export const userInviteService = {
     const email = normalizeEmail(typeof data?.email === 'string' ? data.email : '');
     if (!isValidEmail(email)) throw new HttpError(400, 'Enter an email address like name@example.com.');
     const role = parseRole(data.role);
+
+    let vendorSpaceIds: string[] = [];
+    if (role === 'EVENT_VENDOR') {
+      await assertVendorAdminsAvailable(scopedTenantId);
+      if (hasItems(data.eventIds)) {
+        throw new HttpError(422, "Vendor admins work in their vendor spaces, so they can't be assigned to events. Choose their vendor spaces instead.");
+      }
+      vendorSpaceIds = await parseInviteVendorSpaceIds(scopedTenantId, data.vendorSpaceIds);
+    } else if (hasItems(data.vendorSpaceIds)) {
+      throw new HttpError(422, 'Only a vendor admin is linked to vendor spaces. Choose the vendor admin role, or leave the vendor spaces out.');
+    }
+
     const eventIds = await parseAssignmentEventIds(scopedTenantId, data.eventIds);
     if (role !== 'EVENT_ADMIN' && eventIds.length) {
       throw new HttpError(422, TENANT_ADMIN_ASSIGNMENT_MESSAGE);
@@ -185,7 +251,7 @@ export const userInviteService = {
       // team lock.
       invite = await userRepository.withTenantTeamLock(scopedTenantId, (tx) =>
         withinSeatLimit(scopedTenantId, tx, () =>
-          userInviteRepository.create({ tenantId: scopedTenantId, email, role, eventIds, tokenHash, expiresAt, invitedByUserId: inviterId }, tx)
+          userInviteRepository.create({ tenantId: scopedTenantId, email, role, eventIds, vendorSpaceIds, tokenHash, expiresAt, invitedByUserId: inviterId }, tx)
         )
       );
     } catch (err) {
@@ -198,7 +264,10 @@ export const userInviteService = {
     }
 
     const emailSent = await sendInviteEmail({ email, tenantId: scopedTenantId, inviterId, role, rawToken });
-    return { invite: toInviteView(invite, await eventNamesFor(scopedTenantId, eventIds)), emailSent };
+    return {
+      invite: toInviteView(invite, await eventNamesFor(scopedTenantId, eventIds), await spaceNamesFor(scopedTenantId, vendorSpaceIds)),
+      emailSent,
+    };
   },
 
   resend: async (tenantId: string | null, inviterId: string, inviteId: string) => {
@@ -208,6 +277,7 @@ export const userInviteService = {
     if (invite.acceptedAt) throw new HttpError(409, 'This invitation has already been accepted.');
     if (invite.revokedAt) throw new HttpError(409, 'This invitation was revoked. Send a new invitation instead.');
     if (await userRepository.findByEmail(invite.email)) throw userEmailTakenError();
+    if (invite.role === 'EVENT_VENDOR') await assertVendorAdminsAvailable(scopedTenantId);
 
     const { rawToken, tokenHash, expiresAt } = mintToken();
     // Resending an EXPIRED invitation makes it pending again, so it takes a
@@ -221,7 +291,10 @@ export const userInviteService = {
     }
     const emailSent = await sendInviteEmail({ email: invite.email, tenantId: scopedTenantId, inviterId, role: invite.role, rawToken });
     const updated = await userInviteRepository.findById(invite.id, scopedTenantId);
-    return { invite: toInviteView(updated as InviteRow, await eventNamesFor(scopedTenantId, invite.eventIds)), emailSent };
+    return {
+      invite: toInviteView(updated as InviteRow, await eventNamesFor(scopedTenantId, invite.eventIds), await spaceNamesFor(scopedTenantId, invite.vendorSpaceIds)),
+      emailSent,
+    };
   },
 
   // Idempotent for an already revoked invite; an accepted one is a member
@@ -234,7 +307,7 @@ export const userInviteService = {
       throw new HttpError(409, 'This invitation has already been accepted. Suspend the team member instead.');
     }
     const revoked = invite.revokedAt ? invite : await userInviteRepository.revoke(invite.id);
-    return toInviteView(revoked, await eventNamesFor(scopedTenantId, invite.eventIds));
+    return toInviteView(revoked, await eventNamesFor(scopedTenantId, invite.eventIds), await spaceNamesFor(scopedTenantId, invite.vendorSpaceIds));
   },
 
   // PUBLIC (token only): what the /join page shows before the account is
@@ -262,6 +335,9 @@ export const userInviteService = {
     if (username.length > USERNAME_MAX_LENGTH) throw new HttpError(422, `Keep your name under ${USERNAME_MAX_LENGTH} characters.`);
 
     const invite = await loadInviteForToken(data?.token);
+    // With vendors off there is nothing for a vendor admin to sign in to,
+    // so the account isn't made (as creating the role directly).
+    if (invite.role === 'EVENT_VENDOR' && !isFeatureEnabled('vendors')) throw vendorRoleUnavailableError();
 
     const firebaseEmail = normalizeEmail(decoded.email ?? '');
     if (firebaseEmail !== invite.email) {
@@ -295,6 +371,7 @@ export const userInviteService = {
         username,
         role: invite.role,
         eventIds: liveEventIds,
+        vendorSpaceIds: invite.role === 'EVENT_VENDOR' ? invite.vendorSpaceIds : [],
         invitedByUserId: invite.invitedByUserId,
       });
     } catch (err) {

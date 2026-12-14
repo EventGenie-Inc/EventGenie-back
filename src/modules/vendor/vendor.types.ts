@@ -12,6 +12,13 @@ export interface CreateVendorSpaceDto {
   latitude: number;
   longitude: number;
   tenantId?: string;
+  // The public listing (Levy, 2026-12-14): the area search shows (blank =
+  // derived from the address), and the contact switches. Checked in
+  // vendor.service.ts (vendor-area.util.ts) before they reach the repository.
+  area?: string | null;
+  showEmail?: boolean;
+  showPhone?: boolean;
+  showWebsite?: boolean;
   // Both or neither (vendor-images.service.ts): the listing's images.
   imageUrls?: string[];
   imagePublicIds?: string[];
@@ -28,6 +35,13 @@ export interface UpdateVendorSpaceDto {
   longitude?: number;
   isVerified?: boolean;
   isActive?: boolean;
+  // The public listing (Levy, 2026-12-14): the area search shows (blank =
+  // derived from the address), and the contact switches. Checked in
+  // vendor.service.ts (vendor-area.util.ts) before they reach the repository.
+  area?: string | null;
+  showEmail?: boolean;
+  showPhone?: boolean;
+  showWebsite?: boolean;
   imageUrls?: string[];
   imagePublicIds?: string[];
 }
@@ -98,6 +112,9 @@ export const VENDOR_ERROR_CODES = {
   RESTORE_REQUEST_NOT_FOUND: 'VENDOR_RESTORE_REQUEST_NOT_FOUND',
   // 409, approving or rejecting a request already decided or cancelled.
   RESTORE_REQUEST_ALREADY_RESOLVED: 'VENDOR_RESTORE_REQUEST_ALREADY_RESOLVED',
+  // 403, inviting a vendor admin (or resending the invitation) on a plan
+  // without the vendor marketplace; the shared plan wording.
+  MARKETPLACE_UNAVAILABLE: 'VENDOR_MARKETPLACE_UNAVAILABLE',
 } as const;
 
 // A restore request's message, a rejection's reason, an approval's note.

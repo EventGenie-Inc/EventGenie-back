@@ -2,6 +2,7 @@ import { type Request, type Response, type NextFunction } from 'express';
 import { PlatformRole } from '@prisma/client';
 import prisma from '../prisma/prisma.client.js';
 import { ROUTE_NOT_FOUND_BODY } from './feature.middleware.js';
+import { vendorRepository } from '../../modules/vendor/vendor.repository.js';
 
 // ─────────────────────────────────────────
 //  ROLE MIDDLEWARE
@@ -128,7 +129,8 @@ export const requireEventAdminOrVendor = requireRole(
 //  route param — checked through the VendorSpaceUser join table
 //  (Vendor Space Follow-up batch: a vendor user can now belong to
 //  several spaces, so this can no longer be a single-FK comparison) —
-//  AND that space isn't archived (an archived space's own EVENT_VENDOR
+//  AND the space is in their own organisation (the vendor admin rule,
+//  vendor.repository.ts, since 2026-12-14) AND that space isn't archived (an archived space's own EVENT_VENDOR
 //  member shouldn't be able to act on it — restoring it is a
 //  tenant-admin-level action, see vendor.router.ts's reactivate routes).
 //
@@ -166,14 +168,11 @@ export const requireVendorSpaceOwner = (paramName: string) => {
     }
 
     if (userRole === PlatformRole.EVENT_VENDOR) {
-      // Single query: membership AND active-space check together, via
-      // the join table — not req.user (nothing vendor-space-related is
-      // cached there anymore; see auth.middleware.ts's comment on why).
-      const membership = await prisma.vendorSpaceUser.findFirst({
-        where: { vendorSpaceId, userId: req.user.id, vendorSpace: { isArchived: false } },
-        select: { id: true },
-      });
-      if (membership) {
+      // The vendor admin rule (vendor.repository.ts): linked to this active
+      // space, in their own organisation. Read per request, not from
+      // req.user (see auth.middleware.ts's comment on why).
+      const space = await vendorRepository.findSpaceForVendorAdmin(vendorSpaceId, { id: req.user.id, tenantId: req.user.tenantId });
+      if (space) {
         next();
         return;
       }
@@ -199,4 +198,31 @@ export const requireVendorSpaceOwner = (paramName: string) => {
       message: 'You do not have permission to access this resource',
     });
   };
+};
+
+// ─────────────────────────────────────────
+//  Vendor admins' reads (vendor admins, 2026-12-14).
+//
+//  For every route under /api/vendors/:vendorSpaceId (router.param in
+//  vendor.router.ts): an EVENT_VENDOR goes on only when the vendor admin
+//  rule lets them reach that space (linked to it, in their own
+//  organisation, not archived); 404 otherwise, as requireVendorSpaceOwner.
+//  Every other role passes here: the service scopes them to their
+//  organisation (getSpaceById).
+// ─────────────────────────────────────────
+export const requireVendorSpaceAccess = async (req: Request, res: Response, next: NextFunction, vendorSpaceId: string): Promise<void> => {
+  try {
+    if (req.user?.role !== PlatformRole.EVENT_VENDOR) {
+      next();
+      return;
+    }
+    const space = await vendorRepository.findSpaceForVendorAdmin(vendorSpaceId, { id: req.user.id, tenantId: req.user.tenantId });
+    if (space) {
+      next();
+      return;
+    }
+    res.status(404).json({ status: 'error', message: 'Vendor space not found' });
+  } catch (err) {
+    next(err);
+  }
 };

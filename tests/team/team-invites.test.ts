@@ -14,6 +14,7 @@ import {
   prisma,
   type Actor,
 } from '../helpers/team.js';
+import { saveTierConfigs, writeTierConfig } from '../helpers/tier-config.js';
 
 // ─────────────────────────────────────────
 //  TEAM INVITATIONS (Team Members batch): POST /api/users/invites and
@@ -124,9 +125,19 @@ describe('creating an invite', () => {
     expect(again.body.code).toBe('TEAM_INVITE_PENDING');
   }, 60000);
 
-  it('refuses event assignments for a tenant admin (422) and a vendor role (422)', async () => {
+  it('refuses event assignments for a tenant admin (422) and a vendor admin with no vendor space (422)', async () => {
     expect((await invite({ email: freshEmail(), role: 'TENANT_ADMIN', eventIds: [eventId] })).status).toBe(422);
-    expect((await invite({ email: freshEmail(), role: 'EVENT_VENDOR' })).status).toBe(422);
+    // Vendor admins are invited with their spaces (tests/vendor/vendor-admins.test.ts),
+    // on a plan with the vendor marketplace.
+    const restoreTiers = await saveTierConfigs(['ELEVATE']);
+    try {
+      await writeTierConfig('ELEVATE', { vendorMarketplace: true });
+      const vendor = await invite({ email: freshEmail(), role: 'EVENT_VENDOR' });
+      expect(vendor.status).toBe(422);
+      expect(vendor.body.code).toBe('TEAM_INVITE_VENDOR_SPACES_REQUIRED');
+    } finally {
+      await restoreTiers();
+    }
   }, 60000);
 
   it('is TENANT_ADMIN only', async () => {

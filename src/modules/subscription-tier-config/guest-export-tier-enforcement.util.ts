@@ -28,7 +28,7 @@ export const assertGuestExportEnabled = async (event: EntitlementDerivableEvent)
     throw new HttpError(
       403,
       tierRefusalMessage(
-        `The ${plan.name} plan does not include guest list export. Upgrade to CELEBRATE or ELEVATE to use it.`,
+        `The ${plan.name} plan doesn't include guest list export. Upgrade your plan to use it.`,
         launchUnavailableMessage('Guest list export'),
         plan
       )
