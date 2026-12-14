@@ -1,5 +1,6 @@
 import prisma from '../../shared/prisma/prisma.client.js';
 import { type PlatformRole, type Prisma } from '@prisma/client';
+import { vendorRepository } from '../vendor/vendor.repository.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -23,6 +24,15 @@ export const userInviteRepository = {
       orderBy: { createdAt: 'desc' },
     }),
 
+  // Open vendor-admin invitations naming this vendor space (the space's
+  // vendor admins list), newest first.
+  findOpenForTenantAndVendorSpace: (tenantId: string, vendorSpaceId: string) =>
+    prisma.teamInvite.findMany({
+      where: { tenantId, role: 'EVENT_VENDOR', vendorSpaceIds: { has: vendorSpaceId }, acceptedAt: null, revokedAt: null },
+      include: inviteInclude,
+      orderBy: { createdAt: 'desc' },
+    }),
+
   findOpenForTenantAndEmail: (tenantId: string, email: string) =>
     prisma.teamInvite.findFirst({ where: { tenantId, email, acceptedAt: null, revokedAt: null } }),
 
@@ -41,6 +51,7 @@ export const userInviteRepository = {
     email: string;
     role: PlatformRole;
     eventIds: string[];
+    vendorSpaceIds: string[];
     tokenHash: string;
     expiresAt: Date;
     invitedByUserId: string;
@@ -78,7 +89,9 @@ export const userInviteRepository = {
   // ACCEPT, in one transaction: claim the invite (single use — the
   // conditional update only matches an open, unexpired invite, so two
   // simultaneous accepts can't both succeed), create the user in the
-  // inviting tenant, and create their assignments. Throws whatever Prisma
+  // inviting tenant, and create their assignments; a vendor admin is linked
+  // to the invitation's vendor spaces still in the tenant (archived ones
+  // too: a link outlives an archive, as for members linked before it). Throws whatever Prisma
   // throws (the service maps a unique-email violation to 409).
   accept: (input: {
     inviteId: string;
@@ -88,6 +101,7 @@ export const userInviteRepository = {
     username: string;
     role: PlatformRole;
     eventIds: string[];
+    vendorSpaceIds: string[];
     invitedByUserId: string;
   }) =>
     prisma.$transaction(async (tx) => {
@@ -120,6 +134,11 @@ export const userInviteRepository = {
           })),
           skipDuplicates: true,
         });
+      }
+
+      if (input.role === 'EVENT_VENDOR' && input.vendorSpaceIds.length) {
+        const spaces = await vendorRepository.findSpacesInTenant(input.tenantId, input.vendorSpaceIds, true, tx);
+        if (spaces.length) await vendorRepository.linkVendorUser(tx, spaces.map((s) => s.id), user.id, input.invitedByUserId);
       }
 
       await tx.teamInvite.update({ where: { id: input.inviteId }, data: { acceptedUserId: user.id } });

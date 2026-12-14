@@ -68,7 +68,8 @@ const bodyOf = (body: unknown): Record<string, unknown> => (body && typeof body 
 const spaceForRequester = async (id: string, actor: RestoreActor) => {
   const space = await vendorRepository.findSpaceRow(id);
   if (!space || !space.tenantId || !actor.tenantId || space.tenantId !== actor.tenantId) throw notFound();
-  if (actor.role === 'EVENT_VENDOR' && !(await vendorRepository.findMembership(id, actor.id))) throw notFound();
+  // A vendor: the vendor admin rule (linked, own organisation; archived too).
+  if (actor.role === 'EVENT_VENDOR' && !(await vendorRepository.findSpaceForVendorAdmin(id, actor, true))) throw notFound();
   return { ...space, tenantId: space.tenantId };
 };
 

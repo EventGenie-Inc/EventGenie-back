@@ -65,7 +65,8 @@ const spaceForUploader = async (role: PlatformRole, tenantId: string | null, use
   if (!space || space.isArchived) throw new HttpError(404, NOT_FOUND.SPACE);
   if (role !== 'SUPER_ADMIN') {
     if (!tenantId || space.tenantId !== tenantId) throw new HttpError(404, NOT_FOUND.SPACE);
-    if (role === 'EVENT_VENDOR' && !(await vendorRepository.findMembership(space.id, userId))) throw new HttpError(404, NOT_FOUND.SPACE);
+    // A vendor: the vendor admin rule (linked, own organisation).
+    if (role === 'EVENT_VENDOR' && !(await vendorRepository.findSpaceForVendorAdmin(space.id, { id: userId, tenantId }))) throw new HttpError(404, NOT_FOUND.SPACE);
   }
   if (!space.tenantId) throw invalidUpload('Images can only be added to a vendor space that belongs to an organisation.');
   return { ...space, tenantId: space.tenantId };

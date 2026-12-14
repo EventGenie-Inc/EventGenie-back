@@ -321,7 +321,7 @@ describe('vendor admins (Round 3b)', () => {
     await suspend(vendor.id);
     expect(await countSeats(tenantId)).toBe(0);
     // A pending invitation row naming the role counts, an expired one not.
-    // (The team invite route doesn't offer the role: see below.)
+    // (The team invite route offers the role since 2026-12-14: see below.)
     await prisma.teamInvite.create({
       data: { tenantId, email: `vendor-${randomUUID()}@test.invalid`, role: 'EVENT_VENDOR', eventIds: [], tokenHash: randomUUID(), expiresAt: new Date(Date.now() + 7 * DAY_MS), invitedByUserId: creator.id, lastSentAt: new Date() },
     });
@@ -350,7 +350,7 @@ describe('vendor admins (Round 3b)', () => {
     expect(await countSeats(tenantId)).toBe(1);
   }, 60_000);
 
-  it('adding one at the limit is refused at each point: direct create, reactivate, role change; inviting to the role stays unavailable', async () => {
+  it('adding one at the limit is refused at each point: direct create, reactivate, role change, inviting with a space', async () => {
     const { tenantId, creator } = await setup(1);
     await createActor('EVENT_ADMIN', tenantId); // the one seat
 
@@ -374,11 +374,15 @@ describe('vendor admins (Round 3b)', () => {
       await prisma.user.deleteMany({ where: { id: { in: [superAdmin.id, odd.id] } } });
     }
 
-    // Inviting: the team invite route doesn't offer the vendor role (vendors
-    // join through their vendor space), so it is refused before any seat
-    // check, and nothing is written.
-    const invited = await invite(creator, 'EVENT_VENDOR');
-    expect(invited.status).toBe(422);
+    // Inviting (vendor admins, 2026-12-14): the team invitation offers the
+    // role with at least one vendor space; at the limit it is the seat
+    // refusal, and nothing is written.
+    const space = await addSpace(tenantId, creator.id);
+    const invited = await request(app)
+      .post('/api/users/invites')
+      .set(headersFor(creator))
+      .send({ email: `seat-${randomUUID()}@test.invalid`, role: 'EVENT_VENDOR', vendorSpaceIds: [space.id] });
+    expectSeatRefusal(invited);
     expect(await prisma.teamInvite.count({ where: { tenantId } })).toBe(0);
 
     // With room again (the seat freed), each goes through.
