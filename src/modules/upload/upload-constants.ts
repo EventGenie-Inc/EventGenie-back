@@ -13,10 +13,18 @@
 // than inherit this one.
 export const EVENT_COVER_MAX_BYTES = 5 * 1024 * 1024;
 
-export const EVENT_COVER_ALLOWED_FORMATS = "jpg,png,webp";
+export const EVENT_COVER_ALLOWED_FORMATS = 'jpg,png,webp';
 
+// ─────────────────────────────────────────
+//  VENDOR IMAGES (a vendor space's listing, a service's and a product's)
+//
+//  The cover's numbers: one photo of a business shown in a card. At most
+//  VENDOR_MEDIA_MAX_IMAGES on one listing, service or product (fixed here,
+//  not a plan setting: Levy, 2026-12-13).
+// ─────────────────────────────────────────
 export const VENDOR_MEDIA_MAX_BYTES = 5 * 1024 * 1024;
-export const VENDOR_MEDIA_ALLOWED_FORMATS = "jpg,jpeg,png,webp";
+export const VENDOR_MEDIA_ALLOWED_FORMATS = 'jpg,jpeg,png,webp';
+export const VENDOR_MEDIA_MAX_IMAGES = 8;
 
 // ─────────────────────────────────────────
 //  INVITATION DESIGN (organiser's own uploaded design)
@@ -34,7 +42,7 @@ export const VENDOR_MEDIA_ALLOWED_FORMATS = "jpg,jpeg,png,webp";
 // ─────────────────────────────────────────
 export const INVITATION_DESIGN_MAX_BYTES = 10 * 1024 * 1024;
 
-export const INVITATION_DESIGN_ALLOWED_FORMATS = "jpg,png,webp";
+export const INVITATION_DESIGN_ALLOWED_FORMATS = 'jpg,png,webp';
 
 // ─────────────────────────────────────────
 //  CANVAS DESIGNS (the invitation design editor, EG-64)
@@ -53,10 +61,10 @@ export const INVITATION_DESIGN_ALLOWED_FORMATS = "jpg,png,webp";
 //  storage; anything above it isn't a 1080-wide card.
 // ─────────────────────────────────────────
 export const DESIGN_ASSET_MAX_BYTES = 10 * 1024 * 1024;
-export const DESIGN_ASSET_ALLOWED_FORMATS = "webp,jpg,png";
+export const DESIGN_ASSET_ALLOWED_FORMATS = 'webp,jpg,png';
 
 export const DESIGN_RENDER_MAX_BYTES = 5 * 1024 * 1024;
-export const DESIGN_RENDER_ALLOWED_FORMATS = "png,webp";
+export const DESIGN_RENDER_ALLOWED_FORMATS = 'png,webp';
 
 // A starter design's images and preview (STARTER_ASSET, STARTER_RENDER): the
 // same files as a design's, so the same caps and formats.
@@ -85,8 +93,8 @@ export const STARTER_RENDER_ALLOWED_FORMATS = DESIGN_RENDER_ALLOWED_FORMATS;
 export const MEMORY_ITEM_IMAGE_MAX_BYTES = 15 * 1024 * 1024;
 export const MEMORY_ITEM_VIDEO_MAX_BYTES = 100 * 1024 * 1024;
 
-export const MEMORY_ITEM_IMAGE_ALLOWED_FORMATS = "jpg,png,webp,heic";
-export const MEMORY_ITEM_VIDEO_ALLOWED_FORMATS = "mp4,mov,webm";
+export const MEMORY_ITEM_IMAGE_ALLOWED_FORMATS = 'jpg,png,webp,heic';
+export const MEMORY_ITEM_VIDEO_ALLOWED_FORMATS = 'mp4,mov,webm';
 
 // The per-invite guest upload budget — same number as
 // memoryHubGuestUploadLimiter's `max` (rate-limit.middleware.ts), which
@@ -105,7 +113,7 @@ export const MEMORY_HUB_GUEST_UPLOAD_REQUESTS_PER_5_MIN = 60;
 // ─────────────────────────────────────────
 export const FEEDBACK_LOGO_MAX_BYTES = 2 * 1024 * 1024;
 
-export const FEEDBACK_LOGO_ALLOWED_FORMATS = "jpg,png,webp";
+export const FEEDBACK_LOGO_ALLOWED_FORMATS = 'jpg,png,webp';
 
 // ─────────────────────────────────────────
 //  GUEST DOCUMENTS (a file a guest uploads for a DOCUMENT question)

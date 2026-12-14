@@ -768,7 +768,7 @@ describe('storageRetention off', () => {
     await cancelledAgo(cancelled, 40 * DAY_MS);
 
     vi.stubEnv('FEATURES_DISABLED', 'storageRetention');
-    expect(await storageRetentionService.sweep()).toEqual({ skipped: true, itemsClaimed: 0, documentPurges: [], archivedEventDocuments: [], reminders: [] });
+    expect(await storageRetentionService.sweep()).toEqual({ skipped: true, itemsClaimed: 0, documentPurges: [], archivedEventDocuments: [], reminders: [], vendorImagePurges: [] });
     expect((await item(rejected.id)).purgedAt).toBeNull();
     for (const doc of [archivedGuest, cancelledDoc]) expect(await isDeleted(doc.documentId)).toBe(false);
     expect(remindersFor(finished.eventId)).toEqual([]);

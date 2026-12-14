@@ -16,7 +16,9 @@
     "prisma:studio": "prisma studio",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:db:reset": "tsx scripts/reset-test-database.ts"
+    "test:db:reset": "tsx scripts/reset-test-database.ts",
+    "db:check-drift": "tsx scripts/db-check-drift.ts",
+    "db:status": "prisma migrate status"
   },
   "repository": {
     "type": "git",

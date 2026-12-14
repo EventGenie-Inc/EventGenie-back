@@ -7,6 +7,8 @@ import {
   ITEM_DELETION_MAX_BATCHES_PER_RUN,
   STORAGE_RETENTION_SWEEP_FIRST_RUN_DELAY_MS,
   STORAGE_RETENTION_SWEEP_INTERVAL_MS,
+  VENDOR_IMAGE_PURGES_PER_RUN,
+  VENDOR_IMAGE_RETENTION_DAYS,
   documentPurgeDueAt,
   documentPurgeReminderDueAt,
   retentionDaysFor,
@@ -22,6 +24,7 @@ import { mediaRetentionRepository } from '../media-retention/media-retention.rep
 import { isSignedPublicIdInAnyFolder, memoryHubFolders } from '../upload/upload-folders.js';
 import { storedFileService } from '../storage/stored-file.service.js';
 import { storageDeletionWorker } from '../storage/storage-deletion.worker.js';
+import { vendorRepository } from '../vendor/vendor.repository.js';
 import { notBeforeFloor, retentionFloor, retentionStateRepository } from './retention-state.util.js';
 import { sendEmailBatch } from '../../shared/messaging/email.engine.js';
 import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
@@ -55,6 +58,13 @@ import { reportError } from '../../shared/monitoring/error-reporting.js';
 //     days after archiving (media-retention.service.ts). A purge that
 //     couldn't delete them (this flag off, or within a resume's 7 days)
 //     leaves them; this sweep requests them once it may.
+//  6. AN ARCHIVED VENDOR SPACE'S, SERVICE'S OR PRODUCT'S IMAGES, 30 days
+//     after archiving (archivedAt; Levy, 2026-12-13), a space's with its
+//     services' and products', a service's with its products'. The claim
+//     clears the images on the records in one UPDATE whose WHERE re-checks
+//     that it is still archived from that moment, and requests their files
+//     in the same transaction: a restore racing it lands first (kept) or
+//     waits for it (restored without images). No reminder.
 //
 //  CLAIMED ONCE. Each document rule is one EventDocumentPurge row per event
 //  and rule, inserted under the event's row lock with the event re-checked
@@ -142,6 +152,46 @@ export const storageRetentionService = {
     return { claimed, fileIds };
   },
 
+  // ── 6. Archived vendor images ────────────
+
+  // Every archived space, service and product due (archived at or before
+  // the cutoff, images still showing): each claimed in its own
+  // transaction, its files requested. One failing never stops the others.
+  // Returns the files requested, for an immediate delete.
+  claimVendorImagesDue: async (now: Date, result: StorageRetentionSweepResult): Promise<string[]> => {
+    const cutoff = new Date(now.getTime() - VENDOR_IMAGE_RETENTION_DAYS * DAY_MS);
+    const due = await vendorRepository.findArchivedWithImages(cutoff, VENDOR_IMAGE_PURGES_PER_RUN);
+    const owners: { owner: 'SPACE' | 'SERVICE' | 'PRODUCT'; id: string; tenantId: string | null; archivedAt: Date }[] = [
+      ...due.spaces.map((s) => ({ owner: 'SPACE' as const, id: s.id, tenantId: s.tenantId, archivedAt: s.archivedAt! })),
+      ...due.services.map((s) => ({ owner: 'SERVICE' as const, id: s.id, tenantId: s.vendorSpace.tenantId, archivedAt: s.archivedAt! })),
+      ...due.products.map((p) => ({ owner: 'PRODUCT' as const, id: p.id, tenantId: p.vendorService.vendorSpace.tenantId, archivedAt: p.archivedAt! })),
+    ];
+    const fileIds: string[] = [];
+    for (const o of owners) {
+      try {
+        const ids = await vendorRepository.withTransaction(async (tx) => {
+          const claimed =
+            o.owner === 'SPACE'
+              ? await vendorRepository.claimArchivedSpaceImages(tx, o.id, o.archivedAt)
+              : o.owner === 'SERVICE'
+                ? await vendorRepository.claimArchivedServiceImages(tx, o.id, o.archivedAt)
+                : await vendorRepository.claimArchivedProductImages(tx, o.id, o.archivedAt);
+          if (!claimed || !o.tenantId) return null;
+          const where = o.owner === 'SPACE' ? { vendorSpaceId: o.id } : o.owner === 'SERVICE' ? { vendorServiceId: o.id } : { productId: o.id };
+          return storedFileService.requestVendorFiles(tx, { tenantId: o.tenantId, ...where }, now);
+        });
+        if (ids) {
+          result.vendorImagePurges.push({ owner: o.owner, id: o.id, requestedCount: ids.length });
+          fileIds.push(...ids);
+        }
+      } catch (err) {
+        console.error(`[storage retention] the archived vendor ${o.owner.toLowerCase()} ${o.id}'s images failed`);
+        reportError(err);
+      }
+    }
+    return fileIds;
+  },
+
   // ── 2-4. Documents ────────────────────────
 
   // Claims one event's deletion for one rule, under its row lock, with the
@@ -202,7 +252,7 @@ export const storageRetentionService = {
   // delete what was requested. One event failing never stops the others.
   // With storageRetention off it does nothing at all.
   sweep: async (now: Date = new Date()): Promise<StorageRetentionSweepResult> => {
-    const result: StorageRetentionSweepResult = { skipped: true, itemsClaimed: 0, documentPurges: [], archivedEventDocuments: [], reminders: [] };
+    const result: StorageRetentionSweepResult = { skipped: true, itemsClaimed: 0, documentPurges: [], archivedEventDocuments: [], reminders: [], vendorImagePurges: [] };
     if (!isFeatureEnabled('storageRetention')) return result;
     result.skipped = false;
 
@@ -218,6 +268,14 @@ export const storageRetentionService = {
         fileIds.push(...items.fileIds);
       } catch (err) {
         console.error('[storage retention] claiming rejected and removed items failed');
+        reportError(err);
+      }
+
+      // 6. Archived vendor spaces', services' and products' images.
+      try {
+        fileIds.push(...(await storageRetentionService.claimVendorImagesDue(now, result)));
+      } catch (err) {
+        console.error('[storage retention] finding archived vendor images failed');
         reportError(err);
       }
     }

@@ -1,6 +1,21 @@
--- Compatibility migration: 202611281_vendor_restore_requests_and_media
--- already created the restore table/enums in some environments. Make this
--- migration additive and safe for both that older shape and a fresh database.
+-- Vendor restore requests and vendor images. Vendor fix round, step 2b
+-- (2026-12-14, Levy's decision of 2026-12-13: the repository is the only
+-- truth for every database).
+--
+-- Replaces `20261204100000_vendor_restore_requests_and_media` (feature branch
+-- only, never on dev's or main's code), re-dated after dev's newest committed
+-- migration so the history reads in the order it ran. Dev already has all of
+-- it from two hand runs (`20261128100000_…`, uncommitted, and the
+-- `20261204100000_…` row); both rows are removed by
+-- scripts/dev-remove-uncommitted-migration-rows.ts, which only Levy runs.
+--
+-- Every statement is guarded, so this is safe on:
+--   - a fresh database (creates everything);
+--   - dev, which already has every object (changes nothing except, if still
+--     missing, Product.imageUrls' default, which dev already has);
+--   - a database still holding the first hand-made shape, where the request
+--     text column was `message` (renamed, rows kept).
+-- Running it twice changes nothing the second time.
 
 DO $$
 BEGIN
@@ -19,7 +34,7 @@ CREATE TABLE IF NOT EXISTS "VendorRestoreRequest" (
   "tenantId" TEXT NOT NULL,
   "requestedById" TEXT NOT NULL,
   "status" "VendorRestoreRequestStatus" NOT NULL DEFAULT 'PENDING',
-  "message" TEXT,
+  "requestMessage" TEXT,
   "rejectionReason" TEXT,
   "resolutionNote" TEXT,
   "resolvedById" TEXT,
@@ -29,9 +44,8 @@ CREATE TABLE IF NOT EXISTS "VendorRestoreRequest" (
   CONSTRAINT "VendorRestoreRequest_pkey" PRIMARY KEY ("id")
 );
 
--- Existing databases used `message`; current Prisma schema uses `requestMessage`.
--- Keep database compatibility by renaming the existing column and expose the
--- same request text through the current schema name.
+-- Only where the first hand-made table exists: its request text column was
+-- `message`. Rename it (rows kept). A database created above skips this.
 DO $$
 BEGIN
   IF EXISTS (
@@ -43,14 +57,9 @@ BEGIN
   ) THEN
     ALTER TABLE "VendorRestoreRequest" RENAME COLUMN "message" TO "requestMessage";
   END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM information_schema.columns
-    WHERE table_schema = 'public' AND table_name = 'VendorRestoreRequest' AND column_name = 'requestMessage'
-  ) THEN
-    ALTER TABLE "VendorRestoreRequest" ADD COLUMN "requestMessage" TEXT;
-  END IF;
 END $$;
 
+ALTER TABLE "VendorRestoreRequest" ADD COLUMN IF NOT EXISTS "requestMessage" TEXT;
 ALTER TABLE "VendorRestoreRequest" ADD COLUMN IF NOT EXISTS "rejectionReason" TEXT;
 ALTER TABLE "VendorRestoreRequest" ADD COLUMN IF NOT EXISTS "resolutionNote" TEXT;
 ALTER TABLE "VendorRestoreRequest" ADD COLUMN IF NOT EXISTS "resolvedById" TEXT;
@@ -81,12 +90,19 @@ BEGIN
   END IF;
 END $$;
 
+-- Images on spaces, services and products.
 ALTER TABLE "VendorSpace" ADD COLUMN IF NOT EXISTS "imageUrls" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[], ADD COLUMN IF NOT EXISTS "imagePublicIds" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
 ALTER TABLE "VendorService" ADD COLUMN IF NOT EXISTS "imageUrls" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[], ADD COLUMN IF NOT EXISTS "imagePublicIds" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
 ALTER TABLE "Product" ADD COLUMN IF NOT EXISTS "imagePublicIds" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
+-- Product.imageUrls is older (20260801103633) and had no default; dev has had
+-- one since the hand run. The repository now matches dev.
+ALTER TABLE "Product" ALTER COLUMN "imageUrls" SET DEFAULT ARRAY[]::TEXT[];
 
+-- Which vendor space, service or product an upload belongs to (no foreign
+-- keys, like StoredFile's other owner columns). vendorDraftId is unused by
+-- the code; kept because dev has it (see the fix round's changelog).
 ALTER TABLE "StoredFile" ADD COLUMN IF NOT EXISTS "vendorSpaceId" TEXT, ADD COLUMN IF NOT EXISTS "vendorServiceId" TEXT, ADD COLUMN IF NOT EXISTS "productId" TEXT, ADD COLUMN IF NOT EXISTS "vendorDraftId" TEXT;
 CREATE INDEX IF NOT EXISTS "StoredFile_vendorSpaceId_idx" ON "StoredFile"("vendorSpaceId");
 CREATE INDEX IF NOT EXISTS "StoredFile_vendorServiceId_idx" ON "StoredFile"("vendorServiceId");
-CREATE INDEX IF NOT EXISTS "StoredFile_productId_idx" ON "StoredFile"("productId");
 CREATE INDEX IF NOT EXISTS "StoredFile_vendorDraftId_idx" ON "StoredFile"("vendorDraftId");
+CREATE INDEX IF NOT EXISTS "StoredFile_productId_idx" ON "StoredFile"("productId");

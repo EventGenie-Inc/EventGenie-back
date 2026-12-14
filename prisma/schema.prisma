@@ -1287,6 +1287,9 @@ model VendorSpace {
   isVerified  Boolean  @default(false)
   isActive    Boolean  @default(true)
   isArchived  Boolean  @default(false)
+  // When it was archived: starts its images' 30 days (storage retention,
+  // rule 6), as for its services and products. Null while active.
+  archivedAt  DateTime?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
   createdBy   String
@@ -1336,6 +1339,7 @@ model VendorService {
   operatingDays  String?
   operatingHours String?
   isArchived     Boolean        @default(false)
+  archivedAt     DateTime?
   createdAt      DateTime       @default(now())
   updatedAt      DateTime       @updatedAt
   createdBy      String
@@ -1358,10 +1362,11 @@ model Product {
   description     String?
   price           Decimal? @db.Decimal(10, 2)
   currency        String   @default("ZAR")
-  imageUrls       String[]
+  imageUrls       String[] @default([])
   imagePublicIds  String[] @default([])
   isAvailable     Boolean  @default(true)
   isArchived      Boolean  @default(false)
+  archivedAt      DateTime?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
   createdBy       String
