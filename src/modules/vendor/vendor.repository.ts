@@ -1,7 +1,7 @@
 import prisma from '../../shared/prisma/prisma.client.js';
 import { type Prisma } from '@prisma/client';
 import { isPriorityPlan, type PriorityPlans } from './vendor-priority.util.js';
-import { roundPublicCoordinate } from './vendor-area.util.js';
+import { publicVendorWebsite, roundPublicCoordinate } from './vendor-area.util.js';
 import { resolvePlanIdentity, type TenantPlanState } from '../subscription-tier-config/effective-plan.util.js';
 import {
   type CreateVendorSpaceDto,
@@ -176,16 +176,19 @@ type PublicListingRow = Prisma.VendorSpaceGetPayload<{ select: typeof publicList
 
 // The response: rounded coordinates (about 1 km), and each contact field
 // only when its switch is on (the key left out otherwise). The switches
-// themselves aren't sent.
+// themselves aren't sent. The website also only when it passes today's
+// rule (publicVendorWebsite; Levy, 2026-12-15), so an older saved value
+// that wouldn't is left out like an empty one.
 const toPublicListing = (space: PublicListingRow, priorityPlans: PriorityPlans) => {
-  const { email, phoneNumber, website, showEmail, showPhone, showWebsite, ...rest } = withPriority(withPlainCoords(space), priorityPlans);
+  const { email, phoneNumber, website: savedWebsite, showEmail, showPhone, showWebsite, ...rest } = withPriority(withPlainCoords(space), priorityPlans);
+  const website = showWebsite ? publicVendorWebsite(savedWebsite) : null;
   return {
     ...rest,
     latitude: roundPublicCoordinate(rest.latitude),
     longitude: roundPublicCoordinate(rest.longitude),
     ...(showEmail && { email }),
     ...(showPhone && phoneNumber && { phoneNumber }),
-    ...(showWebsite && website && { website }),
+    ...(website && { website }),
     vendorServices: rest.vendorServices.map((service) => ({ ...service, products: service.products.map(withPlainPrice) })),
   };
 };
@@ -384,6 +387,21 @@ export const vendorRepository = {
         if (a.isPriority !== b.isPriority) return a.isPriority ? -1 : 1;
         return a.name.localeCompare(b.name);
       });
+  },
+
+  // ─────────────────────────────────────────
+  //  ONE PUBLIC PROFILE (GET /api/vendors/discover/:id; 2026-12-15) — the
+  //  same cross-tenant listing as search, for one space: listed exactly when
+  //  search would list it (not archived, active), the same allowlist and
+  //  response (toPublicListing), with no distance (there's no search point).
+  //  null otherwise, which the service answers with a 404.
+  // ─────────────────────────────────────────
+  findPublicSpaceById: async (id: string, priorityPlans: PriorityPlans) => {
+    const space = await prisma.vendorSpace.findFirst({
+      where: { id, isArchived: false, isActive: true },
+      select: publicListingSelect,
+    });
+    return space ? toPublicListing(space, priorityPlans) : null;
   },
 
   createSpace: async (userId: string, data: CreateVendorSpaceDto, images?: VendorImages, db: Db = prisma) => {

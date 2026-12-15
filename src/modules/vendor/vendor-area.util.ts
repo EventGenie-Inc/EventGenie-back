@@ -40,6 +40,55 @@ export const parseVendorArea = (value: unknown): string | null | undefined => {
   return cleaned || null;
 };
 
+// A space's website (2026-12-15), shown as a link on its public listing
+// once showWebsite is on, so only a web address: http:// or https://, a host
+// with a dot, no user name or password, no spaces, at most
+// VENDOR_WEBSITE_MAX_LENGTH. A bare domain ("www.example.co.za") gets
+// https:// in front. Blank or null clears it; undefined = not sent.
+export const VENDOR_WEBSITE_MAX_LENGTH = 2000;
+const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+// "localhost:3000" parses as a scheme; a host and port is still a bare domain.
+const HOST_AND_PORT = /^[^/:\s]+:[0-9]+(\/|$)/;
+
+export const parseVendorWebsite = (value: unknown): string | null | undefined => {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const refuse = (): never => {
+    throw new HttpError(422, 'The website must be a web address, like https://example.co.za.');
+  };
+  if (typeof value !== 'string') return refuse();
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const withScheme = HAS_SCHEME.test(trimmed) && !HOST_AND_PORT.test(trimmed) ? trimmed : `https://${trimmed}`;
+  if (withScheme.length > VENDOR_WEBSITE_MAX_LENGTH) {
+    throw new HttpError(422, `The website can be at most ${VENDOR_WEBSITE_MAX_LENGTH} characters.`);
+  }
+  if (/\s/.test(withScheme)) return refuse();
+  let url: URL;
+  try {
+    url = new URL(withScheme);
+  } catch {
+    return refuse();
+  }
+  if ((url.protocol !== 'https:' && url.protocol !== 'http:') || !url.hostname.includes('.') || url.username || url.password) {
+    return refuse();
+  }
+  return withScheme;
+};
+
+// A saved website as the public listing may send it (Levy, 2026-12-15): only
+// when it passes parseVendorWebsite, as that rule would save it (a bare
+// domain with https:// in front), so a value saved before the rule existed
+// (a javascript: link, say) never reaches search or a profile. null
+// otherwise; the space's own reads still show what is saved.
+export const publicVendorWebsite = (saved: string | null): string | null => {
+  try {
+    return parseVendorWebsite(saved) ?? null;
+  } catch {
+    return null;
+  }
+};
+
 // A public-listing switch (showEmail, showPhone, showWebsite): true or
 // false; undefined = not sent.
 export const parseListingSwitch = (value: unknown, field: string): boolean | undefined => {
