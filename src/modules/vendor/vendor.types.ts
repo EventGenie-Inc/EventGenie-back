@@ -7,7 +7,7 @@ export interface CreateVendorSpaceDto {
   description?: string;
   email: string;
   phoneNumber?: string;
-  website?: string;
+  website?: string | null;
   address?: string;
   latitude: number;
   longitude: number;
@@ -29,7 +29,7 @@ export interface UpdateVendorSpaceDto {
   description?: string;
   email?: string;
   phoneNumber?: string;
-  website?: string;
+  website?: string | null;
   address?: string;
   latitude?: number;
   longitude?: number;

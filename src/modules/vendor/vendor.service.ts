@@ -16,7 +16,7 @@ import { resolveTenantScope, isTenantScopeEmptyForList } from '../../shared/util
 import { plansWithCapability } from '../subscription-tier-config/effective-plan.util.js';
 import { assertNotInternalTenant } from '../tenant/internal-tenant.util.js';
 import { vendorImagesService } from './vendor-images.service.js';
-import { deriveVendorArea, parseListingSwitch, parseVendorArea } from './vendor-area.util.js';
+import { deriveVendorArea, parseListingSwitch, parseVendorArea, parseVendorWebsite } from './vendor-area.util.js';
 import { userInviteService } from '../user/user-invite.service.js';
 import { isUniqueViolationOfIndex } from '../../shared/utils/prisma-error.util.js';
 
@@ -65,10 +65,11 @@ const priorityPlans = () => plansWithCapability('vendorPriorityPlacement');
 // ─────────────────────────────────────────
 // The public listing fields of a space's create or update (Levy,
 // 2026-12-14): the area (blank or absent: derived from the address; on an
-// update, re-derived when the address changes and the space has none yet)
-// and the contact switches. Anything not sent is left out.
+// update, re-derived when the address changes and the space has none yet),
+// the contact switches, and the website (parseVendorWebsite, 2026-12-15).
+// Anything not sent is left out.
 const listingFields = (
-  data: { area?: unknown; address?: string; showEmail?: unknown; showPhone?: unknown; showWebsite?: unknown },
+  data: { area?: unknown; address?: string; website?: unknown; showEmail?: unknown; showPhone?: unknown; showWebsite?: unknown },
   current?: { area: string | null; address: string | null }
 ) => {
   const typed = parseVendorArea(data.area);
@@ -83,8 +84,10 @@ const listingFields = (
   const showEmail = parseListingSwitch(data.showEmail, 'showEmail');
   const showPhone = parseListingSwitch(data.showPhone, 'showPhone');
   const showWebsite = parseListingSwitch(data.showWebsite, 'showWebsite');
+  const website = parseVendorWebsite(data.website);
   return {
     ...(area !== undefined && { area }),
+    ...(website !== undefined && { website }),
     ...(showEmail !== undefined && { showEmail }),
     ...(showPhone !== undefined && { showPhone }),
     ...(showWebsite !== undefined && { showWebsite }),
@@ -92,8 +95,8 @@ const listingFields = (
 };
 
 // The body without its raw listing fields (only the checked ones are written).
-const withoutListingFields = <T extends { area?: unknown; showEmail?: unknown; showPhone?: unknown; showWebsite?: unknown }>(data: T) => {
-  const { area: _area, showEmail: _email, showPhone: _phone, showWebsite: _website, ...rest } = data;
+const withoutListingFields = <T extends { area?: unknown; website?: unknown; showEmail?: unknown; showPhone?: unknown; showWebsite?: unknown }>(data: T) => {
+  const { area: _area, website: _site, showEmail: _email, showPhone: _phone, showWebsite: _website, ...rest } = data;
   return rest;
 };
 
@@ -193,6 +196,19 @@ export const vendorService = {
   getBrowseVendors: async (requestingTenantId: string | null) => {
     await assertVendorMarketplaceAccessible(requestingTenantId);
     return vendorRepository.findSpacesForBrowse(await priorityPlans());
+  },
+
+  // ─────────────────────────────────────────
+  //  ONE PUBLIC PROFILE — a vendor's page opened by direct link. Cross-
+  //  tenant, the same gate as search (the caller's organisation's plan has
+  //  the marketplace), the same public listing. An archived or inactive
+  //  space, or no such space, is the same 404.
+  // ─────────────────────────────────────────
+  getPublicVendor: async (id: string, requestingTenantId: string | null) => {
+    await assertVendorMarketplaceAccessible(requestingTenantId);
+    const space = await vendorRepository.findPublicSpaceById(id, await priorityPlans());
+    if (!space) throw new HttpError(404, 'Vendor space not found');
+    return space;
   },
 
   // ─────────────────────────────────────────

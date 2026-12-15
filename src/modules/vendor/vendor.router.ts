@@ -99,6 +99,19 @@ router.get('/browse', requireEventAdminOrVendor, async (req: Request, res: Respo
   } catch (err) { next(err); }
 });
 
+// GET /api/vendors/discover/:id
+//
+// One vendor's public profile, opened by direct link: the same listing,
+// the same roles and the same plan gate as /browse and /nearby (see
+// vendor.service.ts's getPublicVendor). Archived or inactive: 404.
+router.get('/discover/:id', requireEventAdminOrVendor, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    const vendor = await vendorService.getPublicVendor(req.params['id'] as string, auth.user.tenantId);
+    res.status(200).json({ status: 'ok', data: vendor });
+  } catch (err) { next(err); }
+});
+
 // GET /api/vendors/mine
 //
 // Self-service: a vendor user may now belong to several spaces
