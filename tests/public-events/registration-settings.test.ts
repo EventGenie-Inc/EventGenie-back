@@ -92,7 +92,9 @@ describe('reading and saving', () => {
     expect(unchanged).toMatchObject({ registrationEmailDomains: [], registrationCap: null, registrationClosesAt: null, registrationPlusOnesAllowed: 0 });
   }, 60000);
 
-  it('the cap can never be above the plan’s guest limit', async () => {
+  // Ticket 14, Round 5: the plan's guest number no longer limits, so the cap
+  // can be above it, and none is shown as the plan's limit.
+  it('the cap can be above the plan’s guest number (it no longer limits)', async () => {
     installFirebaseMock();
     const before = await prisma.subscriptionTierConfig.findUnique({ where: { tier: 'CELEBRATE' } });
     await prisma.subscriptionTierConfig.upsert({
@@ -106,12 +108,8 @@ describe('reading and saving', () => {
       const put = (cap: number) => request(app).put(url(ev.eventId)).set(headersFor(ev.organiser)).send({ cap });
 
       const over = await put(101);
-      expect(over.status).toBe(422);
-      expect(over.body.message).toBe('The Celebrate plan allows 100 guests per event, so the registration cap can be at most 100.');
-      expect(over.body.code).toBe('REGISTRATION_SETTINGS_CAP_ABOVE_PLAN_LIMIT');
-      const ok = await put(100);
-      expect(ok.status).toBe(200);
-      expect(ok.body.data.planGuestLimit).toBe(100);
+      expect(over.status).toBe(200);
+      expect(over.body.data).toMatchObject({ cap: 101, planGuestLimit: null });
     } finally {
       if (before) await prisma.subscriptionTierConfig.update({ where: { tier: 'CELEBRATE' }, data: { maxGuestsPerEvent: before.maxGuestsPerEvent } });
       else await prisma.subscriptionTierConfig.delete({ where: { tier: 'CELEBRATE' } });

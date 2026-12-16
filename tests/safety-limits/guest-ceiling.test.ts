@@ -134,7 +134,10 @@ describe('organiser paths, on a plan left unlimited', () => {
     expect(await liveGuests(privateEventId)).toBe(ALMOST);
   }, 60000);
 
-  it("the plan's own limit comes first: on a 50-guest plan the refusal is the plan's 403, not the ceiling", async () => {
+  // Ticket 14, Round 5: the plan's per-event guest number no longer refuses;
+  // only this ceiling does. On a 50-guest plan with 4,999 guests the add
+  // goes through, and the next is the ceiling's 422.
+  it("the plan's own guest number no longer refuses: on a 50-guest plan only the ceiling does", async () => {
     installFirebaseMock();
     const tenant = await prisma.tenant.findUniqueOrThrow({ where: { id: organiser.tenantId! } });
     await prisma.tenant.update({ where: { id: tenant.id }, data: { subscriptionTier: 'FREE' } });
@@ -146,9 +149,12 @@ describe('organiser paths, on a plan left unlimited', () => {
     });
     try {
       const res = await addGuest();
-      expect(res.status).toBe(403);
-      expect(res.body.code).toBeUndefined();
-      expect(res.body.message).toMatch(/50 guest\(s\)/);
+      expect(res.status).toBe(201);
+      const past = await addGuest();
+      expect(past.status).toBe(422);
+      expect(past.body).toMatchObject(CEILING);
+      // Back to one short for the next test.
+      await prisma.guest.update({ where: { id: res.body.data.id }, data: { isArchived: true } });
     } finally {
       await prisma.tenant.update({ where: { id: tenant.id }, data: { subscriptionTier: tenant.subscriptionTier } });
       await restoreFree();

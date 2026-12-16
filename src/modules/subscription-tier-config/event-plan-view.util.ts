@@ -18,9 +18,9 @@ import { type GuestLimitInfo } from './guest-tier-enforcement.util.js';
 //  `settings` is /me's planSettings shape (planSettingsFromValues: a
 //  switched-off feature's settings left out) for the event, with two numbers
 //  set to what is actually enforced, where the plan's own value isn't it:
-//  - maxGuestsPerEvent: the event's guest limit (resolveGuestLimit: an
-//    Event Pass's own guest number stands beside the plan's), the same as
-//    guestLimit.limit.
+//  - maxGuestsPerEvent: the event's guest limit, the same as
+//    guestLimit.limit (resolveGuestLimit): null since Ticket 14 Round 5,
+//    when the per-event guest limit stopped limiting anything.
 //  - maxSmsPerMonth: left out while the event has an active pass, whose SMS
 //    come from the event's own bundle, never the monthly allowance (smsFrom
 //    says which; the bundle's credits are on the pass's own routes).

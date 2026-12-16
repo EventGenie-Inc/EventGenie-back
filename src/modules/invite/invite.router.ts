@@ -89,6 +89,20 @@ router.post('/send', async (req: Request, res: Response, next: NextFunction) => 
   } catch (err) { next(err); }
 });
 
+// Ticket 14, Round 5: what a send would need in invitation credits, per
+// channel, against what the organisation has. Body: { action: 'SEND',
+// guestIds } (the send's own selection) or { action: 'RESEND', inviteId }.
+// Nothing is sent or written.
+router.post('/credit-quote', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    const result = await inviteDispatchService.quoteCredits(
+      req.params['eventId'] as string, (req.body ?? {}) as Record<string, unknown>, auth.user.role, auth.user.tenantId
+    );
+    res.status(200).json({ status: 'ok', data: result });
+  } catch (err) { next(err); }
+});
+
 // Manual reminder to guests who were sent an invitation and haven't
 // responded. Body: { guestIds?: string[] } — omit guestIds to remind
 // everyone still waiting; give it to remind only those guests.

@@ -161,16 +161,21 @@ export const registrationApprovalService = {
     const invite = await eventPublicRepository.findLatestInviteForGuest(guest.id);
     const email = guest.email?.trim();
     let emailSent = false;
+    let emailSkipped: 'NO_CREDITS' | undefined;
     if (invite && email) {
       const attending = invite.attendances.map((a) => a.eventDay);
       const days = attending.length > 0 ? attending : invite.inviteEventDay.map((d) => d.eventDay);
-      emailSent = (await inviteDispatchService.sendRegistrationEmail(event, invite, email, days, 'REGISTRATION')).ok;
+      // Uses an email credit (Ticket 14, Round 5); out of credits it is
+      // skipped and the organiser is told (emailSkipped).
+      const sent = await inviteDispatchService.sendRegistrationEmail(event, invite, email, days, 'REGISTRATION');
+      emailSent = sent.ok;
+      emailSkipped = sent.skipped;
     }
     // Venue capacity never refuses an approval (day-capacity.util.ts); the
     // organiser sees, as they approve, any of the registrant's days now over
     // its capacity. Organiser-only: nothing about it reaches the registrant.
     const capacityWarnings = await capacityWarningsFor((invite?.attendances ?? []).map((a) => a.eventDay.id));
-    return { guestId: guest.id, decision: 'APPROVED', emailSent, capacityWarnings };
+    return { guestId: guest.id, decision: 'APPROVED', emailSent, capacityWarnings, ...(emailSkipped ? { emailSkipped } : {}) };
   },
 
   decline: async (

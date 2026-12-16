@@ -18,6 +18,8 @@ import {
 } from '../../src/modules/vendor/vendor-tier-enforcement.util.js';
 import { assertTenantReadyToSellTickets, assertEventReadyToSellTickets } from '../../src/modules/payment-account/payment-account-readiness.util.js';
 import { HttpError } from '../../src/shared/errors/http-error.js';
+import { creditRefusal } from '../../src/modules/message-credit/message-credit.service.js';
+import { resolveTenantPlan } from '../../src/modules/subscription-tier-config/effective-plan.util.js';
 import { headersFor, installFirebaseMock } from '../helpers/team.js';
 import { createPublicEvent, cleanupPublicEventFixtures } from '../public-events/helpers.js';
 import {
@@ -179,10 +181,25 @@ describe('payments off — every tier refusal is worded without plans, upgrades 
     );
   }, 60000);
 
-  it('the guest limit (with its counts still given)', async () => {
+  // Ticket 14, Round 5: the per-event guest limit no longer refuses; the
+  // invitation credit refusals are worded for the free trial instead.
+  it('the guest limit no longer refuses (Ticket 14, Round 5)', async () => {
     await setConfig('FREE', { maxGuestsPerEvent: 0 });
-    const off = await expectLaunchWording(403, () => assertGuestsCreatable(eventFor(), 3));
-    expect(off.message).toMatch(/bring the event to 3 guest\(s\), 3 over its limit of 0/);
+    await expect(assertGuestsCreatable(eventFor(), 3)).resolves.toBeUndefined();
+  }, 60000);
+
+  it('invitation credits: not enough, and none in the plan (with their counts still given)', async () => {
+    const plan = await resolveTenantPlan(await prisma.tenant.findUniqueOrThrow({ where: { id: tenantId } }));
+    const short = await expectLaunchWording(403, async () => {
+      throw creditRefusal([{ channel: 'EMAIL', needed: 3, available: 1, missing: 2, planAllowance: 5 }], plan);
+    });
+    expect(short.code).toBe('CREDITS_INSUFFICIENT');
+    expect(short.message).toMatch(/this needs 3 email credit\(s\) \(1 left, 2 missing\)/);
+    const none = await expectLaunchWording(403, async () => {
+      throw creditRefusal([{ channel: 'SMS', needed: 2, available: 0, missing: 2, planAllowance: 0 }], plan);
+    });
+    expect(none.code).toBe('CREDITS_NOT_IN_PLAN');
+    expect(none.message).toMatch(/no SMS credits are included/);
   }, 60000);
 
   it('guest list export', async () => {
@@ -242,7 +259,9 @@ describe('payments off — every tier refusal is worded without plans, upgrades 
     await expectLaunchWording(403, () => assertEventReadyToSellTickets(eventFor()));
   }, 60000);
 
-  it('the registration cap above the guest limit keeps its status and code', async () => {
+  // Ticket 14, Round 5: the plan's guest number no longer limits, so a cap
+  // above it saves, payments on or off.
+  it('the registration cap above the plan\'s guest number saves (it no longer limits)', async () => {
     installFirebaseMock();
     await setConfig('FREE', { maxGuestsPerEvent: 100 });
     const ev = await createPublicEvent();
@@ -252,16 +271,10 @@ describe('payments off — every tier refusal is worded without plans, upgrades 
 
     vi.stubEnv('FEATURES_DISABLED', 'payments');
     const off = await put();
-    expect(off.status).toBe(422);
-    expect(off.body.code).toBe('REGISTRATION_SETTINGS_CAP_ABOVE_PLAN_LIMIT');
-    expect(off.body.message).not.toMatch(PLAN_WORDING);
-    expect(off.body.message).toMatch(LAUNCH_WORDING);
-    expect(off.body.message).toMatch(/at most 100/);
+    expect(off.status).toBe(200);
 
     vi.stubEnv('FEATURES_DISABLED', '');
     const on = await put();
-    expect(on.status).toBe(422);
-    expect(on.body.code).toBe('REGISTRATION_SETTINGS_CAP_ABOVE_PLAN_LIMIT');
-    expect(on.body.message).toMatch(PLAN_WORDING);
+    expect(on.status).toBe(200);
   }, 60000);
 });

@@ -260,47 +260,64 @@ const REGISTERED_MESSAGE = 'Check your email for your e-velope.';
 const SEND_FAILED_MESSAGE =
   "We couldn't send your email just now. Register again with the same email address in a few minutes and we'll send it.";
 
+// The email was skipped because the organisation is out of email credits
+// (Ticket 14, Round 5, decision 11): the registration stands and this page
+// is their confirmation. Guest-facing, so nothing about plans or credits,
+// and no "register again": that wouldn't send it either.
+export const REGISTERED_NO_EMAIL_MESSAGE =
+  "You're registered. We couldn't email your e-velope this time, so the organiser will send it to you.";
+
 export const PENDING_APPROVAL_MESSAGE = "You'll get an email once the organiser approves your registration.";
 
 // With auto-approve off (Event.registrationAutoApprove) every registration,
 // new or repeat, gets the one pending answer whatever was or wasn't sent:
 // the outcome follows the event's setting, never the person.
-const registrationAnswer = (event: { registrationAutoApprove: boolean }, emailSent: boolean): RegistrationResult =>
+// What happened to the email: sent, failed (try again), or skipped for want
+// of the organisation's email credits.
+type EmailOutcome = 'SENT' | 'FAILED' | 'NO_CREDITS';
+const emailOutcome = (result: { ok: boolean; skipped?: 'NO_CREDITS' }): EmailOutcome =>
+  result.ok ? 'SENT' : result.skipped === 'NO_CREDITS' ? 'NO_CREDITS' : 'FAILED';
+
+const registrationAnswer = (event: { registrationAutoApprove: boolean }, email: EmailOutcome): RegistrationResult =>
   event.registrationAutoApprove
-    ? { outcome: 'REGISTERED', emailSent, message: emailSent ? REGISTERED_MESSAGE : SEND_FAILED_MESSAGE }
+    ? {
+        outcome: 'REGISTERED',
+        emailSent: email === 'SENT',
+        message: email === 'SENT' ? REGISTERED_MESSAGE : email === 'NO_CREDITS' ? REGISTERED_NO_EMAIL_MESSAGE : SEND_FAILED_MESSAGE,
+      }
     : { outcome: 'PENDING_APPROVAL', emailSent: false, message: PENDING_APPROVAL_MESSAGE };
 
 // Someone already on this event's guest list registering with the same
 // email: no second guest. Their own link is emailed to that address again
-// (only its owner can read it). Returns whether it was sent.
+// (only its owner can read it). Returns what happened to the email.
 const resendExistingInvitation = async (
   event: ShareTokenEvent,
   guest: { id: string; selfRegisteredAt: Date | null; pendingApproval: boolean },
   email: string
-): Promise<boolean> => {
+): Promise<EmailOutcome> => {
   // Still awaiting the organiser's approval (even if auto-approve has since
   // been switched on): they have no link yet, and registering again must
   // not be a way round the approval. Nothing is sent; the answer is still
   // the one a new registration would get.
-  if (guest.pendingApproval) return true;
+  if (guest.pendingApproval) return 'SENT';
 
   const invite = await eventPublicRepository.findLatestInviteForGuest(guest.id);
   // Every invite of theirs was archived by the organiser: that's the
   // organiser's decision to undo, not this page's. Nothing is sent, and
   // the answer is still the ordinary one (STEERING "Public events and
   // self-registration").
-  if (!invite) return true;
+  if (!invite) return 'SENT';
 
   const attending = invite.attendances.map((a) => a.eventDay);
   const days = attending.length > 0 ? attending : invite.inviteEventDay.map((d) => d.eventDay);
-  const { ok } = await inviteDispatchService.sendRegistrationEmail(
+  const result = await inviteDispatchService.sendRegistrationEmail(
     event,
     invite,
     email,
     days,
     guest.selfRegisteredAt ? 'REGISTRATION_RESEND' : 'INVITE'
   );
-  return ok;
+  return emailOutcome(result);
 };
 
 export const eventPublicService = {
@@ -434,7 +451,7 @@ export const eventPublicService = {
     // That address is on the list now, so this gets an answer that's the
     // same either way, the "couldn't send" one; registering again re-sends
     // their link. (With auto-approve off, the pending answer.)
-    if (!outcome) return registrationAnswer(event, false);
+    if (!outcome) return registrationAnswer(event, 'FAILED');
 
     // Already a guest: they're sent their own link whatever the answer
     // (a closing date or a full cap still re-sends it), unless they are
@@ -449,7 +466,7 @@ export const eventPublicService = {
     // Awaiting approval: nothing about the event is sent until the
     // organiser approves (registration-approval.service.ts sends this same
     // email then).
-    if (!event.registrationAutoApprove) return registrationAnswer(event, false);
+    if (!event.registrationAutoApprove) return registrationAnswer(event, 'FAILED');
 
     // Accepted on registering: their door codes (check-in-pass.service.ts).
     await checkInPassService.syncPartyQuietly(outcome.registrant.guestId);
@@ -457,7 +474,7 @@ export const eventPublicService = {
     // After the commit: a failed send leaves a real registration, and
     // registering again with the same email re-sends it.
     const days = event.eventDays.filter((d) => attendingDayIds.includes(d.id));
-    const { ok } = await inviteDispatchService.sendRegistrationEmail(event, outcome.registrant.invite, input.email, days, 'REGISTRATION');
-    return registrationAnswer(event, ok);
+    const result = await inviteDispatchService.sendRegistrationEmail(event, outcome.registrant.invite, input.email, days, 'REGISTRATION');
+    return registrationAnswer(event, emailOutcome(result));
   },
 };

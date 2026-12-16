@@ -46,10 +46,18 @@ export type SmsBatchKind = 'invite' | 'reminder';
 // falling back to tenant-only (quota-only) resolution. Both the
 // bulk-send endpoint and resend share this one check, mirroring
 // assertGuestsCreatable's shape.
+//
+// `creditsReplaceQuota` (Ticket 14, Round 5): invitations. Their texts use
+// SMS credits (message-credit.service.ts: the plan's maxSmsPerMonth per
+// credit period, then bought), charged when they are queued, so the monthly
+// QUOTA count below is skipped for them. The switch (smsEnabled) and an
+// active pass's own BUNDLE are checked exactly as before. Reminders (Round
+// 6) still come without it, on the monthly quota.
 export const assertSmsSendable = async (
   event: EntitlementDerivableEvent & { id: string },
   batchSmsCount: number,
-  kind: SmsBatchKind = 'invite'
+  kind: SmsBatchKind = 'invite',
+  options: { creditsReplaceQuota?: boolean } = {}
 ): Promise<{ source: SmsSendPool }> => {
   if (batchSmsCount === 0) return { source: 'QUOTA' };
 
@@ -114,8 +122,8 @@ export const assertSmsSendable = async (
 
   // QUOTA pool — no active pass on this event, unchanged monthly-tenant
   // logic. null = unlimited (Elevate's case) — only reached once
-  // smsEnabled is true.
-  if (config.maxSmsPerMonth != null) {
+  // smsEnabled is true. Invitations: credits instead (see above).
+  if (config.maxSmsPerMonth != null && !options.creditsReplaceQuota) {
     const usedThisMonth = await smsSendLogRepository.countForTenantThisMonth(event.tenantId);
     const remaining = config.maxSmsPerMonth - usedThisMonth;
 
