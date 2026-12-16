@@ -9,11 +9,12 @@ import { resolveTenantPlan } from '../../src/modules/subscription-tier-config/ef
 // ─────────────────────────────────────────
 //  Ticket 14, Round 1: not enforced yet
 //
-//  An organisation whose plan says 0 for email credits, reminder rounds and
-//  announcements still sends invitations, reminds and announces exactly as
-//  before. Enforcement comes in later rounds. Seats are enforced since
-//  Round 3 (ticket-14-seats.test.ts), so this plan leaves them unlimited:
-//  team invitations and a directly added member go through.
+//  An organisation whose plan says 0 for reminder rounds and announcements
+//  still reminds and announces exactly as before. Enforcement comes in
+//  Round 6. Seats are enforced since Round 3 (ticket-14-seats.test.ts) and
+//  email credits since Round 5 (ticket-14-credits.test.ts), so this plan
+//  leaves both unlimited: team invitations, a directly added member and
+//  invitations go through.
 // ─────────────────────────────────────────
 
 const tenantIds: string[] = [];
@@ -27,7 +28,7 @@ beforeAll(async () => {
   tenantIds.push(tenantId);
   admin = await createActor('TENANT_ADMIN', tenantId);
   await prisma.tenant.update({ where: { id: tenantId }, data: { creatorUserId: admin.id } });
-  const tier = await createCustomTier({ maxSeats: null, emailCredits: 0, reminderRoundsPerPeriod: 0, announcementsPerPeriod: 0 });
+  const tier = await createCustomTier({ maxSeats: null, emailCredits: null, reminderRoundsPerPeriod: 0, announcementsPerPeriod: 0 });
   customTierIds.push(tier.id);
   await onCustomTier(tenantId, tier.id);
 
@@ -56,13 +57,13 @@ beforeEach(() => {
 
 const post = (path: string, body: object) => request(app).post(path).set(headersFor(admin)).send(body);
 
-it('the plan really says 0 for the three (seats unlimited)', async () => {
+it('the plan really says 0 for the two (seats and email credits unlimited)', async () => {
   const tenant = await prisma.tenant.findUniqueOrThrow({ where: { id: tenantId } });
   const plan = await resolveTenantPlan(tenant);
-  expect(plan.values).toMatchObject({ maxSeats: null, emailCredits: 0, reminderRoundsPerPeriod: 0, announcementsPerPeriod: 0 });
+  expect(plan.values).toMatchObject({ maxSeats: null, emailCredits: null, reminderRoundsPerPeriod: 0, announcementsPerPeriod: 0 });
 }, 60_000);
 
-describe('with email credits, reminder rounds and announcements at 0', () => {
+describe('with reminder rounds and announcements at 0', () => {
   it('team invitations and a directly added member go through (seats unlimited)', async () => {
     for (const role of ['EVENT_ADMIN', 'TENANT_ADMIN']) {
       const res = await post('/api/users/invites', { email: `t14-seat-${randomUUID()}@test.invalid`, role });

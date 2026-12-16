@@ -152,7 +152,8 @@ describe('a tenant on a custom tier gets its limits everywhere', () => {
   it('event-scoped: guests, export, Memory Hub, documents and SMS follow the custom tier', async () => {
     const event = await eventOf(customTenantId, customAdmin.id);
     const guests = await resolveGuestLimit(event);
-    expect(guests).toMatchObject({ limit: 400, tenantTier: null, planName: trialName });
+    // The custom tier's own number (Ticket 14, Round 5: shown, never a limit).
+    expect(guests).toMatchObject({ limit: null, tenantLimit: 400, tenantTier: null, planName: trialName });
     await expect(assertGuestsCreatable(event, 3)).resolves.toBeUndefined(); // Free: 2
     await expect(assertGuestExportEnabled(event)).resolves.toBeUndefined();
     await expect(assertMemoryHubAccessible(event)).resolves.toBeUndefined();
@@ -194,9 +195,9 @@ describe('after the end date the tenant is back on Free', () => {
 });
 
 describe('a custom tier and an Event Pass: per setting, the more generous wins', () => {
-  it("the trial's own guest limit (400) beats a Small pass's 50", async () => {
+  it("the trial's own guest number (400) and a Small pass's 50 are both shown; neither limits (Ticket 14, Round 5)", async () => {
     const event = await eventOf(customTenantId, customAdmin.id, { pass: 'SMALL' });
-    expect((await resolveGuestLimit(event)).limit).toBe(400);
+    expect(await resolveGuestLimit(event)).toMatchObject({ limit: null, tenantLimit: 400, passCap: 50, boundByPass: false });
   });
 
   it("a Large pass's unlimited Memory Hub (Elevate) beats the trial's 1000 bytes; the trial keeps its own priority placement", async () => {
@@ -240,7 +241,7 @@ describe('a tenant on a standard tier is unaffected', () => {
     const plan = await resolveEventPlan(await reload(tenantId), event);
     expect(plan.name).toBe('CELEBRATE');
     expect(plan.values.vendorPriorityPlacement).toBe(true);
-    expect((await resolveGuestLimit(event)).limit).toBe(300);
+    expect(await resolveGuestLimit(event)).toMatchObject({ limit: null, tenantLimit: 300 });
   });
 
   it('GET /api/tenants/me on Celebrate: customTier null, Celebrate\'s settings', async () => {

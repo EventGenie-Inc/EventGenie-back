@@ -203,7 +203,7 @@ export const eventPublicRepository = {
       await tx.rsvpResponse.createMany({ data: answerRows(inviteId, data.answers) });
     }
 
-    return { guestId, invite: { id: inviteId, token, deliveredAt: null } };
+    return { guestId, invite: { id: inviteId, token, deliveredAt: null, guestId } };
   },
 
   // A returning registrant's live invite, with what the email names: the
@@ -216,6 +216,8 @@ export const eventPublicRepository = {
         id: true,
         token: true,
         deliveredAt: true,
+        // The credit ledger names the guest (Ticket 14, Round 5).
+        guestId: true,
         inviteEventDay: { where: { eventDay: { isArchived: false } }, select: { eventDay: true } },
         attendances: { where: { eventDay: { isArchived: false } }, select: { eventDay: true } },
       },

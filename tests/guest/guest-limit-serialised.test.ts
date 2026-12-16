@@ -15,14 +15,15 @@ import {
 } from '../helpers/team.js';
 
 // ─────────────────────────────────────────
-//  THE PLAN'S GUEST LIMIT — on restore, and under concurrent additions
+//  THE PLAN'S GUEST NUMBER NO LONGER LIMITS (Ticket 14, Round 5)
 //
-//  Restoring an archived guest is held to the plan's own limit (it used to
-//  check only the 5,000 ceiling); a plus-one, which the plan doesn't count,
-//  still restores at the limit. Organiser add and import take the event's
-//  row lock, as registration does, so two at once can't both take the last
-//  place. The fixtures' plan (ELEVATE) is set to 3 guests per event and
-//  put back afterwards.
+//  Adding guests is never blocked by the plan's per-event guest number
+//  (maxGuestsPerEvent): restoring an archived guest, an organiser's add and
+//  an import all go past it, together too. Only the 5,000 safety cap still
+//  refuses (tests/safety-limits/guest-ceiling.test.ts, which also covers
+//  the event's row lock these paths take). Before Round 5 this file proved
+//  the opposite: each was refused at the number. The fixtures' plan
+//  (ELEVATE) is set to 3 guests per event and put back afterwards.
 // ─────────────────────────────────────────
 
 const LIMIT = 3;
@@ -69,25 +70,17 @@ const archivedGuest = (eventId: string, hostGuestId?: string) =>
 
 const liveCount = (eventId: string) => prisma.guest.count({ where: { eventId, isArchived: false } });
 
-describe('restoring a guest checks the plan limit', () => {
-  it('refuses a restore past the plan limit, and the guest stays archived', async () => {
+describe("restoring a guest isn't held to the plan's guest number", () => {
+  it('restores past the number', async () => {
     const { eventId } = await eventWithGuests(LIMIT);
     const guest = await archivedGuest(eventId);
     const res = await request(app).post(`/api/guests/${guest.id}/reactivate`).set(headersFor(organiser));
-    expect(res.status).toBe(403);
-    expect(res.body.message).toMatch(new RegExp(`allows ${LIMIT} guest`));
-    expect((await prisma.guest.findUniqueOrThrow({ where: { id: guest.id } })).isArchived).toBe(true);
-  }, 60000);
-
-  it('restores while there is room', async () => {
-    const { eventId } = await eventWithGuests(LIMIT - 1);
-    const guest = await archivedGuest(eventId);
-    const res = await request(app).post(`/api/guests/${guest.id}/reactivate`).set(headersFor(organiser));
     expect(res.status).toBe(200);
-    expect(await liveCount(eventId)).toBe(LIMIT);
+    expect((await prisma.guest.findUniqueOrThrow({ where: { id: guest.id } })).isArchived).toBe(false);
+    expect(await liveCount(eventId)).toBe(LIMIT + 1);
   }, 60000);
 
-  it("restores a plus-one at the limit: the plan's limit doesn't count plus-ones", async () => {
+  it('restores a plus-one too', async () => {
     const { eventId } = await eventWithGuests(LIMIT);
     const host = await prisma.guest.findFirstOrThrow({ where: { eventId } });
     const plusOne = await archivedGuest(eventId, host.id);
@@ -96,21 +89,21 @@ describe('restoring a guest checks the plan limit', () => {
   }, 60000);
 });
 
-describe('additions are serialised per event', () => {
-  it('two organiser adds racing for the last place: one is added, one refused', async () => {
-    const { eventId, dayId } = await eventWithGuests(LIMIT - 1);
+describe("adding guests isn't held to the plan's guest number", () => {
+  it('two organiser adds at the number: both are added', async () => {
+    const { eventId, dayId } = await eventWithGuests(LIMIT);
     const add = () =>
       request(app)
         .post(`/api/events/${eventId}/guests`)
         .set(headersFor(organiser))
         .send({ firstName: 'Racer', email: `racer-${randomUUID()}@test.invalid`, eventDayIds: [dayId] });
     const statuses = (await Promise.all([add(), add()])).map((r) => r.status).sort();
-    expect(statuses).toEqual([201, 403]);
-    expect(await liveCount(eventId)).toBe(LIMIT);
+    expect(statuses).toEqual([201, 201]);
+    expect(await liveCount(eventId)).toBe(LIMIT + 2);
   }, 60000);
 
-  it('two imports racing for the last place: one imports, one is refused', async () => {
-    const { eventId } = await eventWithGuests(LIMIT - 1);
+  it('two imports at the number: both import', async () => {
+    const { eventId } = await eventWithGuests(LIMIT);
     const csv = () =>
       Buffer.from(`First Name,Surname,Email or Phone,Day,Plus-ones\nImported,Guest,imp-${randomUUID()}@test.invalid,Day 1,0\n`);
     const importOne = () =>
@@ -119,7 +112,7 @@ describe('additions are serialised per event', () => {
         .set(headersFor(organiser))
         .attach('file', csv(), { filename: 'guests.csv', contentType: 'text/csv' });
     const statuses = (await Promise.all([importOne(), importOne()])).map((r) => r.status).sort();
-    expect(statuses).toEqual([200, 403]);
-    expect(await liveCount(eventId)).toBe(LIMIT);
+    expect(statuses).toEqual([200, 200]);
+    expect(await liveCount(eventId)).toBe(LIMIT + 2);
   }, 60000);
 });

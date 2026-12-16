@@ -28,6 +28,9 @@ export interface NewEmailItem {
   // Default EMAIL. An SMS carries the pool it was counted against.
   channel?: DeliveryMethod;
   smsSource?: SmsSendSource | null;
+  // Not stored on the item: the guest, for the credit ledger
+  // (message-credit.service.ts), when the send uses credits.
+  guestId?: string;
 }
 
 const ERROR_MAX_LENGTH = 500;
@@ -66,7 +69,7 @@ export const emailSendRepository = {
         smsSource: item.channel === 'SMS' ? (item.smsSource ?? 'QUOTA') : null,
       })),
       skipDuplicates: true,
-      select: { inviteId: true },
+      select: { id: true, inviteId: true, channel: true, smsSource: true },
     }),
 
   // ── The worker ────────────────────────────────────────────────────────

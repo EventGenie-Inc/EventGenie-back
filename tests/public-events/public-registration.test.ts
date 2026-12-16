@@ -195,7 +195,9 @@ describe('the registration cap counts plus-ones', () => {
     expect((await register(ev.shareToken, {})).status).toBe(201);
   }, 60000);
 
-  it('the plan’s guest limit also makes registration full, in guest words', async () => {
+  // Ticket 14, Round 5: the per-event guest limit no longer blocks adding
+  // guests, registrants included.
+  it('the plan’s guest number never makes registration full (it no longer limits)', async () => {
     const before = await prisma.subscriptionTierConfig.findUnique({ where: { tier: 'CELEBRATE' } });
     await prisma.subscriptionTierConfig.upsert({
       where: { tier: 'CELEBRATE' },
@@ -206,10 +208,9 @@ describe('the registration cap counts plus-ones', () => {
       const ev = await createPublicEvent();
       await prisma.tenant.update({ where: { id: ev.tenantId }, data: { subscriptionTier: 'CELEBRATE' } });
       expect((await register(ev.shareToken, {})).status).toBe(201);
-      const full = await register(ev.shareToken, {});
-      expect(full.status).toBe(409);
-      expect(full.body.code).toBe('REGISTRATION_FULL');
-      expect(full.body.message).not.toMatch(/plan|tier|upgrade|CELEBRATE|limit/i);
+      expect((await register(ev.shareToken, {})).status).toBe(201);
+      const view = await request(app).get(`/api/public-events/${ev.shareToken}`);
+      expect(view.body.data.registration).toMatchObject({ isOpen: true });
     } finally {
       if (before) await prisma.subscriptionTierConfig.update({ where: { tier: 'CELEBRATE' }, data: { maxGuestsPerEvent: before.maxGuestsPerEvent } });
       else await prisma.subscriptionTierConfig.delete({ where: { tier: 'CELEBRATE' } });

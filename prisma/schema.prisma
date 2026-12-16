@@ -499,6 +499,9 @@ model Tenant {
   eventPasses             EventPass[]
   eventPassPurchases      EventPassPurchase[]
   eventSmsBundlePurchases EventSmsBundlePurchase[]
+  // Ticket 14, Round 5: invitation credits (MessageCreditUse).
+  messageCreditUses       MessageCreditUse[]
+  messageCreditShortfalls MessageCreditShortfall[]
   eventAssignments        EventAssignment[]
   teamInvites             TeamInvite[]
   eventFeedback           EventFeedback[]
@@ -769,6 +772,8 @@ model Event {
   eventPassPurchases       EventPassPurchase[]
   eventSmsBundlePurchases  EventSmsBundlePurchase[]
   smsSendLogs              SmsSendLog[]
+  messageCreditUses        MessageCreditUse[]
+  messageCreditShortfalls  MessageCreditShortfall[]
   inviteReminderLogs       InviteReminderLog[]
   announcements            Announcement[]
   emailClaims              EventEmailClaim[]
@@ -1756,6 +1761,93 @@ model SmsSendLog {
 
   @@index([tenantId, sentAt])
   @@index([eventId, source])
+}
+
+// ─────────────────────────────────────────
+//  INVITATION CREDITS (Ticket 14, Part C; Round 5)
+//
+//  Every invitation sent by email or SMS (a first send, a resend, an email
+//  sent through public registration) uses one credit of its channel. An
+//  organisation's PLAN credits are the plan's number per credit period
+//  (emailCredits; maxSmsPerMonth, the SMS share), refilled on each period
+//  start with no carry-over (credit-period.util.ts); BOUGHT credits roll
+//  over, survive plan changes and are used after the plan's. Empty setting:
+//  unlimited (usage still recorded); 0: none.
+//
+//  MessageCreditUse is the ledger: append-only, one row per credit used
+//  (quantity 1, or a text's extra parts), never updated or deleted by the
+//  app. A credit given back (a send the provider refused outright, or one
+//  dropped before it went) is a NEW row, reason REFUND, quantity negative,
+//  in the same pool and period, pointing at the use it undoes (refundOfId,
+//  unique: never refunded twice). A period's plan usage is the sum of its
+//  PLAN rows (periodStart); the bought balance is what was bought minus the
+//  sum of every BOUGHT row (message-credit.service.ts).
+//
+//  ON DELETE CASCADE from the tenant and the event only so a hard-deleted
+//  test fixture takes its rows with it; product code never hard-deletes
+//  either. guestId, inviteId and emailSendItemId are plain references.
+// ─────────────────────────────────────────
+
+enum MessageCreditPool {
+  PLAN
+  BOUGHT
+}
+
+model MessageCreditUse {
+  id              String            @id @default(cuid())
+  tenantId        String
+  // EMAIL or SMS: which credits.
+  channel         DeliveryMethod
+  pool            MessageCreditPool
+  // What it was for (message-credit.types.ts, CREDIT_REASONS): INVITATION,
+  // RESEND, REGISTRATION, SMS_EXTRA_PARTS, REFUND. Text, so Round 6's
+  // reminder rounds and announcements add reasons without an enum change.
+  reason          String
+  // Credits used: positive; a refund negative.
+  quantity        Int
+  eventId         String?
+  guestId         String?
+  inviteId        String?
+  // The queued message it paid for (the email-send queue), if any.
+  emailSendItemId String?
+  // A REFUND row: the use it gives back.
+  refundOfId      String?           @unique
+  // The credit period it counts in (its start).
+  periodStart     DateTime
+  createdAt       DateTime          @default(now())
+
+  tenant   Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  event    Event?            @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  refundOf MessageCreditUse? @relation("MessageCreditRefund", fields: [refundOfId], references: [id])
+  refund   MessageCreditUse? @relation("MessageCreditRefund")
+
+  @@index([tenantId, channel, pool, periodStart])
+  @@index([emailSendItemId])
+}
+
+// A message that wasn't sent for want of credits where the action itself
+// isn't refused (decision 11: a public registration is saved and the guest
+// sees their confirmation on screen, but the email is skipped). The
+// organiser is told from these (GET /api/credits). Append-only.
+model MessageCreditShortfall {
+  id          String         @id @default(cuid())
+  tenantId    String
+  channel     DeliveryMethod
+  // What wasn't sent: REGISTRATION.
+  reason      String
+  needed      Int
+  available   Int
+  eventId     String?
+  guestId     String?
+  inviteId    String?
+  periodStart DateTime
+  createdAt   DateTime       @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  event  Event? @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, periodStart])
+  @@index([eventId])
 }
 
 // ─────────────────────────────────────────

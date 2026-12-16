@@ -4,7 +4,7 @@ import { randomUUID } from 'crypto';
 import { type EventPassTier, type SubscriptionTier } from '@prisma/client';
 import app from '../../src/app.js';
 import { createTenant, createActor, installFirebaseMock, headersFor, createEventWithDay, deleteTenantsDeep, prisma, type Actor } from '../helpers/team.js';
-import { EVENT_PASS_GUEST_CAP, EVENT_PASS_GRANTED_TIER } from '../../src/modules/event-pass/event-pass-plans.config.js';
+import { EVENT_PASS_GRANTED_TIER } from '../../src/modules/event-pass/event-pass-plans.config.js';
 import { writeTierConfigs, restoreTierConfigs, createCustomTier, onCustomTier, deleteCustomTierFixtures, TIER_VALUES, TRIAL_VALUES } from './custom-tier-fixtures.js';
 
 // ─────────────────────────────────────────
@@ -59,7 +59,8 @@ describe("GET /api/events/:id carries the event's resolved plan", () => {
       name: 'FREE', tenantTier: 'FREE', customTier: null, grantedTier: null, grantedCustomTier: null, passTier: null, passActive: false,
       smsFrom: 'MONTHLY_ALLOWANCE',
     });
-    expect(data.plan.settings).toMatchObject({ maxGuestsPerEvent: TIER_VALUES.FREE.maxGuestsPerEvent, memoryHubEnabled: false, customRsvpFieldsEnabled: false });
+    // No guest limit applies (Ticket 14, Round 5), whatever the plan's number.
+    expect(data.plan.settings).toMatchObject({ maxGuestsPerEvent: null, memoryHubEnabled: false, customRsvpFieldsEnabled: false });
     expect(data.plan.settings).not.toHaveProperty('maxEvents');
   });
 
@@ -67,13 +68,13 @@ describe("GET /api/events/:id carries the event's resolved plan", () => {
     const data = await eventOf(await tenantOn('FREE'), { grantedTier: 'CELEBRATE' });
     expect(data.plan).toMatchObject({ name: 'FREE', tenantTier: 'FREE', grantedTier: 'CELEBRATE', grantedCustomTier: null });
     expect(data.plan.settings).toMatchObject({
-      maxGuestsPerEvent: TIER_VALUES.CELEBRATE.maxGuestsPerEvent,
+      maxGuestsPerEvent: null,
       memoryHubEnabled: true,
       guestExportEnabled: true,
       customRsvpFieldsEnabled: true,
       maxMemoryHubBytesPerEvent: TIER_VALUES.CELEBRATE.maxMemoryHubBytesPerEvent,
     });
-    expect(data.guestLimit.limit).toBe(TIER_VALUES.CELEBRATE.maxGuestsPerEvent);
+    expect(data.guestLimit.limit).toBeNull();
   });
 
   it('a custom tier granted to a tenant on another custom tier: per setting, the more generous', async () => {
@@ -86,14 +87,14 @@ describe("GET /api/events/:id carries the event's resolved plan", () => {
     expect(data.plan).toMatchObject({
       name: own.name, tenantTier: null, customTier: { id: own.id, name: own.name }, grantedTier: null, grantedCustomTier: { id: granted.id, name: granted.name },
     });
-    expect(data.plan.settings).toMatchObject({ maxGuestsPerEvent: 50, memoryHubEnabled: true, guestExportEnabled: true, maxMemoryHubBytesPerEvent: TRIAL_VALUES.maxMemoryHubBytesPerEvent });
+    expect(data.plan.settings).toMatchObject({ maxGuestsPerEvent: null, memoryHubEnabled: true, guestExportEnabled: true, maxMemoryHubBytesPerEvent: TRIAL_VALUES.maxMemoryHubBytesPerEvent });
   });
 
   it("a standard tier with an Event Pass: the pass's tier, the pass's guest number, SMS from the bundle", async () => {
     const data = await eventOf(await tenantOn('FREE'), { pass: 'LARGE' });
     expect(data.plan).toMatchObject({ name: EVENT_PASS_GRANTED_TIER.LARGE, tenantTier: 'FREE', passTier: 'LARGE', passActive: true, smsFrom: 'EVENT_PASS_BUNDLE' });
     expect(data.plan.settings).toMatchObject({ memoryHubEnabled: true, maxGuestsPerEvent: data.guestLimit.limit });
-    expect(data.guestLimit.limit).toBe(Math.max(EVENT_PASS_GUEST_CAP.LARGE, TIER_VALUES.FREE.maxGuestsPerEvent as number));
+    expect(data.guestLimit.limit).toBeNull();
     expect(data.plan.settings).not.toHaveProperty('maxSmsPerMonth');
   });
 });

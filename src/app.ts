@@ -56,6 +56,7 @@ import subscriptionRouter from './modules/subscription/subscription.router.js';
 import paymentLedgerRouter from './modules/payment-ledger/payment-ledger.router.js';
 import eventPassRouter from './modules/event-pass/event-pass.router.js';
 import eventPassSignalRouter from './modules/event-pass/event-pass-signal.router.js';
+import messageCreditRouter from './modules/message-credit/message-credit.router.js';
 import invitationDesignRouter from './modules/invitation-design/invitation-design.router.js';
 import { adminInvitationStarterRouter, invitationStarterRouter } from './modules/invitation-starter/invitation-starter.router.js';
 import featureConfigRouter from './modules/feature-config/feature-config.router.js';
@@ -373,6 +374,8 @@ app.use('/api/sms/delivery-reports', smsDeliveryRouter);
 app.use('/api/subscriptions', subscriptionRouter);
 app.use('/api/billing-history', paymentLedgerRouter);
 app.use('/api/event-passes', eventPassSignalRouter);
+// Ticket 14, Round 5: the organisation's invitation credits.
+app.use('/api/credits', messageCreditRouter);
 
 // ─────────────────────────────────────────
 //  PUBLIC CONFIG

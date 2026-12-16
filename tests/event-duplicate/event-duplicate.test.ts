@@ -444,15 +444,16 @@ describe('guests', () => {
     expect(sentEmails()).toEqual([]);
   }, 60_000);
 
-  it("respect the plan's guest limit: over it, nothing is created", async () => {
+  // Ticket 14, Round 5: the per-event guest limit no longer blocks adding
+  // guests, so a plan's number below the guests copied refuses nothing.
+  it("are copied whatever the plan's per-event guest number (it no longer limits)", async () => {
     const source = await buildSource();
     withLimits({ maxGuestsPerEvent: 1 });
-    const name = `Too many ${randomUUID()}`;
+    const name = `Not too many ${randomUUID()}`;
     const res = await duplicate(source.event.id, { name, firstDate: NEW_FIRST, copyGuests: true });
-    expect(res.status).toBe(403);
-    expect(await prisma.event.count({ where: { name } })).toBe(0);
-    // Refused before any file was copied.
-    expect(fakeCloudinary.callsTo('upload')).toEqual([]);
+    expect(res.status).toBe(201);
+    const copy = await prisma.event.findFirstOrThrow({ where: { name } });
+    expect(await prisma.guest.count({ where: { eventId: copy.id, hostGuestId: null } })).toBeGreaterThan(1);
   }, 60_000);
 
   it("a public event's guests can't be copied", async () => {

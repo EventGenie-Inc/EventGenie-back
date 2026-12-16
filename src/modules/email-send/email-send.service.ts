@@ -1,4 +1,6 @@
-import { type EventEmailKind, type PlatformRole, type Prisma } from '@prisma/client';
+import { type DeliveryMethod, type EventEmailKind, type PlatformRole, type Prisma, type SmsSendSource } from '@prisma/client';
+import { messageCreditService } from '../message-credit/message-credit.service.js';
+import { type ChargeReason } from '../message-credit/message-credit.types.js';
 import { emailSendRepository, type NewEmailItem } from './email-send.repository.js';
 import { type EmailSendProgress, type EnqueueResult, type NotQueuedReason } from './email-send.types.js';
 import { eventEmailClaimRepository } from '../invite/event-email-claim.repository.js';
@@ -59,7 +61,32 @@ export interface EnqueueInput {
   kind: EventEmailKind;
   createdBy: string;
   items: NewEmailItem[];
+  // Ticket 14, Round 5: the messages use invitation credits, charged under
+  // this reason (message-credit.service.ts). Left out (reminders, until
+  // Round 6), nothing is charged.
+  credits?: { reason: ChargeReason };
 }
+
+// Invitation credits (Ticket 14, Round 5): one credit per message actually
+// queued (the duplicate rules have already left out any that are on their
+// way), in this transaction, so a refusal writes nothing: no send, no item,
+// no daily-limit claim. Every email, and every text except one drawing on its
+// event's own Event Pass bundle (smsSource BUNDLE: that bundle keeps its own
+// accounting, sms-tier-enforcement.util.ts). The organisation's credit lock
+// is taken after the event's email lock, which this transaction holds.
+const chargeCredits = async (
+  tx: Prisma.TransactionClient,
+  input: EnqueueInput,
+  written: { id: string; inviteId: string; channel: DeliveryMethod; smsSource: SmsSendSource | null }[]
+): Promise<void> => {
+  const guestByInvite = new Map(input.items.map((i) => [i.inviteId, i.guestId ?? null]));
+  const charges = written
+    .filter((row) => row.channel === 'EMAIL' || row.smsSource !== 'BUNDLE')
+    .map((row) => ({ channel: row.channel, guestId: guestByInvite.get(row.inviteId) ?? null, inviteId: row.inviteId, emailSendItemId: row.id }));
+  if (!charges.length) return;
+  const event = await tx.event.findUniqueOrThrow({ where: { id: input.eventId }, select: { tenantId: true } });
+  await messageCreditService.reserve(tx, { tenantId: event.tenantId, eventId: input.eventId, reason: input.credits!.reason, charges });
+};
 
 // The queueing itself, inside a transaction that already holds the event's
 // email lock (withEventEmailLock): the duplicate check, the daily-limit
@@ -92,6 +119,7 @@ export const enqueueLocked = async (tx: Prisma.TransactionClient, input: Enqueue
   await claimEventEmailsLocked(tx, input.eventId, input.kind, emailCount, input.createdBy);
   const send = await emailSendRepository.createSend(tx, { eventId: input.eventId, kind: input.kind, createdBy: input.createdBy });
   const written = await emailSendRepository.createItems(tx, { id: send.id, eventId: input.eventId, kind: input.kind }, toQueue);
+  if (input.credits) await chargeCredits(tx, input, written);
   result.sendId = send.id;
   for (const row of written) result.queuedInviteIds.add(row.inviteId);
   // Under the lock nothing else can have queued these since the check;

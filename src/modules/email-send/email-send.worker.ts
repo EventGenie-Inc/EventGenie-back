@@ -8,6 +8,7 @@ import { smsSendLogRepository } from '../sms-send-log/sms-send-log.repository.js
 import { inviteShortCodeService, shortLinkFor } from '../invite/invite-short-code.service.js';
 import { hasDeadlinePassed } from '../event/event-rsvp-deadline.util.js';
 import { reportError } from '../../shared/monitoring/error-reporting.js';
+import { messageCreditService } from '../message-credit/message-credit.service.js';
 import prisma from '../../shared/prisma/prisma.client.js';
 
 // ─────────────────────────────────────────
@@ -62,6 +63,13 @@ import prisma from '../../shared/prisma/prisma.client.js';
 //  SmsSendLog row counts those parts against the pool it was queued under,
 //  the invite's smsStatus becomes SENT, and an invitation marks the invite
 //  delivered. A reminder's log row says SMS.
+//
+//  Invitation credits (Ticket 14, Round 5; message-credit.service.ts): a
+//  message charged when it was queued gets its credit back when it ends
+//  FAILED (the provider refused it outright, or it ran out of attempts) or
+//  SKIPPED (it never went), in the transaction that says so. Never for a
+//  text that may have gone (UNCONFIRMED_SMS), nor for a later bounce or a
+//  failed delivery report.
 //
 //  Runs from server.ts only (startEmailSendWorker): every
 //  EMAIL_SEND_POLL_MS, and at once when something is queued. Never
@@ -173,6 +181,9 @@ export const emailSendWorker = {
         const invite = inviteById.get(item.inviteId);
         await prisma.$transaction(async (tx) => {
           if (!(await emailSendRepository.markFinished(tx, item, status, reason, now()))) return;
+          // It never went: its invitation credits come back (Ticket 14,
+          // Round 5). Not a text that may have gone (unconfirmed).
+          if (reason !== UNCONFIRMED_SMS) await messageCreditService.refundForItem(tx, item.id);
           await releaseReminder(tx, item);
           if (status === 'FAILED' && item.kind === 'REMINDER' && invite) await logReminder(tx, item, invite, sentBy.get(item.sendId) ?? '', reason);
         });
@@ -217,6 +228,9 @@ export const emailSendWorker = {
               parts: outcome.parts,
               emailSendItemId: item.id,
             });
+            // One SMS credit is one part (decision 10): a text billed as more
+            // uses the rest too (never expected: every text fits one).
+            await messageCreditService.chargeExtraParts(tx, item.id, outcome.parts);
             await tx.invite.update({
               where: { id: item.inviteId },
               data: {
