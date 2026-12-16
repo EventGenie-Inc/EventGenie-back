@@ -28,6 +28,11 @@ export type ReminderScheduleSkipReason =
   // The event's daily email limit (EVENT_EMAILS_PER_DAY): refused whole,
   // as a manual reminder is.
   | 'EVENT_EMAIL_DAILY_LIMIT'
+  // Ticket 14, Round 6: no reminder round left this period
+  // (CREDITS_INSUFFICIENT), or the plan includes none (CREDITS_NOT_IN_PLAN).
+  // Nothing queued; the organiser is emailed.
+  | 'NO_REMINDER_ROUNDS'
+  | 'REMINDER_ROUNDS_NOT_IN_PLAN'
   // It couldn't be queued after REMINDER_SCHEDULE_MAX_ATTEMPTS tries.
   | 'ERROR';
 

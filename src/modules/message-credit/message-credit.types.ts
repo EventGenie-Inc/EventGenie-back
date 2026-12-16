@@ -1,4 +1,4 @@
-import { type DeliveryMethod, type MessageCreditPool } from '@prisma/client';
+import { type DeliveryMethod, type MessageCreditPool, type MessageCreditType } from '@prisma/client';
 
 // ─────────────────────────────────────────
 //  INVITATION CREDITS: shared names (Ticket 14, Part C; Round 5).
@@ -7,9 +7,13 @@ import { type DeliveryMethod, type MessageCreditPool } from '@prisma/client';
 
 export type CreditChannel = DeliveryMethod; // 'EMAIL' | 'SMS'
 export type CreditPool = MessageCreditPool; // 'PLAN' | 'BOUGHT'
+// Which allowance (Round 6): EMAIL and SMS (invitation credits, one per
+// message), REMINDER_ROUND and ANNOUNCEMENT (one per sending, however many
+// guests it reaches).
+export type CreditType = MessageCreditType;
+export const CREDIT_TYPES = ['EMAIL', 'SMS', 'REMINDER_ROUND', 'ANNOUNCEMENT'] as const satisfies readonly CreditType[];
 
-// What a credit was used for (MessageCreditUse.reason). Round 6 adds its
-// reminder rounds and announcements here.
+// What a credit was used for (MessageCreditUse.reason).
 export const CREDIT_REASONS = {
   // A first send of an invitation (POST .../invites/send).
   INVITATION: 'INVITATION',
@@ -18,6 +22,12 @@ export const CREDIT_REASONS = {
   // An email sent through public registration: on registering, on
   // registering again with the same email, or on the organiser's approval.
   REGISTRATION: 'REGISTRATION',
+  // A reminder (Round 6), manual or scheduled: its round (creditType
+  // REMINDER_ROUND, one per send with at least one email) and its texts
+  // (creditType SMS, one per text).
+  REMINDER: 'REMINDER',
+  // An organiser's announcement (Round 6): one ANNOUNCEMENT per sending.
+  ANNOUNCEMENT: 'ANNOUNCEMENT',
   // A text the provider billed as more than one part (one credit is one
   // part, decision 10). Every text is built to fit one, so this is a guard.
   SMS_EXTRA_PARTS: 'SMS_EXTRA_PARTS',
@@ -27,7 +37,7 @@ export const CREDIT_REASONS = {
 export type CreditReason = (typeof CREDIT_REASONS)[keyof typeof CREDIT_REASONS];
 
 // The reasons a send can be charged under (not the bookkeeping ones).
-export type ChargeReason = 'INVITATION' | 'RESEND' | 'REGISTRATION';
+export type ChargeReason = 'INVITATION' | 'RESEND' | 'REGISTRATION' | 'REMINDER' | 'ANNOUNCEMENT';
 
 // Refusals. Both 403, both with `details` (CreditRefusalDetails).
 // CREDITS_INSUFFICIENT: not enough credits for the whole batch; buy more.
@@ -36,9 +46,13 @@ export type ChargeReason = 'INVITATION' | 'RESEND' | 'REGISTRATION';
 export const CREDITS_INSUFFICIENT = 'CREDITS_INSUFFICIENT';
 export const CREDITS_NOT_IN_PLAN = 'CREDITS_NOT_IN_PLAN';
 
-// Per channel the batch needs credits of.
+// Per credit type the batch needs credits of.
 export interface CreditShortage {
-  channel: CreditChannel;
+  // Which allowance: EMAIL, SMS, REMINDER_ROUND or ANNOUNCEMENT.
+  type: CreditType;
+  // The same value as `type`, kept under its Round 5 name for clients that
+  // read it (only EMAIL or SMS then).
+  channel: CreditType;
   needed: number;
   available: number;
   missing: number;
@@ -85,6 +99,11 @@ export interface CreditBalance {
   // (POST /api/events/:eventId/registration-emails/send-skipped) or their
   // guests are removed or decline.
   registrationEmailsSkipped: number;
+  // Round 6: reminder rounds (one per sending of reminders for an event,
+  // however many guests) and announcements (one per announcement), per
+  // period like the credits. Bought ones come in Round 7 (0 until then).
+  reminderRounds: ChannelBalance;
+  announcements: ChannelBalance;
 }
 
 // One channel of a quote: what an action would need against what there is.
@@ -107,12 +126,29 @@ export interface CreditQuote {
   guests: number;
   email: ChannelQuote;
   sms: ChannelQuote;
-  // Would the send go through (no credit shortage on either channel).
+  // REMIND only (Round 6): the reminder round its emails use (needed 1 when
+  // at least one email would be queued, else 0). A reminder's emails use no
+  // email credits, so `email.needed` is 0 for REMIND.
+  reminderRound?: ChannelQuote;
+  // Would the send go through (no shortage of any type).
   fits: boolean;
   // When it wouldn't: the refusal the send would give (code and shortages).
   refusal: { code: string; message: string; shortages: CreditShortage[] } | null;
 }
 
 // SEND: POST .../invites/send with `guestIds`. RESEND: POST
-// .../invites/:id/resend with `inviteId`. Round 6 adds REMIND.
-export type QuoteAction = 'SEND' | 'RESEND';
+// .../invites/:id/resend with `inviteId`. REMIND (Round 6): POST
+// .../invites/remind with `guestIds`, or none for everyone waiting.
+export type QuoteAction = 'SEND' | 'RESEND' | 'REMIND';
+
+// POST /api/events/:eventId/announcements/credit-quote (Round 6): what an
+// announcement to this audience would use against what there is.
+export interface AnnouncementCreditQuote {
+  eventId: string;
+  // Guests it would be emailed to (the preview's recipientCount).
+  recipientCount: number;
+  // needed 1 when anyone would receive it, else 0.
+  announcement: ChannelQuote;
+  fits: boolean;
+  refusal: { code: string; message: string; shortages: CreditShortage[] } | null;
+}

@@ -19,6 +19,7 @@ import { assertEventIsPublished } from '../event/event-status.util.js';
 import { eventEmailClaimRepository } from '../invite/event-email-claim.repository.js';
 import { assertRsvpDeadlineNotPassed, REMINDER_COOLDOWN_HOURS } from '../invite/invite-reminder.util.js';
 import { HttpError } from '../../shared/errors/http-error.js';
+import { messageCreditService, creditRefusal } from '../message-credit/message-credit.service.js';
 
 // ─────────────────────────────────────────
 //  SCHEDULED REMINDERS — the organiser's side
@@ -128,6 +129,14 @@ export const reminderScheduleService = {
     const now = new Date();
     const { preset, sendAt } = resolveSendAt(input ?? {}, now);
     assertSendAtAllowed(sendAt, event, now);
+
+    // Ticket 14, Round 6: a plan with no reminder rounds (0) and none bought
+    // could never send it, so it is refused now (CREDITS_NOT_IN_PLAN, the
+    // upgrade message). Rounds merely used up this period are checked when
+    // it is due: they may have refilled by then.
+    const { shortages, plan } = await messageCreditService.check(event.tenantId, event, { REMINDER_ROUND: 1 }, now);
+    const notInPlan = shortages.find((s) => s.type === 'REMINDER_ROUND' && s.planAllowance === 0);
+    if (notInPlan) throw creditRefusal([notInPlan], plan);
 
     // Counted and written under the event's lock, so two at once can't
     // both take the last place.

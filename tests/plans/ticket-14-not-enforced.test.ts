@@ -7,14 +7,15 @@ import { createCustomTier, onCustomTier, deleteCustomTierFixtures } from '../cus
 import { resolveTenantPlan } from '../../src/modules/subscription-tier-config/effective-plan.util.js';
 
 // ─────────────────────────────────────────
-//  Ticket 14, Round 1: not enforced yet
+//  Ticket 14, Round 1's settings, as each round enforces them
 //
-//  An organisation whose plan says 0 for reminder rounds and announcements
-//  still reminds and announces exactly as before. Enforcement comes in
-//  Round 6. Seats are enforced since Round 3 (ticket-14-seats.test.ts) and
-//  email credits since Round 5 (ticket-14-credits.test.ts), so this plan
-//  leaves both unlimited: team invitations, a directly added member and
-//  invitations go through.
+//  A plan that says 0 for reminder rounds and announcements. Round 1 left
+//  them unenforced; since Round 6 a reminder and an announcement are refused
+//  with the upgrade message (CREDITS_NOT_IN_PLAN; the rules are in
+//  ticket-14-reminders-announcements.test.ts). Seats are enforced since
+//  Round 3 (ticket-14-seats.test.ts) and email credits since Round 5
+//  (ticket-14-credits.test.ts), so this plan leaves both unlimited: team
+//  invitations, a directly added member and invitations go through.
 // ─────────────────────────────────────────
 
 const tenantIds: string[] = [];
@@ -74,7 +75,7 @@ describe('with reminder rounds and announcements at 0', () => {
     expect(await prisma.teamInvite.count({ where: { tenantId, acceptedAt: null, revokedAt: null } })).toBe(2);
   }, 60_000);
 
-  it('invitations are sent, reminders go and an announcement goes', async () => {
+  it('invitations are sent; since Round 6 the reminder and the announcement are refused (none in the plan)', async () => {
     const guests = await prisma.guest.findMany({ where: { eventId }, select: { id: true } });
     const sent = await post(`/api/events/${eventId}/invites/send`, { guestIds: guests.map((g) => g.id) });
     expect(sent.status, JSON.stringify(sent.body)).toBe(200);
@@ -82,10 +83,11 @@ describe('with reminder rounds and announcements at 0', () => {
 
     await prisma.invite.updateMany({ where: { eventId }, data: { deliveredAt: new Date(Date.now() - 2 * 24 * 3600_000) } });
     const reminded = await post(`/api/events/${eventId}/invites/remind`, {});
-    expect(reminded.status, JSON.stringify(reminded.body)).toBe(200);
-    expect(reminded.body.data).toMatchObject({ queued: 2, failed: 0 });
+    expect(reminded.status, JSON.stringify(reminded.body)).toBe(403);
+    expect(reminded.body.code).toBe('CREDITS_NOT_IN_PLAN');
 
     const announced = await post(`/api/events/${eventId}/announcements`, { subject: 'Buses', body: 'Buses leave at 18:00', audience: 'EVERYONE' });
-    expect(announced.status, JSON.stringify(announced.body)).toBe(201);
+    expect(announced.status, JSON.stringify(announced.body)).toBe(403);
+    expect(announced.body.code).toBe('CREDITS_NOT_IN_PLAN');
   }, 60_000);
 });

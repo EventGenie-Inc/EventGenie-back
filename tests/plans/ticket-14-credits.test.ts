@@ -22,8 +22,10 @@ import { REGISTERED_NO_EMAIL_MESSAGE } from '../../src/modules/event-public/even
 //
 //  - every send path uses one credit of its channel (bulk send, resend,
 //    public registration, registering again, approval); team invitations,
-//    reminders, announcements, the cancellation and declined emails use
-//    none, and no account or ticket path reaches the credit service at all;
+//    the cancellation and declined emails use none, reminders and
+//    announcements use no email credits (their own allowances since Round 6:
+//    ticket-14-reminders-announcements.test.ts), and no account or ticket
+//    path reaches the credit service at all;
 //  - plan credits first, then bought; the existing SMS top-up (Event Pass
 //    bundles) counts as bought SMS once its pass has ended, and an event
 //    with an active pass still texts from its own bundle;
@@ -259,7 +261,7 @@ describe('every send path uses one credit', () => {
     expect(uses[2]).toMatchObject({ reason: 'REGISTRATION', guestId: pending.id });
   }, 60_000);
 
-  it('never: team invitations, reminders, announcements, the cancellation and declined-registration emails (credits at 0)', async () => {
+  it('no email credit: team invitations, reminders, announcements, the cancellation and declined-registration emails (credits at 0)', async () => {
     const o = await org({ emailCredits: 0 });
     const ev = await eventFor(o, { emails: 2 });
     // Invited before (as if sent), so they can be reminded.
@@ -284,7 +286,10 @@ describe('every send path uses one credit', () => {
     expect(declined.body.data.emailSent).toBe(true);
 
     expect(sentEmails().length).toBeGreaterThan(0);
-    expect(await prisma.messageCreditUse.count({ where: { tenantId: { in: [o.tenantId, pub.tenantId] } } })).toBe(0);
+    // Round 6: the reminder used its round and the announcement its own
+    // allowance (both unlimited here); nothing else was recorded.
+    const uses = await prisma.messageCreditUse.findMany({ where: { tenantId: { in: [o.tenantId, pub.tenantId] } } });
+    expect(uses.map((u) => u.creditType).sort()).toEqual(['ANNOUNCEMENT', 'REMINDER_ROUND']);
     expect(await prisma.messageCreditShortfall.count({ where: { tenantId: { in: [o.tenantId, pub.tenantId] } } })).toBe(0);
   }, 90_000);
 
@@ -309,7 +314,12 @@ describe('every send path uses one credit', () => {
       'src/modules/invite/invite-dispatch.service.ts',
       // Round 5b: sending skipped registration emails.
       'src/modules/registration-email/registration-email.service.ts',
-    ]);
+      // Round 6: announcements, and scheduled reminders (refused at
+      // scheduling with none in the plan; the worker's round).
+      'src/modules/announcement/announcement.service.ts',
+      'src/modules/reminder-schedule/reminder-schedule.service.ts',
+      'src/modules/reminder-schedule/reminder-schedule.worker.ts',
+    ].sort());
   });
 });
 
@@ -339,7 +349,7 @@ describe('plan credits first, then bought; the existing SMS top-up', () => {
     const fourth = await send(o, ev.eventId, [ev.guests[3]!.guestId]);
     expect(fourth.status).toBe(403);
     expect(fourth.body.code).toBe('CREDITS_INSUFFICIENT');
-    expect(fourth.body.details.shortages).toEqual([{ channel: 'SMS', needed: 1, available: 0, missing: 1, planAllowance: 1 }]);
+    expect(fourth.body.details.shortages).toEqual([{ type: 'SMS', channel: 'SMS', needed: 1, available: 0, missing: 1, planAllowance: 1 }]);
   }, 60_000);
 
   it('an event with an active pass still texts from its own bundle, as before; the plan and bought credits are untouched', async () => {
@@ -438,8 +448,8 @@ describe("credits are the organisation's: a granted event gets no extra", () => 
     expect(res.status).toBe(403);
     expect(res.body.code).toBe('CREDITS_INSUFFICIENT');
     expect(res.body.details.shortages).toEqual([
-      { channel: 'EMAIL', needed: 2, available: 1, missing: 1, planAllowance: 1 },
-      { channel: 'SMS', needed: 2, available: 1, missing: 1, planAllowance: 1 },
+      { type: 'EMAIL', channel: 'EMAIL', needed: 2, available: 1, missing: 1, planAllowance: 1 },
+      { type: 'SMS', channel: 'SMS', needed: 2, available: 1, missing: 1, planAllowance: 1 },
     ]);
     await expectNothingQueued(ev.eventId);
 
@@ -470,7 +480,7 @@ describe('unlimited and 0', () => {
     expect(res.body.message).toBe(
       `Nothing was sent: this needs 2 email credit(s) (0 left, 2 missing), and no email credits are included on your ${tier.name} plan. Contact us at admin@e-velope.co.za if you need more.`
     );
-    expect(res.body.details).toEqual({ shortages: [{ channel: 'EMAIL', needed: 2, available: 0, missing: 2, planAllowance: 0 }] });
+    expect(res.body.details).toEqual({ shortages: [{ type: 'EMAIL', channel: 'EMAIL', needed: 2, available: 0, missing: 2, planAllowance: 0 }] });
     await expectNothingQueued(ev.eventId);
     expect(await usesOf(o.tenantId)).toEqual([]);
   }, 60_000);
@@ -494,7 +504,7 @@ describe("a batch that doesn't fit sends nothing", () => {
     const res = await send(o, ev.eventId, ev.guests.map((g) => g.guestId));
     expect(res.status).toBe(403);
     expect(res.body.code).toBe('CREDITS_INSUFFICIENT');
-    expect(res.body.details).toEqual({ shortages: [{ channel: 'EMAIL', needed: 3, available: 2, missing: 1, planAllowance: 2 }] });
+    expect(res.body.details).toEqual({ shortages: [{ type: 'EMAIL', channel: 'EMAIL', needed: 3, available: 2, missing: 1, planAllowance: 2 }] });
     await expectNothingQueued(ev.eventId);
     expect(await usesOf(o.tenantId)).toEqual([]);
     expect(sentEmails()).toEqual([]);
@@ -527,7 +537,7 @@ describe("a batch that doesn't fit sends nothing", () => {
     const ev = await eventFor(o, { emails: 2, phones: 2 });
     const res = await send(o, ev.eventId, ev.guests.map((g) => g.guestId));
     expect(res.status).toBe(403);
-    expect(res.body.details.shortages).toEqual([{ channel: 'SMS', needed: 2, available: 1, missing: 1, planAllowance: 1 }]);
+    expect(res.body.details.shortages).toEqual([{ type: 'SMS', channel: 'SMS', needed: 2, available: 1, missing: 1, planAllowance: 1 }]);
     await expectNothingQueued(ev.eventId);
     expect(await usesOf(o.tenantId)).toEqual([]);
   }, 60_000);
@@ -713,6 +723,9 @@ describe('GET /api/credits', () => {
       email: { unlimited: false, planAllowance: 10, planUsed: 2, planRemaining: 8, bought: 0, available: 8 },
       sms: { unlimited: false, planAllowance: 4, planUsed: 1, planRemaining: 3, bought: 3, available: 6, eventBundles: [] },
       registrationEmailsSkipped: 0,
+      // Round 6 (the custom tier fixture leaves both unlimited).
+      reminderRounds: { unlimited: true, planAllowance: null, planUsed: 0, planRemaining: null, bought: 0, available: null },
+      announcements: { unlimited: true, planAllowance: null, planUsed: 0, planRemaining: null, bought: 0, available: null },
     });
   }, 60_000);
 
@@ -784,7 +797,8 @@ describe('POST /api/events/:eventId/invites/credit-quote', () => {
     const o = await org();
     const other = await org();
     const ev = await eventFor(o, { emails: 1 });
-    expect((await quote(o, ev.eventId, { action: 'REMIND' })).status).toBe(422);
+    expect((await quote(o, ev.eventId, { action: 'ANNOUNCE' })).status).toBe(422);
+    expect((await quote(o, ev.eventId, { action: 'REMIND', guestIds: [] })).status).toBe(422);
     expect((await quote(o, ev.eventId, { action: 'SEND', guestIds: [] })).status).toBe(422);
     expect((await quote(o, ev.eventId, { action: 'RESEND' })).status).toBe(422);
     expect((await quote(other, ev.eventId, { action: 'SEND', guestIds: [ev.guests[0]!.guestId] })).status).toBe(404);

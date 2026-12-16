@@ -191,15 +191,29 @@ describe('payments off — every tier refusal is worded without plans, upgrades 
   it('invitation credits: not enough, and none in the plan (with their counts still given)', async () => {
     const plan = await resolveTenantPlan(await prisma.tenant.findUniqueOrThrow({ where: { id: tenantId } }));
     const short = await expectLaunchWording(403, async () => {
-      throw creditRefusal([{ channel: 'EMAIL', needed: 3, available: 1, missing: 2, planAllowance: 5 }], plan);
+      throw creditRefusal([{ type: 'EMAIL', channel: 'EMAIL', needed: 3, available: 1, missing: 2, planAllowance: 5 }], plan);
     });
     expect(short.code).toBe('CREDITS_INSUFFICIENT');
     expect(short.message).toMatch(/this needs 3 email credit\(s\) \(1 left, 2 missing\)/);
     const none = await expectLaunchWording(403, async () => {
-      throw creditRefusal([{ channel: 'SMS', needed: 2, available: 0, missing: 2, planAllowance: 0 }], plan);
+      throw creditRefusal([{ type: 'SMS', channel: 'SMS', needed: 2, available: 0, missing: 2, planAllowance: 0 }], plan);
     });
     expect(none.code).toBe('CREDITS_NOT_IN_PLAN');
     expect(none.message).toMatch(/no SMS credits are included/);
+
+    // Round 6: reminder rounds and announcements, never "send to fewer
+    // guests" (one is one however many guests).
+    const round = await expectLaunchWording(403, async () => {
+      throw creditRefusal([{ type: 'REMINDER_ROUND', channel: 'REMINDER_ROUND', needed: 1, available: 0, missing: 1, planAllowance: 2 }], plan);
+    });
+    expect(round.code).toBe('CREDITS_INSUFFICIENT');
+    expect(round.message).toMatch(/this needs 1 reminder round\(s\) \(0 left, 1 missing\)/);
+    expect(round.message).not.toMatch(/fewer guests/i);
+    const announcement = await expectLaunchWording(403, async () => {
+      throw creditRefusal([{ type: 'ANNOUNCEMENT', channel: 'ANNOUNCEMENT', needed: 1, available: 0, missing: 1, planAllowance: 0 }], plan);
+    });
+    expect(announcement.code).toBe('CREDITS_NOT_IN_PLAN');
+    expect(announcement.message).toMatch(/no announcements are included/);
   }, 60000);
 
   it('guest list export', async () => {
@@ -207,12 +221,10 @@ describe('payments off — every tier refusal is worded without plans, upgrades 
     await expectLaunchWording(403, () => assertGuestExportEnabled(eventFor()));
   }, 60000);
 
-  it('SMS: not on the account, the monthly allowance, and an event’s bundle', async () => {
+  // Ticket 14, Round 6: the monthly allowance is gone (invitation and
+  // reminder texts use SMS credits, worded above).
+  it('SMS: not on the account, and an event’s bundle', async () => {
     await setConfig('FREE', {});
-    await expectLaunchWording(403, () => assertSmsSendable(eventFor(), 2, 'invite'));
-    await expectLaunchWording(403, () => assertSmsSendable(eventFor(), 2, 'reminder'));
-
-    await setConfig('FREE', { smsEnabled: true, maxSmsPerMonth: 0 });
     await expectLaunchWording(403, () => assertSmsSendable(eventFor(), 2, 'invite'));
     await expectLaunchWording(403, () => assertSmsSendable(eventFor(), 2, 'reminder'));
 
