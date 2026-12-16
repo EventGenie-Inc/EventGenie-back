@@ -434,6 +434,8 @@ export const inviteDispatchService = {
   // email is skipped, never the registration (decision 11): nothing is
   // sent, a shortfall is recorded for the organiser, and `skipped` says
   // NO_CREDITS. An email the provider refuses gives its credit back.
+  // Round 5b: an email that goes resolves the guest's skipped ones (their
+  // open shortfall rows on the event), so they're no longer owed.
   sendRegistrationEmail: async (
     event: Parameters<typeof buildDispatchContext>[0],
     invite: { id: string; token: string; deliveredAt: Date | null; guestId?: string },
@@ -452,6 +454,24 @@ export const inviteDispatchService = {
       console.warn(`[registration] email to invite ${invite.id} skipped: the organisation is out of email credits`);
       return { ok: false, skipped: 'NO_CREDITS' };
     }
+    return inviteDispatchService.deliverRegistrationEmail(event, invite, to, days, kind, credit.useId);
+  },
+
+  // The registration email itself, its credit already reserved (`useId`):
+  // sendRegistrationEmail above, and the organiser's send-skipped
+  // (registration-email.service.ts), which reserves a whole batch first. A
+  // provider refusal (or a throw) gives the credit back; a sent email marks
+  // the invite delivered and resolves the guest's skipped ones.
+  // `resolvedBy`: the organiser whose send this is, if any.
+  deliverRegistrationEmail: async (
+    event: Parameters<typeof buildDispatchContext>[0],
+    invite: { id: string; token: string; deliveredAt: Date | null; guestId?: string },
+    to: string,
+    days: InviteDayLine[],
+    kind: 'REGISTRATION' | 'REGISTRATION_RESEND' | 'INVITE',
+    useId: string,
+    resolvedBy: string | null = null
+  ): Promise<{ ok: boolean }> => {
     const ctx = await buildDispatchContext(event);
     const input = {
       eventName: ctx.eventName,
@@ -472,17 +492,18 @@ export const inviteDispatchService = {
     try {
       result = await sendEmail({ to, ...email });
     } catch (err) {
-      await messageCreditService.refundUse(credit.useId);
+      await messageCreditService.refundUse(useId);
       throw err;
     }
     if (!result.ok) {
       // The provider's reason stays in the log; the registrant is told
       // only that the email didn't go. It didn't: its credit comes back.
       console.error(`[registration] email to invite ${invite.id} failed: ${result.reason ?? 'unknown reason'}`);
-      await messageCreditService.refundUse(credit.useId);
+      await messageCreditService.refundUse(useId);
       return { ok: false };
     }
     if (!invite.deliveredAt) await inviteRepository.markDelivered(invite.id);
+    if (invite.guestId) await messageCreditService.resolveSentForGuest(event.id, invite.guestId, resolvedBy);
     return { ok: true };
   },
 

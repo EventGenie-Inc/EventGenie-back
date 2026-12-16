@@ -1,4 +1,4 @@
-import { Prisma, type MessageCreditPool } from '@prisma/client';
+import { Prisma, type MessageCreditPool, type MessageCreditShortfallResolution } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { type CreditChannel, CREDIT_REASONS } from './message-credit.types.js';
 
@@ -132,8 +132,62 @@ export const messageCreditRepository = {
     row: { tenantId: string; channel: CreditChannel; reason: string; needed: number; available: number; eventId: string | null; guestId: string | null; inviteId: string | null; periodStart: Date }
   ) => db.messageCreditShortfall.create({ data: row, select: { id: true } }),
 
-  countShortfalls: (db: Db, tenantId: string, reason: string, periodStart: Date) =>
-    db.messageCreditShortfall.count({ where: { tenantId, reason, periodStart } }),
+  // Round 5b: open rows (resolvedAt null) are the emails still owed.
+  countOpenShortfalls: (db: Db, tenantId: string, reason: string) =>
+    db.messageCreditShortfall.count({ where: { tenantId, reason, resolvedAt: null } }),
+
+  // Open rows, oldest first: an organisation's, or one event's (optionally
+  // only some guests').
+  findOpenShortfalls: (db: Db, where: { tenantId?: string; eventId?: string; guestIds?: string[]; reason: string }) =>
+    db.messageCreditShortfall.findMany({
+      where: {
+        reason: where.reason,
+        resolvedAt: null,
+        ...(where.tenantId ? { tenantId: where.tenantId } : {}),
+        ...(where.eventId ? { eventId: where.eventId } : {}),
+        ...(where.guestIds ? { guestId: { in: where.guestIds } } : {}),
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, tenantId: true, eventId: true, guestId: true, inviteId: true, createdAt: true },
+    }),
+
+  // The guests behind open rows, as far as deciding whether they still need
+  // the email: removed (archived, gone, or moved off the event), declined
+  // (their registration, or their RSVP), and where to send it.
+  findShortfallGuests: (db: Db, guestIds: string[]) =>
+    db.guest.findMany({
+      where: { id: { in: guestIds } },
+      select: {
+        id: true,
+        eventId: true,
+        firstName: true,
+        surname: true,
+        email: true,
+        isArchived: true,
+        selfRegisteredAt: true,
+        registrationDeclinedAt: true,
+        invites: { where: { isArchived: false }, orderBy: { createdAt: 'desc' }, take: 1, select: { id: true, status: true } },
+      },
+    }),
+
+  // Marks open rows dealt with. Only rows still open change, so a row is
+  // resolved once. Returns the rows it changed.
+  resolveShortfalls: (db: Db, ids: string[], resolution: MessageCreditShortfallResolution, now: Date, resolvedBy: string | null) =>
+    ids.length
+      ? db.messageCreditShortfall.updateManyAndReturn({
+          where: { id: { in: ids }, resolvedAt: null },
+          data: { resolvedAt: now, resolution, resolvedBy },
+          select: { id: true, guestId: true },
+        })
+      : Promise.resolve([] as { id: string; guestId: string | null }[]),
+
+  // Which guest each use is for (a batch reserved in one go).
+  findUseGuests: (db: Db, ids: string[]) =>
+    db.messageCreditUse.findMany({ where: { id: { in: ids } }, select: { id: true, guestId: true } }),
+
+  // Opens rows again (an email that was going to be sent but wasn't).
+  reopenShortfalls: (db: Db, ids: string[]) =>
+    db.messageCreditShortfall.updateMany({ where: { id: { in: ids } }, data: { resolvedAt: null, resolution: null, resolvedBy: null } }),
 
   // The event as the plan resolution needs it (pass, live days, grant).
   findEventForCredits: (db: Db, eventId: string) =>

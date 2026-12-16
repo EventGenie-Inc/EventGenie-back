@@ -79,8 +79,11 @@ export interface CreditBalance {
     // `bought` once its pass has ended.
     eventBundles: { eventId: string; eventName: string; remaining: number }[];
   };
-  // Registration emails skipped this period for want of email credits (the
-  // registrant was saved and saw their confirmation; decision 11).
+  // Registration emails skipped for want of email credits (the registrant
+  // was saved and saw their confirmation; decision 11) and still owed: open
+  // rows only, whatever the period (Round 5b). It goes down as they are sent
+  // (POST /api/events/:eventId/registration-emails/send-skipped) or their
+  // guests are removed or decline.
   registrationEmailsSkipped: number;
 }
 
