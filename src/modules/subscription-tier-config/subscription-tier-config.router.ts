@@ -20,6 +20,17 @@ router.get('/', async (_req: Request, res: Response, next: NextFunction) => {
   } catch (err) { next(err); }
 });
 
+// GET /api/subscription-tiers/:tier/seat-drop-preview?maxSeats=N
+// Ticket 14, Round 4: before saving a lower seat limit, how many
+// organisations on the tier would be over it (empty maxSeats: none).
+router.get('/:tier/seat-drop-preview', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const tier = req.params['tier'] as SubscriptionTier;
+    const preview = await subscriptionTierConfigService.previewSeatDrop(tier, req.query['maxSeats']);
+    res.status(200).json({ status: 'ok', data: preview });
+  } catch (err) { next(err); }
+});
+
 // GET /api/subscription-tiers/:tier
 // tier param: FREE | SPARK | CELEBRATE | ELEVATE
 router.get('/:tier', async (req: Request, res: Response, next: NextFunction) => {

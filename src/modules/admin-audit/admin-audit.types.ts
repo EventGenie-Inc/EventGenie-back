@@ -10,6 +10,12 @@ export const ADMIN_AUDIT_ACTIONS = {
   // Tenants
   TENANT_SUSPENDED: 'TENANT_SUSPENDED',
   TENANT_REACTIVATED: 'TENANT_REACTIVATED',
+  // Ticket 14, Round 4: a super admin's change (a tier's seat limit lowered,
+  // a custom tier assigned or taken off) put an organisation over its seat
+  // limit, and its team was locked out (seat-lockout.service.ts). A drop
+  // nobody triggered (the hourly job, a webhook) has no actor and isn't
+  // recorded here; the members' lockedAt and lockedReason record it.
+  TEAM_LOCKED_SEAT_DROP: 'TEAM_LOCKED_SEAT_DROP',
   // Custom tiers on a tenant
   CUSTOM_TIER_ASSIGNED: 'CUSTOM_TIER_ASSIGNED',
   CUSTOM_TIER_REMOVED: 'CUSTOM_TIER_REMOVED',

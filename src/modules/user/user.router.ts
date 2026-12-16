@@ -57,6 +57,18 @@ router.post('/invites/:inviteId/revoke', requireTenantAdminOnly, async (req: Req
   } catch (err) { next(err); }
 });
 
+// ── Reinstating after a seat drop (Ticket 14, Round 4) ──
+// The organisation's members locked out by a drop in its seat limit.
+// TENANT_ADMIN only (a super admin sees lockedAt on the tenant's user list).
+// Declared before '/:id' so 'locked' is never read as a user id.
+router.get('/locked', requireTenantAdminOnly, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    const members = await userService.getLocked(auth.user.tenantId);
+    res.status(200).json({ status: 'ok', data: members });
+  } catch (err) { next(err); }
+});
+
 router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;
@@ -118,6 +130,19 @@ router.post('/:id/reactivate', async (req: Request, res: Response, next: NextFun
     const auth = req as AuthenticatedRequest;
     const user = await userService.reactivate(req.params['id'] as string, auth.user.role, auth.user.tenantId);
     res.status(200).json({ status: 'ok', data: user });
+  } catch (err) { next(err); }
+});
+
+// One locked member back, seat-checked (403 SEAT_LIMIT_REACHED at the limit;
+// 409 MEMBER_NOT_LOCKED if they aren't locked). Tenant admins of the
+// organisation (a locked one can't sign in) and super admins; returns the
+// member's team row.
+router.post('/:id/reinstate', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    await userService.reinstate(req.params['id'] as string, auth.user.role, auth.user.tenantId);
+    const member = await userService.getMember(req.params['id'] as string, auth.user.role, auth.user.tenantId);
+    res.status(200).json({ status: 'ok', data: member });
   } catch (err) { next(err); }
 });
 

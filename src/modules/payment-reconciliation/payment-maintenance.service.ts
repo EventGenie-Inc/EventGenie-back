@@ -11,6 +11,7 @@ import { subscriptionService } from '../subscription/subscription.service.js';
 import { subscriptionSyncService } from '../subscription/subscription-sync.service.js';
 import { withPaymentContext } from '../payment-webhook/payment-context.util.js';
 import { paymentReconciliationService, utcDay } from './payment-reconciliation.service.js';
+import { seatLockoutService } from '../user/seat-lockout.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const PAYMENT_MAINTENANCE_INTERVAL_MS = 60 * 60 * 1000;
@@ -137,7 +138,18 @@ export const paymentMaintenanceService = {
     // Cancelled plans that have reached their end (nothing else says so),
     // and any other tenant left on Free over stale billing fields.
     const settle = await subscriptionService.settleEnded(options);
-    return { sweep, sync, settle };
+    // Ticket 14, Round 4: the seat drop rule for any organisation now over
+    // its seat limit, the safety net for a plan that changed with nothing to
+    // say so (a period or a custom tier ending, a grace period lapsing) or a
+    // drop an inline call failed to apply. Never stops the run.
+    let seats: Awaited<ReturnType<typeof seatLockoutService.sweep>> | null = null;
+    try {
+      seats = await seatLockoutService.sweep(options);
+    } catch (err) {
+      console.error('[seats] the hourly seat drop sweep failed:', err);
+      reportError(err);
+    }
+    return { sweep, sync, settle, seats };
   },
 
   // Yesterday (UTC), once: runForDate's claim makes every later call that

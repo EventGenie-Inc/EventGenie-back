@@ -525,6 +525,12 @@ model User {
   role        PlatformRole
   isActive    Boolean      @default(true)
   isArchived  Boolean      @default(false)
+  // Ticket 14, Round 4: locked out by a drop in the organisation's seat
+  // limit (src/modules/user/seat-lockout.service.ts). Not a suspension: Firebase stays enabled
+  // and sign-in is refused by the API (SEAT_LOCKED). Null = not locked.
+  // Cleared only by reinstatement, one member at a time, seat-checked.
+  lockedAt     DateTime?
+  lockedReason String?
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
 

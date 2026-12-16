@@ -103,4 +103,11 @@ export const userRepository = {
       where: { id },
       data: { isArchived: false, isActive: true },
     }),
+
+  // Ticket 14, Round 4: back from a seat-drop lockout. Suspension untouched.
+  reinstate: (id: string, tx: Tx = prisma) =>
+    tx.user.update({
+      where: { id },
+      data: { lockedAt: null, lockedReason: null },
+    }),
 };

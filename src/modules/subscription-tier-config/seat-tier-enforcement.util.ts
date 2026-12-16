@@ -21,7 +21,9 @@ import { launchLimitMessage, tierRefusalMessage } from './tier-refusal-wording.u
 //    vendor role today (user-invite.service.ts refuses it), so in practice
 //    these are admin invitations.
 //  Never a seat: the account's creator (Tenant.creatorUserId), super admins
-//  (no tenant), suspended members, expired invitations, and vendor
+//  (no tenant), suspended members, members locked out by a drop in the
+//  seat limit (User.lockedAt, Round 4: seat-lockout.service.ts), expired
+//  invitations, and vendor
 //  listings and records themselves (VendorSpace, VendorService): a vendor
 //  admin counts once, through their own user, however many spaces they
 //  manage. A vendor admin with no tenant (a platform-level space's) is no
@@ -32,7 +34,8 @@ import { launchLimitMessage, tierRefusalMessage } from './tier-refusal-wording.u
 //  point that can add a seat: inviting to the team and resending an expired
 //  invitation (user-invite.service.ts), creating a member directly,
 //  reactivating a suspended member, and changing a role into one that takes
-//  a seat (user.service.ts). Round 4's reinstatement reuses the same check.
+//  a seat (user.service.ts). Round 4's reinstatement and the organisation-
+//  wide reactivation reuse the same check.
 // ─────────────────────────────────────────
 
 type Db = Prisma.TransactionClient | typeof prisma;
@@ -45,12 +48,14 @@ export const SEAT_LIMIT_REACHED = 'SEAT_LIMIT_REACHED';
 
 // The account's creator, never a seat: Tenant.creatorUserId; where none is
 // recorded (decision 8), the earliest active tenant admin, as the Round 1
-// backfill would choose among those who could take a seat.
+// backfill would choose among those who could take a seat. A locked admin
+// never stands in (Round 4): the creator is the one person a drop leaves
+// unlocked.
 export const resolveCreatorUserId = async (tenantId: string, db: Db = prisma): Promise<string | null> => {
   const tenant = await db.tenant.findUnique({ where: { id: tenantId }, select: { creatorUserId: true } });
   if (tenant?.creatorUserId) return tenant.creatorUserId;
   const earliest = await db.user.findFirst({
-    where: { tenantId, role: 'TENANT_ADMIN', isActive: true, isArchived: false },
+    where: { tenantId, role: 'TENANT_ADMIN', isActive: true, isArchived: false, lockedAt: null },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     select: { id: true },
   });
@@ -67,6 +72,7 @@ export const countSeats = async (tenantId: string, db: Db = prisma, now: Date = 
       role: { in: [...SEAT_ROLES] },
       isActive: true,
       isArchived: false,
+      lockedAt: null,
       ...(creatorId && { id: { not: creatorId } }),
     },
   });
@@ -76,7 +82,7 @@ export const countSeats = async (tenantId: string, db: Db = prisma, now: Date = 
   return members + invitations;
 };
 
-const seatLimitError = (limit: number, plan: ResolvedPlan): HttpError =>
+export const seatLimitError = (limit: number, plan: ResolvedPlan): HttpError =>
   new HttpError(
     403,
     tierRefusalMessage(
@@ -111,6 +117,26 @@ export const withinSeatLimit = async <T>(tenantId: string, tx: Prisma.Transactio
   const after = await countSeats(tenantId, tx);
   if (after > before && after > limit) throw seatLimitError(limit, plan);
   return result;
+};
+
+// withinSeatLimit for a batch that goes on past a refusal (the super admin's
+// organisation-wide reactivation, Round 4): the write runs inside a
+// savepoint of the caller's transaction, and at the limit it is rolled back
+// to that savepoint and false returned, instead of the 403 that would undo
+// the whole transaction. Anything else thrown still propagates.
+export const fitsWithinSeatLimit = async (tenantId: string, tx: Prisma.TransactionClient, write: () => Promise<unknown>): Promise<boolean> => {
+  await tx.$executeRawUnsafe('SAVEPOINT seat_check');
+  try {
+    await withinSeatLimit(tenantId, tx, write);
+  } catch (err) {
+    if (err instanceof HttpError && err.code === SEAT_LIMIT_REACHED) {
+      await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT seat_check');
+      return false;
+    }
+    throw err;
+  }
+  await tx.$executeRawUnsafe('RELEASE SAVEPOINT seat_check');
+  return true;
 };
 
 // The seats in use and the limit, for the tenant's plan usage

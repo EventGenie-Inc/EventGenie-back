@@ -10,6 +10,7 @@ import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
 import { parseTicketCommissionBps } from '../../shared/payments/ticket-commission.util.js';
 import { customTierRepository } from './custom-tier.repository.js';
 import { subscriptionService } from '../subscription/subscription.service.js';
+import { parsePreviewMaxSeats, seatLockoutService } from '../user/seat-lockout.service.js';
 import {
   CUSTOM_TIER_ERROR_CODES as CODES,
   type AssignCustomTierInput,
@@ -153,8 +154,9 @@ export const customTierService = {
     const before = await customTierService.get(id);
     const data = await parseSettings(body ?? {}, { creating: false, id });
     if (Object.keys(data).length === 0) return before;
+    let saved: CustomTierRow;
     try {
-      return await prisma.$transaction(async (tx) => {
+      saved = await prisma.$transaction(async (tx) => {
         const after = await customTierRepository.update(id, data as Prisma.CustomTierUpdateInput, tx);
         await adminAuditService.record(
           { actorUserId, tenantId: null, action: ADMIN_AUDIT_ACTIONS.CUSTOM_TIER_UPDATED, details: { customTierId: id, changed: Object.keys(data), before, after } },
@@ -177,6 +179,22 @@ export const customTierService = {
       if (isUniqueViolationOn(err, 'CustomTier', 'name')) throw new HttpError(409, 'There\'s already a tier with that name.', CODES.NAME_TAKEN);
       throw err;
     }
+    // Ticket 14, Round 4 (decision 7): a lower seat limit applies the drop
+    // rule to every organisation on the tier now. The super admin saw how
+    // many first (previewSeatDrop).
+    if (data.maxSeats !== undefined && saved.maxSeats !== before.maxSeats) {
+      await seatLockoutService.applySeatDropToPlan({ customTierId: id }, actorUserId);
+    }
+    return saved;
+  },
+
+  // GET /api/admin/custom-tiers/:id/seat-drop-preview?maxSeats=N (Round 4):
+  // how many organisations on the tier now would be over N seats, shown to
+  // the super admin before saving a lower limit. Empty or "null": unlimited.
+  previewSeatDrop: async (id: string, rawMaxSeats: unknown) => {
+    await customTierService.get(id);
+    const maxSeats = parsePreviewMaxSeats(rawMaxSeats);
+    return { customTierId: id, maxSeats, ...(await seatLockoutService.previewSeatDrop({ customTierId: id }, maxSeats)) };
   },
 
   // An active tier, for assigning (to a tenant or a grant): a retired one is
@@ -206,7 +224,7 @@ export const customTierService = {
       throw new HttpError(422, 'confirmSubscriptionCancelled must be true or false.');
     }
 
-    return prisma.$transaction(async (tx) => {
+    const assigned = await prisma.$transaction(async (tx) => {
       await customTierRepository.lockTenant(tx, tenantId);
       const tenant = await customTierRepository.findTenantForAssignment(tenantId, tx);
       if (!tenant) throw new HttpError(404, 'Tenant not found');
@@ -257,13 +275,17 @@ export const customTierService = {
         assignedAt: updated.customTierAssignedAt,
       };
     });
+    // The new tier may have fewer seats (Ticket 14, Round 4): the drop rule,
+    // recorded against this super admin.
+    await seatLockoutService.applySeatDropSafely(tenantId, { actorUserId });
+    return assigned;
   },
 
   // DELETE /api/admin/tenants/:tenantId/custom-tier: back off the custom tier,
   // onto whatever their billing gives them (Free, normally). Taking off a
   // tenant with none is a no-op that still answers 200.
-  unassign: async (tenantId: string, actorUserId: string, now: Date = new Date()) =>
-    prisma.$transaction(async (tx) => {
+  unassign: async (tenantId: string, actorUserId: string, now: Date = new Date()) => {
+    const removed = await prisma.$transaction(async (tx) => {
       await customTierRepository.lockTenant(tx, tenantId);
       const tenant = await customTierRepository.findTenantForAssignment(tenantId, tx);
       if (!tenant) throw new HttpError(404, 'Tenant not found');
@@ -284,5 +306,9 @@ export const customTierService = {
         tx
       );
       return { tenantId, customTier: null };
-    }),
+    });
+    // Back on its billing's plan, which may have fewer seats (Round 4).
+    await seatLockoutService.applySeatDropSafely(tenantId, { actorUserId });
+    return removed;
+  },
 };
