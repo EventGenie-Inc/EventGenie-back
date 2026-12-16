@@ -1,0 +1,253 @@
+import { type SubscriptionTier, type Tenant } from '@prisma/client';
+import prisma from '../../shared/prisma/prisma.client.js';
+import { HttpError } from '../../shared/errors/http-error.js';
+import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
+import { reportError } from '../../shared/monitoring/error-reporting.js';
+import { revokeFirebaseSessions } from '../../shared/firebase/firebase-account-status.util.js';
+import { revokeAllDeviceTokensForUser, REVOKE_REASON } from '../auth/device-token.util.js';
+import { adminAuditService } from '../admin-audit/admin-audit.service.js';
+import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
+import { resolvePlanIdentity, resolveTenantPlan } from '../subscription-tier-config/effective-plan.util.js';
+import { SEAT_ROLES, countSeats, resolveCreatorUserId } from '../subscription-tier-config/seat-tier-enforcement.util.js';
+import { userRepository } from './user.repository.js';
+
+// ─────────────────────────────────────────
+//  LOCKOUT ON A SEAT DROP (Ticket 14, Round 4, Part B; decisions 4 to 7)
+//
+//  A drop is any time an organisation's seat limit (its plan's maxSeats) is
+//  below its current seat count (countSeats), whatever the cause: the plan
+//  lowered (a refund, a paid plan ending, a downgrade), a custom tier
+//  assigned, changed or ended, a once-off ending (Round 8 calls the same
+//  code), or the super admin lowering a tier's maxSeats.
+//
+//  On a drop, in one transaction under the team lock:
+//  - every active team member (tenant, event and vendor admins, not
+//    suspended) except the account's creator is locked: User.lockedAt and
+//    lockedReason set. Not removed, not suspended, assignments and vendor
+//    space links kept. A locked member takes no seat and can't sign in
+//    (SEAT_LOCKED, seat-locked.util.ts).
+//  - every open team invitation (not accepted, not revoked) is cancelled
+//    (revokedAt).
+//  Then, after the commit, each locked member's sessions end: Firebase
+//  refresh tokens revoked (the account stays enabled) and trusted devices
+//  revoked, the same revocation suspension uses.
+//
+//  No drop (no limit, or the team still fits): nothing at all happens.
+//  Running it twice is harmless: once locked and cancelled, the seat count
+//  is 0, so the second run finds no drop.
+//
+//  Members come back one at a time through reinstatement
+//  (userService.reinstate), each through withinSeatLimit.
+//
+//  Called wherever a plan or custom tier changes (subscription webhooks,
+//  refunds, custom tier assign / unassign / edit, the standard tier edit)
+//  and by the hourly maintenance job as a safety net for changes nobody
+//  triggered (a period or a custom tier ending, a grace period lapsing).
+//
+//  With the teamMembers feature off nothing is locked: no one could
+//  reinstate anyone (the team routes are behind it), and seats are only
+//  checked through those routes. The hourly job applies the rule once it
+//  is back on.
+// ─────────────────────────────────────────
+
+// User.lockedReason.
+export const LOCK_REASON = {
+  SEAT_LIMIT_DROP: 'SEAT_LIMIT_DROP',
+} as const;
+
+// The seat limit a preview asks about (?maxSeats=): empty, "null" or left
+// out = unlimited (null); otherwise a whole number from 0 to the database's
+// integer range, else 422.
+export const parsePreviewMaxSeats = (raw: unknown): number | null => {
+  if (raw === undefined || raw === null || raw === '' || raw === 'null') return null;
+  const value = typeof raw === 'string' && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
+  if (!Number.isSafeInteger(value) || value > 2_147_483_647) {
+    throw new HttpError(422, 'maxSeats must be a whole number of 0 or more, or empty for no limit.');
+  }
+  return value;
+};
+
+export interface SeatDropResult {
+  dropped: boolean;
+  limit: number | null;
+  seatsBefore: number;
+  lockedUserIds: string[];
+  invitationsCancelled: number;
+}
+
+const noDrop = (limit: number | null, seatsBefore = 0): SeatDropResult => ({
+  dropped: false,
+  limit,
+  seatsBefore,
+  lockedUserIds: [],
+  invitationsCancelled: 0,
+});
+
+// The tenant's seat limit now (null = unlimited).
+const seatLimitOf = async (tenant: Tenant, now: Date): Promise<number | null> =>
+  (await resolveTenantPlan(tenant, now)).values.maxSeats;
+
+export const seatLockoutService = {
+  // THE DROP RULE for one organisation (see above). actorUserId: the super
+  // admin whose change caused it, for the audit log (TEAM_LOCKED_SEAT_DROP).
+  applySeatDrop: async (tenantId: string, opts: { actorUserId?: string; now?: Date } = {}): Promise<SeatDropResult> => {
+    if (!isFeatureEnabled('teamMembers')) return noDrop(null);
+    const now = opts.now ?? new Date();
+
+    const result = await userRepository.withTenantTeamLock(tenantId, async (tx) => {
+      // The plan is read once the lock is held, so a change committed just
+      // before is seen.
+      const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
+      if (!tenant || tenant.isInternal) return { result: noDrop(null), firebaseUids: [] as string[] };
+      const limit = await seatLimitOf(tenant, now);
+      if (limit == null) return { result: noDrop(null), firebaseUids: [] };
+
+      const seatsBefore = await countSeats(tenantId, tx, now);
+      if (seatsBefore <= limit) return { result: noDrop(limit, seatsBefore), firebaseUids: [] };
+
+      const creatorId = await resolveCreatorUserId(tenantId, tx);
+      const members = await tx.user.findMany({
+        where: {
+          tenantId,
+          role: { in: [...SEAT_ROLES] },
+          isActive: true,
+          isArchived: false,
+          lockedAt: null,
+          ...(creatorId && { id: { not: creatorId } }),
+        },
+        select: { id: true, firebaseUid: true },
+      });
+      await tx.user.updateMany({
+        where: { id: { in: members.map((m) => m.id) }, lockedAt: null },
+        data: { lockedAt: now, lockedReason: LOCK_REASON.SEAT_LIMIT_DROP },
+      });
+      const cancelled = await tx.teamInvite.updateMany({
+        where: { tenantId, acceptedAt: null, revokedAt: null },
+        data: { revokedAt: now },
+      });
+
+      const dropResult: SeatDropResult = {
+        dropped: true,
+        limit,
+        seatsBefore,
+        lockedUserIds: members.map((m) => m.id),
+        invitationsCancelled: cancelled.count,
+      };
+      if (opts.actorUserId) {
+        await adminAuditService.record(
+          {
+            actorUserId: opts.actorUserId,
+            tenantId,
+            action: ADMIN_AUDIT_ACTIONS.TEAM_LOCKED_SEAT_DROP,
+            details: { limit, seatsBefore, lockedUserIds: dropResult.lockedUserIds, invitationsCancelled: cancelled.count },
+          },
+          tx
+        );
+      }
+      return { result: dropResult, firebaseUids: members.map((m) => m.firebaseUid) };
+    });
+
+    // After the commit: their sessions end. The API already refuses them on
+    // the next request (auth.middleware.ts reads lockedAt); this makes them
+    // sign in again, which also says why.
+    for (const [i, userId] of result.result.lockedUserIds.entries()) {
+      await revokeFirebaseSessions(result.firebaseUids[i] as string);
+      await revokeAllDeviceTokensForUser(userId, REVOKE_REASON.SEAT_LOCKED);
+    }
+    return result.result;
+  },
+
+  // For the paths that change a plan as part of something else (a webhook, a
+  // refund, a custom tier change): the plan change has already committed and
+  // must stand, so a failure here is logged and reported, never thrown. The
+  // hourly job applies the rule again.
+  applySeatDropSafely: async (tenantId: string, opts: { actorUserId?: string } = {}): Promise<SeatDropResult | null> => {
+    try {
+      return await seatLockoutService.applySeatDrop(tenantId, opts);
+    } catch (err) {
+      console.error(`[seats] could not apply the seat drop rule to tenant ${tenantId}; the hourly job retries:`, err);
+      reportError(err);
+      return null;
+    }
+  },
+
+  // The organisations on a plan right now: a standard tier (no current
+  // custom tier, and that effective tier) or a custom tier (current).
+  // Never the internal organisation.
+  tenantsOnPlan: async (plan: { tier: SubscriptionTier } | { customTierId: string }, now: Date = new Date()): Promise<Tenant[]> => {
+    const tenants = await prisma.tenant.findMany({
+      where: { isInternal: false, ...('customTierId' in plan && { customTierId: plan.customTierId }) },
+    });
+    return tenants.filter((tenant) => {
+      const identity = resolvePlanIdentity(tenant, now);
+      return 'customTierId' in plan
+        ? identity.kind === 'CUSTOM' && identity.customTierId === plan.customTierId
+        : identity.kind === 'STANDARD' && identity.tier === plan.tier;
+    });
+  },
+
+  // The super admin's warning before lowering a tier's maxSeats: how many
+  // organisations on it would be over `maxSeats` (null = unlimited: none).
+  // Counts as the drop rule does (countSeats).
+  previewSeatDrop: async (
+    plan: { tier: SubscriptionTier } | { customTierId: string },
+    maxSeats: number | null,
+    now: Date = new Date()
+  ): Promise<{ organisationsOverLimit: number; organisationsOnPlan: number }> => {
+    const tenants = await seatLockoutService.tenantsOnPlan(plan, now);
+    if (maxSeats == null) return { organisationsOverLimit: 0, organisationsOnPlan: tenants.length };
+    let over = 0;
+    for (const tenant of tenants) {
+      if ((await countSeats(tenant.id, prisma, now)) > maxSeats) over++;
+    }
+    return { organisationsOverLimit: over, organisationsOnPlan: tenants.length };
+  },
+
+  // After a tier's settings are saved: the drop rule for every organisation
+  // on it. Each organisation on its own (one failing doesn't stop the rest).
+  applySeatDropToPlan: async (
+    plan: { tier: SubscriptionTier } | { customTierId: string },
+    actorUserId?: string
+  ): Promise<{ organisationsLocked: number; membersLocked: number }> => {
+    let organisationsLocked = 0;
+    let membersLocked = 0;
+    for (const tenant of await seatLockoutService.tenantsOnPlan(plan)) {
+      const result = await seatLockoutService.applySeatDropSafely(tenant.id, actorUserId ? { actorUserId } : {});
+      if (result?.dropped) {
+        organisationsLocked++;
+        membersLocked += result.lockedUserIds.length;
+      }
+    }
+    return { organisationsLocked, membersLocked };
+  },
+
+  // The hourly safety net (payment-maintenance.service.ts): every
+  // organisation whose plan has a seat limit and that is over it. Plans with
+  // no limit anywhere (today's state) cost one query each for the tiers.
+  sweep: async (options: { now?: Date; tenantIds?: string[] } = {}): Promise<{ organisationsLocked: number; membersLocked: number }> => {
+    const empty = { organisationsLocked: 0, membersLocked: 0 };
+    if (!isFeatureEnabled('teamMembers')) return empty;
+    const now = options.now ?? new Date();
+    const [limitedTiers, limitedCustomTiers] = await Promise.all([
+      prisma.subscriptionTierConfig.count({ where: { maxSeats: { not: null } } }),
+      prisma.customTier.count({ where: { maxSeats: { not: null } } }),
+    ]);
+    if (limitedTiers === 0 && limitedCustomTiers === 0) return empty;
+
+    const tenants = await prisma.tenant.findMany({
+      where: { isInternal: false, ...(options.tenantIds && { id: { in: options.tenantIds } }) },
+    });
+    let organisationsLocked = 0;
+    let membersLocked = 0;
+    for (const tenant of tenants) {
+      const limit = await seatLimitOf(tenant, now);
+      if (limit == null || (await countSeats(tenant.id, prisma, now)) <= limit) continue;
+      const result = await seatLockoutService.applySeatDropSafely(tenant.id);
+      if (result?.dropped) {
+        organisationsLocked++;
+        membersLocked += result.lockedUserIds.length;
+      }
+    }
+    return { organisationsLocked, membersLocked };
+  },
+};

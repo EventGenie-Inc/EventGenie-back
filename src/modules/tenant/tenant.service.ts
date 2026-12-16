@@ -7,7 +7,7 @@ import { withMediaRetention } from '../event/event-media-retention.util.js';
 import { withEffectiveTier } from '../subscription/effective-tier.util.js';
 import { resolveVendorSpaceLimit } from '../vendor/vendor-tier-enforcement.util.js';
 import { resolveActiveEventUsage } from '../subscription-tier-config/event-tier-enforcement.util.js';
-import { resolveSeatUsage } from '../subscription-tier-config/seat-tier-enforcement.util.js';
+import { fitsWithinSeatLimit, resolveSeatUsage } from '../subscription-tier-config/seat-tier-enforcement.util.js';
 import { planSettingsFromValues } from '../subscription-tier-config/plan-settings.util.js';
 import { isCustomTierCurrent, resolveTenantPlan } from '../subscription-tier-config/effective-plan.util.js';
 import { customTierRepository } from '../custom-tier/custom-tier.repository.js';
@@ -226,17 +226,32 @@ export const tenantService = {
     // not be left broken for whenever an archive path is added.
     await tenantService.getById(id, true);
 
-    // Per the agreed v1 approach, this uniformly reactivates all
-    // users under the tenant, including any that may have been
-    // individually suspended before the tenant-wide suspension.
-    // A future version could track suspension origin (individual
-    // vs cascade) to preserve individual suspensions through a
-    // tenant reactivation — out of scope for v1.
+    // Per the agreed v1 approach, this reactivates the users under the
+    // tenant, including any that may have been individually suspended
+    // before the tenant-wide suspension. A future version could track
+    // suspension origin (individual vs cascade) to preserve individual
+    // suspensions through a tenant reactivation — out of scope for v1.
+    //
+    // Ticket 14, Round 4: each one is held to the plan's seat limit
+    // (fitsWithinSeatLimit, the same check as reactivating one member),
+    // oldest first, under the team lock. One who would take a seat over the
+    // limit stays suspended (listed in the audit entry as
+    // usersLeftSuspended) for a tenant admin to reactivate once there is
+    // room. Members locked out by a seat drop stay locked: lockedAt is never
+    // touched here, and a locked member takes no seat, so un-suspending them
+    // is never refused. Their Firebase account is re-enabled like everyone
+    // else's, so signing in reaches the API's SEAT_LOCKED answer.
     const users = await prisma.user.findMany({
       where: { tenantId: id, isArchived: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
 
+    const reactivatedUsers: typeof users = [];
+    const leftSuspended: string[] = [];
     await prisma.$transaction(async (tx) => {
+      // The team lock (userRepository.withTenantTeamLock's row lock), taken
+      // first so the seat count can't move under us.
+      await tx.$queryRaw`SELECT "id" FROM "Tenant" WHERE "id" = ${id} FOR UPDATE`;
       await tx.tenant.update({
         where: { id },
         // isArchived is included alongside subscriptionStatus — without it,
@@ -246,17 +261,18 @@ export const tenantService = {
       });
 
       for (const user of users) {
-        await tx.user.update({
-          where: { id: user.id },
-          data: { isArchived: false, isActive: true },
-        });
+        const fits = await fitsWithinSeatLimit(id, tx, () =>
+          tx.user.update({ where: { id: user.id }, data: { isArchived: false, isActive: true } })
+        );
+        if (fits) reactivatedUsers.push(user);
+        else leftSuspended.push(user.id);
       }
 
       await adminAuditService.record({
         actorUserId: superAdminUserId,
         tenantId: id,
         action: ADMIN_AUDIT_ACTIONS.TENANT_REACTIVATED,
-        details: { usersReactivated: users.map((u) => u.id) },
+        details: { usersReactivated: reactivatedUsers.map((u) => u.id), usersLeftSuspended: leftSuspended },
       }, tx);
     }, {
       // Same reasoning as suspend()'s identical transaction above —
@@ -265,7 +281,7 @@ export const tenantService = {
       timeout: 15000,
     });
 
-    for (const user of users) {
+    for (const user of reactivatedUsers) {
       await reactivateFirebaseAccount(user.firebaseUid);
     }
 

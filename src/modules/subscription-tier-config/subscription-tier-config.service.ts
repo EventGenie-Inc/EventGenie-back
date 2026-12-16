@@ -7,6 +7,7 @@ import { type SubscriptionTier } from '@prisma/client';
 import { adminAuditService } from '../admin-audit/admin-audit.service.js';
 import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
 import { parseTicketCommissionBps } from '../../shared/payments/ticket-commission.util.js';
+import { parsePreviewMaxSeats, seatLockoutService } from '../user/seat-lockout.service.js';
 
 const TIER_CAPABILITY_LABELS: Record<TierCapability, string> = {
   publicEventsEnabled: 'Public events',
@@ -91,7 +92,22 @@ export const subscriptionTierConfigService = {
         });
       }
     }
+    // Ticket 14, Round 4 (decision 7): a changed seat limit applies the drop
+    // rule to every organisation on the tier now (nothing happens to those
+    // still within it). The super admin saw how many first (previewSeatDrop).
+    if (after.maxSeats !== before.maxSeats) {
+      await seatLockoutService.applySeatDropToPlan({ tier }, actorUserId);
+    }
     return after;
+  },
+
+  // GET /api/subscription-tiers/:tier/seat-drop-preview?maxSeats=N (Round 4):
+  // how many organisations on the tier now would be over N seats, for the
+  // super admin's warning before saving a lower limit. Empty: unlimited.
+  previewSeatDrop: async (tier: SubscriptionTier, rawMaxSeats: unknown) => {
+    await subscriptionTierConfigService.getByTier(tier);
+    const maxSeats = parsePreviewMaxSeats(rawMaxSeats);
+    return { tier, maxSeats, ...(await seatLockoutService.previewSeatDrop({ tier }, maxSeats)) };
   },
 
   setAvailability: async (tier: SubscriptionTier, isAvailable: boolean, actorUserId?: string) => {

@@ -37,6 +37,7 @@ import { resolveLatestSubscriptionPayment, pickLatestSubscriptionPaymentRow } fr
 import { needsSettlingOnFree, subscribeAvailability } from './subscription-state.util.js';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { isCustomTierCurrent, resolveTenantPlan } from '../subscription-tier-config/effective-plan.util.js';
+import { seatLockoutService } from '../user/seat-lockout.service.js';
 import {
   getPlanCode,
   resolveTierAndPeriodFromPlanCode,
@@ -214,8 +215,16 @@ export const subscriptionService = {
   // once, with a SUBSCRIPTION_SYNC_CORRECTED row (SETTLED_ON_FREE, the
   // reason, before). subscription-state.util.ts decides. In `tx` when the
   // caller has one (a webhook, a custom tier's removal), else its own.
-  settleIfEnded: async (tenantId: string, reason: SettleReason, now: Date = new Date(), tx?: Prisma.TransactionClient): Promise<boolean> =>
-    tx ? settleWithin(tx, tenantId, reason, now) : prisma.$transaction((t) => settleWithin(t, tenantId, reason, now)),
+  //
+  // Ticket 14, Round 4: settling on its own transaction, the drop rule runs
+  // once it has committed; a caller passing `tx` runs it after its own
+  // commit (the disable webhook's ctx.after, a custom tier's removal).
+  settleIfEnded: async (tenantId: string, reason: SettleReason, now: Date = new Date(), tx?: Prisma.TransactionClient): Promise<boolean> => {
+    if (tx) return settleWithin(tx, tenantId, reason, now);
+    const settled = await prisma.$transaction((t) => settleWithin(t, tenantId, reason, now));
+    if (settled) await seatLockoutService.applySeatDropSafely(tenantId);
+    return settled;
+  },
 
   // The hourly sweep (payment-maintenance.service.ts): a cancelled plan
   // reaches its end with no event to say so, so this is what settles it.
@@ -1210,6 +1219,11 @@ export const subscriptionService = {
       },
       tx
     );
+    // A new plan may have fewer seats (Ticket 14, Round 4): the drop rule,
+    // once this has committed.
+    ctx.after(async () => {
+      await seatLockoutService.applySeatDropSafely(tenant.id);
+    });
 
     await paymentLedgerService.record(
       {
@@ -1294,6 +1308,10 @@ export const subscriptionService = {
     // Disabled after its period already ended (or with none): nothing is
     // left of it, so nothing stays saying it "ends".
     await subscriptionService.settleIfEnded(tenant.id, 'SUBSCRIPTION_DISABLED', new Date(), tx);
+    // Settled on Free: the drop rule once committed (Ticket 14, Round 4).
+    ctx.after(async () => {
+      await seatLockoutService.applySeatDropSafely(tenant.id);
+    });
     return { claimed: true };
   },
 

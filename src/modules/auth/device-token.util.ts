@@ -47,6 +47,8 @@ export const hashToken = (rawToken: string): string =>
 export const REVOKE_REASON = {
   LOGOUT: 'LOGOUT',
   USER_SUSPENDED: 'USER_SUSPENDED',
+  // Ticket 14, Round 4: locked out by a drop in the seat limit.
+  SEAT_LOCKED: 'SEAT_LOCKED',
 } as const;
 
 // User-Agent strings are unbounded in principle (a handful of browsers

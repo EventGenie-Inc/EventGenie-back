@@ -17,7 +17,7 @@ import { userInviteRepository } from './user-invite.repository.js';
 import { type SetAssignmentsDto } from './user.types.js';
 import { assertNotInternalTenant } from '../tenant/internal-tenant.util.js';
 import { assertVendorAdminInvitable } from '../vendor/vendor-tier-enforcement.util.js';
-import { withinSeatLimit } from '../subscription-tier-config/seat-tier-enforcement.util.js';
+import { resolveCreatorUserId, withinSeatLimit } from '../subscription-tier-config/seat-tier-enforcement.util.js';
 
 // One email, one account, platform-wide. Thrown by POST /api/users and by
 // team invitations (create, resend, accept), both from the pre-check and
@@ -39,6 +39,18 @@ export const LAST_TENANT_ADMIN_DEMOTE_MESSAGE =
 export const LAST_TENANT_ADMIN_SUSPEND_MESSAGE =
   "This is your workspace's only active tenant admin. Make someone else a tenant admin first, then suspend this person.";
 export const SELF_SUSPEND_MESSAGE = "You can't suspend your own account.";
+
+// Ticket 14, Round 4 (decision 8): the account's creator (Tenant.creatorUserId,
+// or the earliest active tenant admin standing in) can't be suspended (which
+// DELETE /api/users/:id also does), demoted or otherwise given another role
+// by anyone but a super admin. Never locked either (seat-lockout.service.ts).
+export const CREATOR_PROTECTED = 'CREATOR_PROTECTED';
+export const CREATOR_SUSPEND_MESSAGE = "This person created your organisation's account, so they can't be suspended.";
+export const CREATOR_ROLE_MESSAGE = "This person created your organisation's account, so their role can't be changed.";
+
+// Reinstating someone who isn't locked out.
+export const MEMBER_NOT_LOCKED = 'MEMBER_NOT_LOCKED';
+export const MEMBER_NOT_LOCKED_MESSAGE = "This team member isn't paused, so there's nothing to reinstate.";
 
 export const TENANT_ADMIN_ASSIGNMENT_MESSAGE =
   "Tenant admins work on every event, so they can't be assigned to particular ones. Choose the event admin role to assign events.";
@@ -122,9 +134,22 @@ const assertMayAssignRole = (input: AssertMayAssignRoleInput): void => {
 
 type AssignmentRow = Awaited<ReturnType<typeof eventAssignmentRepository.findForTenant>>[number];
 
-const toMemberView = <U extends { id: string; isActive: boolean; isArchived: boolean }>(user: U, assignments: AssignmentRow[]) => ({
+const toMemberView = <U extends { id: string; isActive: boolean; isArchived: boolean; lockedAt: Date | null }>(
+  user: U,
+  assignments: AssignmentRow[],
+  creatorUserId: string | null
+) => ({
   ...user,
   status: user.isArchived || !user.isActive ? ('SUSPENDED' as const) : ('ACTIVE' as const),
+  // Locked out by a seat drop (Ticket 14, Round 4), separate from status: a
+  // locked member may also be suspended. Reinstated through
+  // POST /api/users/:id/reinstate.
+  locked: user.lockedAt !== null,
+  // The account's creator (resolveCreatorUserId: Tenant.creatorUserId, else
+  // the earliest active tenant admin standing in). Never locked, and only a
+  // super admin may suspend, delete or demote them (CREATOR_PROTECTED), so
+  // the frontend hides those actions on this row.
+  isCreator: creatorUserId !== null && user.id === creatorUserId,
   assignments: assignments
     .filter((a) => a.userId === user.id)
     .map((a) => ({ eventId: a.event.id, eventName: a.event.name, eventIsArchived: a.event.isArchived })),
@@ -150,17 +175,20 @@ export const userService = {
   // EVENT_ADMIN's assigned events; empty = sees every event; an archived
   // event still counts, see EventAssignment's schema comment).
   getTeam: async (tenantId: string) => {
-    const [users, assignments] = await Promise.all([
+    const [users, assignments, creatorUserId] = await Promise.all([
       userRepository.findAllForTeam(tenantId),
       eventAssignmentRepository.findForTenant(tenantId),
+      resolveCreatorUserId(tenantId),
     ]);
-    return users.map((user) => toMemberView(user, assignments));
+    return users.map((user) => toMemberView(user, assignments, creatorUserId));
   },
 
   getMember: async (id: string, requestingRole: PlatformRole, tenantId: string | null) => {
     const user = await userService.getById(id, requestingRole, tenantId, true);
-    const assignments = user.tenantId ? await eventAssignmentRepository.findForTenant(user.tenantId) : [];
-    return toMemberView(user, assignments);
+    const [assignments, creatorUserId] = user.tenantId
+      ? await Promise.all([eventAssignmentRepository.findForTenant(user.tenantId), resolveCreatorUserId(user.tenantId)])
+      : [[], null];
+    return toMemberView(user, assignments, creatorUserId);
   },
 
   // PUT /api/users/:id/assignments — replaces the member's whole list.
@@ -316,6 +344,10 @@ export const userService = {
 
     const targetTenantId = target.tenantId;
     return userRepository.withTenantTeamLock(targetTenantId, async (tx) => {
+      // The creator's role is changed only by a super admin (Round 4).
+      if (requestingRole !== 'SUPER_ADMIN' && (await resolveCreatorUserId(targetTenantId, tx)) === id) {
+        throw new HttpError(403, CREATOR_ROLE_MESSAGE, CREATOR_PROTECTED);
+      }
       if (target.role === 'TENANT_ADMIN' && target.isActive && !target.isArchived) {
         const others = await userRepository.countOtherActiveWithRole(tx, targetTenantId, 'TENANT_ADMIN', id);
         if (others === 0) throw new HttpError(409, LAST_TENANT_ADMIN_DEMOTE_MESSAGE);
@@ -336,6 +368,10 @@ export const userService = {
     const user = await userService.getById(id, requestingRole, tenantId);
     const archived = user.tenantId
       ? await userRepository.withTenantTeamLock(user.tenantId, async (tx) => {
+          // The creator is suspended only by a super admin (Round 4).
+          if (requestingRole !== 'SUPER_ADMIN' && (await resolveCreatorUserId(user.tenantId as string, tx)) === id) {
+            throw new HttpError(403, CREATOR_SUSPEND_MESSAGE, CREATOR_PROTECTED);
+          }
           if (user.role === 'TENANT_ADMIN' && user.isActive && !user.isArchived) {
             const others = await userRepository.countOtherActiveWithRole(tx, user.tenantId as string, 'TENANT_ADMIN', id);
             if (others === 0) throw new HttpError(409, LAST_TENANT_ADMIN_SUSPEND_MESSAGE);
@@ -372,5 +408,36 @@ export const userService = {
       : await userRepository.reactivate(id);
     await reactivateFirebaseAccount(user.firebaseUid);
     return reactivated;
+  },
+
+  // ── Ticket 14, Round 4: reinstating members locked out by a seat drop ──
+
+  // GET /api/users/locked: the tenant's locked members (suspended ones
+  // included, flagged by status), oldest first, as team rows.
+  getLocked: async (tenantId: string | null) => {
+    if (!tenantId) return [];
+    return (await userService.getTeam(tenantId)).filter((member) => member.locked);
+  },
+
+  // POST /api/users/:id/reinstate: one locked member back, held to the plan's
+  // seat limit through withinSeatLimit under the team lock: refused at the
+  // limit with 403 SEAT_LIMIT_REACHED and the shared wording. Whoever is
+  // signed in as a tenant admin of the organisation may do it (the creator,
+  // or a tenant admin already reinstated: a locked one can't sign in), and a
+  // super admin. A member who isn't locked: 409 MEMBER_NOT_LOCKED. A locked
+  // member who is also suspended takes no seat either way, so is never
+  // refused; they stay suspended until reactivated (seat-checked there).
+  // Their Firebase account was never disabled and their sessions were
+  // revoked when locked, so they simply sign in again.
+  reinstate: async (id: string, requestingRole: PlatformRole, tenantId: string | null) => {
+    const user = await userService.getById(id, requestingRole, tenantId, true);
+    const userTenantId = user.tenantId;
+    if (!user.lockedAt || !userTenantId) throw new HttpError(409, MEMBER_NOT_LOCKED_MESSAGE, MEMBER_NOT_LOCKED);
+    return userRepository.withTenantTeamLock(userTenantId, async (tx) => {
+      // Re-read under the lock: two admins reinstating one member at once.
+      const current = await tx.user.findUnique({ where: { id }, select: { lockedAt: true } });
+      if (!current?.lockedAt) throw new HttpError(409, MEMBER_NOT_LOCKED_MESSAGE, MEMBER_NOT_LOCKED);
+      return withinSeatLimit(userTenantId, tx, () => userRepository.reinstate(id, tx));
+    });
   },
 };

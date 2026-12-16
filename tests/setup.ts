@@ -144,12 +144,16 @@ export const mockVerifyIdToken = vi.fn();
 // a default success.
 export const mockGetUserByEmail = vi.fn();
 export const mockGeneratePasswordResetLink = vi.fn();
+// Ticket 14, Round 4: a seat-drop lockout revokes the member's sessions
+// (revokeFirebaseSessions). Resolves undefined after mockReset.
+export const mockRevokeRefreshTokens = vi.fn();
 
 vi.mock('firebase-admin/auth', () => ({
   getAuth: () => ({
     verifyIdToken: mockVerifyIdToken,
     getUserByEmail: mockGetUserByEmail,
     generatePasswordResetLink: mockGeneratePasswordResetLink,
+    revokeRefreshTokens: mockRevokeRefreshTokens,
   }),
 }));
 
@@ -186,6 +190,7 @@ beforeEach(() => {
   mockVerifyIdToken.mockReset();
   mockGetUserByEmail.mockReset();
   mockGeneratePasswordResetLink.mockReset();
+  mockRevokeRefreshTokens.mockReset();
   mockResendSend.mockReset();
   mockResendSend.mockResolvedValue({ data: { id: 'test' }, error: null });
   mockResendBatchSend.mockReset();

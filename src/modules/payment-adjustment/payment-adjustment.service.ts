@@ -16,6 +16,7 @@ import { paymentAdjustmentRepository } from './payment-adjustment.repository.js'
 import { ticketOrderConfirmService } from '../ticket-order/ticket-order-confirm.service.js';
 import { ticketOrderEmails } from '../ticket-order/ticket-order-emails.js';
 import { type OriginalPayment, type TakeBackResult } from './payment-adjustment.types.js';
+import { seatLockoutService } from '../user/seat-lockout.service.js';
 
 // ─────────────────────────────────────────
 //  REFUNDS, REVERSALS AND CHARGEBACKS (payments release 1)
@@ -156,6 +157,10 @@ const takeBack = async (
     if (tenant.subscriptionTier === 'FREE') return { effect: 'ALREADY_TAKEN_BACK', details: {} };
 
     await subscriptionRepository.endSubscriptionNow(tenant.id, tx);
+    // On Free at once: the drop rule once committed (Ticket 14, Round 4).
+    ctx.after(async () => {
+      await seatLockoutService.applySeatDropSafely(tenant.id);
+    });
     await paymentLedgerService.record(
       {
         type: 'SUBSCRIPTION_TIER_CHANGED',
