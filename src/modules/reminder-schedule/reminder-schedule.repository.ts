@@ -81,6 +81,7 @@ export const reminderScheduleRepository = {
       where: { id: eventId },
       select: {
         id: true,
+        tenantId: true,
         status: true,
         visibility: true,
         isArchived: true,
@@ -88,6 +89,24 @@ export const reminderScheduleRepository = {
         eventDays: { where: { isArchived: false }, select: { date: true, startTime: true, endTime: true } },
       },
     }),
+
+  // Ticket 14, Round 6: what the organiser's "reminder wasn't sent" email
+  // needs: when it was due, the event, and who to tell: the organiser who
+  // scheduled it, else the event's creator, whichever can still sign in
+  // (active, not locked out).
+  findSkipNotice: async (scheduleId: string): Promise<{ to: string; eventId: string; eventName: string; sendAt: Date } | null> => {
+    const schedule = await prisma.reminderSchedule.findUnique({
+      where: { id: scheduleId },
+      select: { sendAt: true, createdBy: true, event: { select: { id: true, name: true, createdByUserId: true } } },
+    });
+    if (!schedule) return null;
+    const users = await prisma.user.findMany({
+      where: { id: { in: [schedule.createdBy, schedule.event.createdByUserId] }, isActive: true, lockedAt: null },
+      select: { id: true, email: true },
+    });
+    const to = (users.find((u) => u.id === schedule.createdBy) ?? users.find((u) => u.id === schedule.event.createdByUserId))?.email;
+    return to ? { to, eventId: schedule.event.id, eventName: schedule.event.name, sendAt: schedule.sendAt } : null;
+  },
 
   // Is this still the worker's to finish? A cheap early check inside the
   // queueing transaction; markSent's guard is what settles it.

@@ -222,7 +222,7 @@ describe('sending', () => {
     const res = await sendSkipped(o);
     expect(res.status).toBe(403);
     expect(res.body.code).toBe('CREDITS_INSUFFICIENT');
-    expect(res.body.details).toEqual({ shortages: [{ channel: 'EMAIL', needed: 3, available: 2, missing: 1, planAllowance: 2 }] });
+    expect(res.body.details).toEqual({ shortages: [{ type: 'EMAIL', channel: 'EMAIL', needed: 3, available: 2, missing: 1, planAllowance: 2 }] });
     expect(res.body.message).toBe(q.body.data.refusal.message);
     expect(res.body.code).toBe(q.body.data.refusal.code);
 

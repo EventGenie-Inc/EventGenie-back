@@ -92,7 +92,8 @@ router.post('/send', async (req: Request, res: Response, next: NextFunction) => 
 // Ticket 14, Round 5: what a send would need in invitation credits, per
 // channel, against what the organisation has. Body: { action: 'SEND',
 // guestIds } (the send's own selection) or { action: 'RESEND', inviteId }.
-// Nothing is sent or written.
+// Round 6: { action: 'REMIND', guestIds? } for a reminder (its round and
+// texts). Nothing is sent or written.
 router.post('/credit-quote', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;

@@ -13,6 +13,7 @@ import { launchLimitMessage, tierRefusalMessage } from '../subscription-tier-con
 import { messageCreditRepository, type NewCreditUse } from './message-credit.repository.js';
 import {
   CREDIT_REASONS,
+  CREDIT_TYPES,
   CREDITS_INSUFFICIENT,
   CREDITS_NOT_IN_PLAN,
   type ChannelBalance,
@@ -20,6 +21,7 @@ import {
   type CreditBalance,
   type CreditChannel,
   type CreditShortage,
+  type CreditType,
 } from './message-credit.types.js';
 
 // ─────────────────────────────────────────
@@ -71,9 +73,22 @@ import {
 //  the same pool and period. A text whose provider call may have gone
 //  (unconfirmed) and later bounces or failed delivery reports never do.
 //
-//  Reminders and announcements (Round 6) will call `reserveLocked` with
-//  their own reason; nothing here is specific to invitations but the
-//  reasons.
+//  REMINDER ROUNDS AND ANNOUNCEMENTS (Round 6): two more allowances in the
+//  same ledger (MessageCreditUse.creditType REMINDER_ROUND, ANNOUNCEMENT;
+//  channel EMAIL), with the same lock, period, plan-then-bought order and
+//  refusals. The plan's numbers are `reminderRoundsPerPeriod` and
+//  `announcementsPerPeriod`. Bought ones are 0 until Round 7.
+//    - one reminder round is one sending of reminders for one event that
+//      queues at least one email, however many guests it reaches (the
+//      email-send queue, enqueueLocked, reason REMINDER). Its texts use SMS
+//      credits, one each, and no round; a reminder of texts only uses no
+//      round. A round whose emails all end without going (FAILED or
+//      SKIPPED, none SENT) is given back (refundRoundIfNoEmailWent).
+//    - one announcement is one organiser announcement sent to an event's
+//      guests (announcement.service.ts). Announcements are email only. One
+//      whose every email fails is given back. The cancellation email never
+//      uses one.
+//    Neither uses email credits.
 // ─────────────────────────────────────────
 
 type Tx = Prisma.TransactionClient;
@@ -82,11 +97,26 @@ type Db = Tx | typeof prisma;
 type CreditTenant = NonNullable<Awaited<ReturnType<typeof tenantRepository.findById>>> & CreditPeriodTenant;
 type CreditEvent = EntitlementDerivableEvent & { id: string };
 
-const CHANNEL_LABEL: Record<CreditChannel, string> = { EMAIL: 'email credit(s)', SMS: 'SMS credit(s)' };
+const TYPE_LABEL: Record<CreditType, string> = {
+  EMAIL: 'email credit(s)',
+  SMS: 'SMS credit(s)',
+  REMINDER_ROUND: 'reminder round(s)',
+  ANNOUNCEMENT: 'announcement(s)',
+};
 
-// The plan's credits for a channel per period (null: unlimited).
-export const planAllowance = (values: PlanValues, channel: CreditChannel): number | null =>
-  channel === 'EMAIL' ? values.emailCredits : values.maxSmsPerMonth;
+// The plan's number of a credit type per period (null: unlimited).
+export const planAllowance = (values: PlanValues, type: CreditType): number | null => {
+  switch (type) {
+    case 'EMAIL':
+      return values.emailCredits;
+    case 'SMS':
+      return values.maxSmsPerMonth;
+    case 'REMINDER_ROUND':
+      return values.reminderRoundsPerPeriod;
+    case 'ANNOUNCEMENT':
+      return values.announcementsPerPeriod;
+  }
+};
 
 const loadTenant = async (tenantId: string): Promise<CreditTenant> => {
   const tenant = await tenantRepository.findById(tenantId, true);
@@ -99,7 +129,7 @@ const loadTenant = async (tenantId: string): Promise<CreditTenant> => {
 // an Event Pass's texts use its bundle (see the header), and an EventGrant
 // raises the event's features, never the organisation's credits (Levy,
 // 16 Dec). The event is only checked to exist.
-const planForEvent = (tenant: CreditTenant, _event: CreditEvent, now: Date): Promise<ResolvedPlan> =>
+const planForEvent = (tenant: CreditTenant, _event: { id: string }, now: Date): Promise<ResolvedPlan> =>
   resolveTenantPlan(tenant, now);
 
 // ── Bought credits ─────────────────────────────────────────────────────
@@ -125,27 +155,28 @@ const bundleState = async (db: Db, tenantId: string, now: Date): Promise<BundleS
   return state;
 };
 
-// Bought credits of a channel the organisation can use now.
-const boughtBalance = async (db: Db, tenantId: string, channel: CreditChannel, now: Date, bundles?: BundleState): Promise<number> => {
-  const purchased = channel === 'SMS' ? (bundles ?? (await bundleState(db, tenantId, now))).pooled : 0;
-  const used = await messageCreditRepository.sumBoughtUsed(db, tenantId, channel);
+// Bought credits of a type the organisation can use now. Only SMS can be
+// bought so far (the bundles); email, rounds and announcements in Round 7.
+const boughtBalance = async (db: Db, tenantId: string, type: CreditType, now: Date, bundles?: BundleState): Promise<number> => {
+  const purchased = type === 'SMS' ? (bundles ?? (await bundleState(db, tenantId, now))).pooled : 0;
+  const used = await messageCreditRepository.sumBoughtUsed(db, tenantId, type);
   return Math.max(0, purchased - used);
 };
 
-// ── One channel's state ────────────────────────────────────────────────
+// ── One type's state ───────────────────────────────────────────────────
 
 const channelBalance = async (
   db: Db,
   tenantId: string,
-  channel: CreditChannel,
+  type: CreditType,
   allowance: number | null,
   period: CreditPeriod,
   now: Date,
   bundles?: BundleState
 ): Promise<ChannelBalance> => {
   const [planUsed, bought] = await Promise.all([
-    messageCreditRepository.sumPlanUsed(db, tenantId, channel, period.start),
-    boughtBalance(db, tenantId, channel, now, bundles),
+    messageCreditRepository.sumPlanUsed(db, tenantId, type, period.start),
+    boughtBalance(db, tenantId, type, now, bundles),
   ]);
   if (allowance === null) {
     return { unlimited: true, planAllowance: null, planUsed, planRemaining: null, bought, available: null };
@@ -167,15 +198,28 @@ export const allocateCredits = (
 
 // ── The refusal ────────────────────────────────────────────────────────
 
-const describe = (s: CreditShortage): string => `${s.needed} ${CHANNEL_LABEL[s.channel]} (${s.available} left, ${s.missing} missing)`;
+const describe = (s: CreditShortage): string => `${s.needed} ${TYPE_LABEL[s.type]} (${s.available} left, ${s.missing} missing)`;
+
+// A shortage of one type, as the refusal and the quotes give it.
+const shortage = (type: CreditType, needed: number, available: number, missing: number, allowance: number | null): CreditShortage => ({
+  type,
+  channel: type,
+  needed,
+  available,
+  missing,
+  planAllowance: allowance ?? 0,
+});
 
 export const creditRefusal = (shortages: CreditShortage[], plan: ResolvedPlan): HttpError => {
   const details = { shortages };
   const needs = shortages.map(describe).join(' and ');
-  // A short channel the plan has none of: the upgrade message.
+  // A short type the plan has none of: the upgrade message.
   const notInPlan = shortages.filter((s) => s.planAllowance === 0);
+  // Fewer guests helps only with per-message credits: a round or an
+  // announcement is one however many guests (Round 6).
+  const perMessage = shortages.every((s) => s.type === 'EMAIL' || s.type === 'SMS');
   if (notInPlan.length) {
-    const what = notInPlan.map((s) => CHANNEL_LABEL[s.channel].replace('(s)', 's')).join(' or ');
+    const what = notInPlan.map((s) => TYPE_LABEL[s.type].replace('(s)', 's')).join(' or ');
     return new HttpError(
       403,
       tierRefusalMessage(
@@ -190,8 +234,10 @@ export const creditRefusal = (shortages: CreditShortage[], plan: ResolvedPlan): 
   return new HttpError(
     403,
     tierRefusalMessage(
-      `Not enough credits, so nothing was sent: this needs ${needs}. Buy more credits, or send to fewer guests.`,
-      launchLimitMessage(`Nothing was sent: this needs ${needs}`, 'Send to fewer guests'),
+      perMessage
+        ? `Not enough credits, so nothing was sent: this needs ${needs}. Buy more credits, or send to fewer guests.`
+        : `Not enough credits, so nothing was sent: this needs ${needs}. Buy more credits, or wait for your plan's to refill.`,
+      perMessage ? launchLimitMessage(`Nothing was sent: this needs ${needs}`, 'Send to fewer guests') : launchLimitMessage(`Nothing was sent: this needs ${needs}`),
       plan
     ),
     CREDITS_INSUFFICIENT,
@@ -201,13 +247,22 @@ export const creditRefusal = (shortages: CreditShortage[], plan: ResolvedPlan): 
 
 // ── Reserving ──────────────────────────────────────────────────────────
 
-// One message to pay for.
+// One thing to pay for: a message (EMAIL or SMS credit), or a reminder
+// round or an announcement (Round 6).
 export interface CreditCharge {
+  // The delivery channel.
   channel: CreditChannel;
+  // Which allowance it uses; left out, the channel's credits.
+  type?: CreditType;
   guestId: string | null;
   inviteId: string | null;
   emailSendItemId: string | null;
+  // A reminder round's send; an announcement.
+  emailSendId?: string | null;
+  announcementId?: string | null;
 }
+
+const typeOf = (charge: CreditCharge): CreditType => charge.type ?? charge.channel;
 
 export interface ReserveInput {
   tenantId: string;
@@ -215,36 +270,57 @@ export interface ReserveInput {
   reason: ChargeReason;
   charges: CreditCharge[];
   now?: Date;
+  // The organisation and its plan, read before any lock was taken
+  // (prepareCredits). Give it whenever the caller's transaction holds a
+  // lock others queue on (an event's row): read inside, they would go
+  // through the shared client, and with every pooled connection a
+  // transaction waiting on that lock, the holder could never get one.
+  prepared?: PreparedCredits | undefined;
 }
 
-// Needed per channel, as shortages (empty: it fits).
+// What a reservation reads outside its transaction: the organisation
+// (its period anchor) and its plan. Only the usage is counted under the
+// lock, and that is what decides a refusal.
+export interface PreparedCredits {
+  tenant: CreditTenant;
+  plan: ResolvedPlan;
+}
+
+export const prepareCredits = async (tenantId: string, now: Date = new Date()): Promise<PreparedCredits> => {
+  const tenant = await loadTenant(tenantId);
+  return { tenant, plan: await resolveTenantPlan(tenant, now) };
+};
+
+export type CreditNeeds = Partial<Record<CreditType, number>>;
+
+// Needed per type, as shortages (empty: it fits).
 const shortagesFor = async (
   db: Db,
   tenant: CreditTenant,
   plan: ResolvedPlan,
   period: CreditPeriod,
-  needed: Record<CreditChannel, number>,
+  needed: CreditNeeds,
   now: Date
-): Promise<{ shortages: CreditShortage[]; balances: Partial<Record<CreditChannel, ChannelBalance>> }> => {
+): Promise<{ shortages: CreditShortage[]; balances: Partial<Record<CreditType, ChannelBalance>> }> => {
   const shortages: CreditShortage[] = [];
-  const balances: Partial<Record<CreditChannel, ChannelBalance>> = {};
-  for (const channel of ['EMAIL', 'SMS'] as const) {
-    if (needed[channel] === 0) continue;
-    const allowance = planAllowance(plan.values, channel);
-    const balance = await channelBalance(db, tenant.id, channel, allowance, period, now);
-    balances[channel] = balance;
-    const { missing } = allocateCredits(needed[channel], balance);
-    if (missing > 0) {
-      shortages.push({ channel, needed: needed[channel], available: balance.available ?? 0, missing, planAllowance: allowance ?? 0 });
-    }
+  const balances: Partial<Record<CreditType, ChannelBalance>> = {};
+  for (const type of CREDIT_TYPES) {
+    const n = needed[type] ?? 0;
+    if (n === 0) continue;
+    const allowance = planAllowance(plan.values, type);
+    const balance = await channelBalance(db, tenant.id, type, allowance, period, now);
+    balances[type] = balance;
+    const { missing } = allocateCredits(n, balance);
+    if (missing > 0) shortages.push(shortage(type, n, balance.available ?? 0, missing, allowance));
   }
   return { shortages, balances };
 };
 
-const countByChannel = (charges: { channel: CreditChannel }[]): Record<CreditChannel, number> => ({
-  EMAIL: charges.filter((c) => c.channel === 'EMAIL').length,
-  SMS: charges.filter((c) => c.channel === 'SMS').length,
-});
+const countByType = (charges: CreditCharge[]): CreditNeeds => {
+  const needs: CreditNeeds = {};
+  for (const charge of charges) needs[typeOf(charge)] = (needs[typeOf(charge)] ?? 0) + 1;
+  return needs;
+};
 
 // THE RESERVATION. Inside the caller's transaction (the one writing the send
 // record), which must already hold the organisation's credit lock
@@ -253,36 +329,42 @@ const countByChannel = (charges: { channel: CreditChannel }[]): Record<CreditCha
 export const reserveLocked = async (tx: Tx, input: ReserveInput): Promise<string[]> => {
   if (!input.charges.length) return [];
   const now = input.now ?? new Date();
-  const tenant = await loadTenant(input.tenantId);
+  const tenant = input.prepared?.tenant ?? (await loadTenant(input.tenantId));
   const event = await messageCreditRepository.findEventForCredits(tx, input.eventId);
   if (!event) throw new HttpError(404, 'Event not found');
-  const plan = await planForEvent(tenant, event, now);
+  const plan = input.prepared?.plan ?? (await planForEvent(tenant, event, now));
   const period = resolveCreditPeriod(tenant, now);
 
-  const { shortages, balances } = await shortagesFor(tx, tenant, plan, period, countByChannel(input.charges), now);
+  const { shortages, balances } = await shortagesFor(tx, tenant, plan, period, countByType(input.charges), now);
   if (shortages.length) throw creditRefusal(shortages, plan);
 
-  const rows: NewCreditUse[] = [];
-  for (const channel of ['EMAIL', 'SMS'] as const) {
-    const charges = input.charges.filter((c) => c.channel === channel);
-    if (!charges.length) continue;
-    const split = allocateCredits(charges.length, balances[channel]!);
-    charges.forEach((charge, i) => {
-      const pool: MessageCreditPool = i < split.plan ? 'PLAN' : 'BOUGHT';
-      rows.push({
-        tenantId: tenant.id,
-        channel,
-        pool,
-        reason: input.reason,
-        quantity: 1,
-        eventId: event.id,
-        guestId: charge.guestId,
-        inviteId: charge.inviteId,
-        emailSendItemId: charge.emailSendItemId,
-        periodStart: period.start,
-      });
-    });
+  // Written in the order given (callers map ids back by position).
+  const split = new Map<CreditType, { plan: number; taken: number }>();
+  for (const type of CREDIT_TYPES) {
+    const balance = balances[type];
+    if (balance) split.set(type, { plan: allocateCredits(input.charges.filter((c) => typeOf(c) === type).length, balance).plan, taken: 0 });
   }
+  const rows: NewCreditUse[] = input.charges.map((charge) => {
+    const type = typeOf(charge);
+    const s = split.get(type)!;
+    const pool: MessageCreditPool = s.taken < s.plan ? 'PLAN' : 'BOUGHT';
+    s.taken += 1;
+    return {
+      tenantId: tenant.id,
+      channel: charge.channel,
+      creditType: type,
+      pool,
+      reason: input.reason,
+      quantity: 1,
+      eventId: event.id,
+      guestId: charge.guestId,
+      inviteId: charge.inviteId,
+      emailSendItemId: charge.emailSendItemId,
+      emailSendId: charge.emailSendId ?? null,
+      announcementId: charge.announcementId ?? null,
+      periodStart: period.start,
+    };
+  });
   return messageCreditRepository.createUses(tx, rows);
 };
 
@@ -333,9 +415,12 @@ export const messageCreditService = {
     const plan = await resolveTenantPlan(tenant, now);
     const period = resolveCreditPeriod(tenant, now);
     const bundles = await bundleState(prisma, tenant.id, now);
-    const [email, sms, registrationEmailsSkipped] = await Promise.all([
-      channelBalance(prisma, tenant.id, 'EMAIL', planAllowance(plan.values, 'EMAIL'), period, now, bundles),
-      channelBalance(prisma, tenant.id, 'SMS', planAllowance(plan.values, 'SMS'), period, now, bundles),
+    const balanceOf = (type: CreditType) => channelBalance(prisma, tenant.id, type, planAllowance(plan.values, type), period, now, bundles);
+    const [email, sms, reminderRounds, announcements, registrationEmailsSkipped] = await Promise.all([
+      balanceOf('EMAIL'),
+      balanceOf('SMS'),
+      balanceOf('REMINDER_ROUND'),
+      balanceOf('ANNOUNCEMENT'),
       sweepShortfalls({ tenantId: tenant.id }, now).then(() =>
         messageCreditRepository.countOpenShortfalls(prisma, tenant.id, CREDIT_REASONS.REGISTRATION)
       ),
@@ -347,28 +432,32 @@ export const messageCreditService = {
       email,
       sms: { ...sms, eventBundles: bundles.eventBundles },
       registrationEmailsSkipped,
+      reminderRounds,
+      announcements,
     };
   },
 
-  // Would `needed` messages for this event fit, and what there is (a quote;
-  // nothing written, no lock: the send itself decides).
+  // Would `needed` (per type) for this event fit, and what there is (a
+  // quote; nothing written, no lock: the send itself decides).
   check: async (
     tenantId: string,
-    event: CreditEvent,
-    needed: Record<CreditChannel, number>,
+    event: { id: string },
+    needed: CreditNeeds,
     now: Date = new Date()
-  ): Promise<{ shortages: CreditShortage[]; balances: Record<CreditChannel, ChannelBalance>; plan: ResolvedPlan }> => {
+  ): Promise<{ shortages: CreditShortage[]; balances: Record<CreditType, ChannelBalance>; plan: ResolvedPlan }> => {
     const tenant = await loadTenant(tenantId);
     const plan = await planForEvent(tenant, event, now);
     const period = resolveCreditPeriod(tenant, now);
     const { shortages } = await shortagesFor(prisma, tenant, plan, period, needed, now);
     const bundles = await bundleState(prisma, tenant.id, now);
-    const [email, sms] = await Promise.all([
-      channelBalance(prisma, tenant.id, 'EMAIL', planAllowance(plan.values, 'EMAIL'), period, now, bundles),
-      channelBalance(prisma, tenant.id, 'SMS', planAllowance(plan.values, 'SMS'), period, now, bundles),
-    ]);
-    return { shortages, balances: { EMAIL: email, SMS: sms }, plan };
+    const balanceOf = (type: CreditType) => channelBalance(prisma, tenant.id, type, planAllowance(plan.values, type), period, now, bundles);
+    const [EMAIL, SMS, REMINDER_ROUND, ANNOUNCEMENT] = await Promise.all(CREDIT_TYPES.map(balanceOf));
+    return { shortages, balances: { EMAIL: EMAIL!, SMS: SMS!, REMINDER_ROUND: REMINDER_ROUND!, ANNOUNCEMENT: ANNOUNCEMENT! }, plan };
   },
+
+  shortage,
+
+  prepare: prepareCredits,
 
   // Takes the lock, then reserves (reserveLocked), in the caller's transaction.
   reserve: async (tx: Tx, input: ReserveInput): Promise<string[]> => {
@@ -385,6 +474,27 @@ export const messageCreditService = {
     return messageCreditRepository.createRefunds(tx, uses);
   },
 
+  // Round 6: a reminder send's round comes back when none of its emails
+  // went: every one ended FAILED or SKIPPED (none SENT, none still waiting).
+  // Called in the transaction that ends one of its emails without sending
+  // it. The send's row lock makes these checks run one after another, and
+  // each transaction has already written its own email's outcome, so the
+  // last one sees every other committed. Returns how many were given back.
+  refundRoundIfNoEmailWent: async (tx: Tx, emailSendId: string): Promise<number> => {
+    const round = await messageCreditRepository.findRefundableRound(tx, emailSendId);
+    if (!round.length) return 0;
+    await messageCreditRepository.lockEmailSend(tx, emailSendId);
+    const { pending, sent } = await messageCreditRepository.countSendEmails(tx, emailSendId);
+    if (pending > 0 || sent > 0) return 0;
+    return messageCreditRepository.createRefunds(tx, round);
+  },
+
+  // Round 6: an announcement none of whose emails went gives its use back.
+  refundAnnouncement: async (announcementId: string): Promise<number> =>
+    prisma.$transaction(async (tx) =>
+      messageCreditRepository.createRefunds(tx, await messageCreditRepository.findRefundableForAnnouncement(tx, announcementId))
+    ),
+
   // A text the provider billed as more than one part: the extra parts are
   // used too (one credit is one part, decision 10), from the pool its first
   // part came from. It has already gone, so this is never refused. Every
@@ -399,6 +509,7 @@ export const messageCreditService = {
       {
         tenantId: first.tenantId,
         channel: first.channel,
+        creditType: first.creditType ?? first.channel,
         pool: first.pool,
         reason: CREDIT_REASONS.SMS_EXTRA_PARTS,
         quantity: parts - 1,

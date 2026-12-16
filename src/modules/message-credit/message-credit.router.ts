@@ -10,7 +10,9 @@ import { messageCreditService } from './message-credit.service.js';
 // used, remaining, bought, the unlimited flag, and the next refill date;
 // SMS bundles still held by events with an active Event Pass; and how many
 // registration emails skipped for want of credits are still owed (Round 5b:
-// open ones only; see registration-email.router.ts).
+// open ones only; see registration-email.router.ts). Round 6 adds
+// `reminderRounds` and `announcements`, each in the same shape as a
+// channel (allowance, used, remaining, bought, available, unlimited).
 //
 // Tenant admins and event admins (both send invitations) read their own
 // organisation's. A super admin names one: ?tenantId=.

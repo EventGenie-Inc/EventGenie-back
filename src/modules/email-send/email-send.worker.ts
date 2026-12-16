@@ -69,7 +69,9 @@ import prisma from '../../shared/prisma/prisma.client.js';
 //  FAILED (the provider refused it outright, or it ran out of attempts) or
 //  SKIPPED (it never went), in the transaction that says so. Never for a
 //  text that may have gone (UNCONFIRMED_SMS), nor for a later bounce or a
-//  failed delivery report.
+//  failed delivery report. A reminder's texts are refunded the same way;
+//  its round (Round 6) comes back when the last of its emails ends FAILED or
+//  SKIPPED with none of them SENT (refundRoundIfNoEmailWent).
 //
 //  Runs from server.ts only (startEmailSendWorker): every
 //  EMAIL_SEND_POLL_MS, and at once when something is queued. Never
@@ -184,6 +186,9 @@ export const emailSendWorker = {
           // It never went: its invitation credits come back (Ticket 14,
           // Round 5). Not a text that may have gone (unconfirmed).
           if (reason !== UNCONFIRMED_SMS) await messageCreditService.refundForItem(tx, item.id);
+          // A reminder's round comes back once none of its emails went
+          // (Ticket 14, Round 6).
+          if (item.kind === 'REMINDER' && item.channel === 'EMAIL') await messageCreditService.refundRoundIfNoEmailWent(tx, item.sendId);
           await releaseReminder(tx, item);
           if (status === 'FAILED' && item.kind === 'REMINDER' && invite) await logReminder(tx, item, invite, sentBy.get(item.sendId) ?? '', reason);
         });

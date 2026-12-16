@@ -1,13 +1,16 @@
 import { Prisma, type MessageCreditPool, type MessageCreditShortfallResolution } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
-import { type CreditChannel, CREDIT_REASONS } from './message-credit.types.js';
+import { type CreditChannel, type CreditType, CREDIT_REASONS } from './message-credit.types.js';
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
 // One credit use to record (MessageCreditUse).
 export interface NewCreditUse {
   tenantId: string;
+  // The delivery channel (a round or an announcement is EMAIL).
   channel: CreditChannel;
+  // Which allowance it counts against (Round 6).
+  creditType: CreditType;
   pool: MessageCreditPool;
   reason: string;
   quantity: number;
@@ -15,8 +18,37 @@ export interface NewCreditUse {
   guestId: string | null;
   inviteId: string | null;
   emailSendItemId: string | null;
+  emailSendId?: string | null;
+  announcementId?: string | null;
   periodStart: Date;
 }
+
+// The rows of one allowance. Every row has creditType (the Round 6
+// migration filled it from channel); one written by Round 5 code during a
+// deploy may not, and counts by its channel, which is what it was then.
+const ofType = (type: CreditType): Prisma.MessageCreditUseWhereInput =>
+  type === 'EMAIL' || type === 'SMS'
+    ? { OR: [{ creditType: type }, { creditType: null, channel: type }] }
+    : { creditType: type };
+
+// What a refund copies from the use it gives back.
+type RefundableUse = {
+  id: string;
+  tenantId: string;
+  channel: CreditChannel;
+  creditType: CreditType | null;
+  pool: MessageCreditPool;
+  quantity: number;
+  eventId: string | null;
+  guestId: string | null;
+  inviteId: string | null;
+  emailSendItemId: string | null;
+  emailSendId: string | null;
+  announcementId: string | null;
+  periodStart: Date;
+};
+
+const REFUNDABLE = { quantity: { gt: 0 }, reason: { not: CREDIT_REASONS.REFUND }, refund: { is: null } } as const;
 
 export const messageCreditRepository = {
   // The organisation's credit lock: every reservation takes it, inside its
@@ -30,19 +62,20 @@ export const messageCreditRepository = {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`message-credits:${tenantId}`}, 0))`;
   },
 
-  // Plan credits used in a period (net of refunds).
-  sumPlanUsed: async (db: Db, tenantId: string, channel: CreditChannel, periodStart: Date): Promise<number> => {
+  // Plan credits of one type used in a period (net of refunds).
+  sumPlanUsed: async (db: Db, tenantId: string, type: CreditType, periodStart: Date): Promise<number> => {
     const result = await db.messageCreditUse.aggregate({
-      where: { tenantId, channel, pool: 'PLAN', periodStart },
+      where: { tenantId, pool: 'PLAN', periodStart, ...ofType(type) },
       _sum: { quantity: true },
     });
     return result._sum.quantity ?? 0;
   },
 
-  // Bought credits used, ever (net of refunds): bought credits never reset.
-  sumBoughtUsed: async (db: Db, tenantId: string, channel: CreditChannel): Promise<number> => {
+  // Bought credits of one type used, ever (net of refunds): bought credits
+  // never reset.
+  sumBoughtUsed: async (db: Db, tenantId: string, type: CreditType): Promise<number> => {
     const result = await db.messageCreditUse.aggregate({
-      where: { tenantId, channel, pool: 'BOUGHT' },
+      where: { tenantId, pool: 'BOUGHT', ...ofType(type) },
       _sum: { quantity: true },
     });
     return result._sum.quantity ?? 0;
@@ -57,25 +90,47 @@ export const messageCreditRepository = {
 
   // The uses a queued message paid for that haven't been given back.
   findRefundableForItem: (db: Db, emailSendItemId: string) =>
-    db.messageCreditUse.findMany({
-      where: { emailSendItemId, quantity: { gt: 0 }, reason: { not: CREDIT_REASONS.REFUND }, refund: { is: null } },
-    }),
+    db.messageCreditUse.findMany({ where: { emailSendItemId, ...REFUNDABLE } }),
 
   findRefundableById: (db: Db, id: string) =>
-    db.messageCreditUse.findFirst({ where: { id, quantity: { gt: 0 }, reason: { not: CREDIT_REASONS.REFUND }, refund: { is: null } } }),
+    db.messageCreditUse.findFirst({ where: { id, ...REFUNDABLE } }),
 
-  // A REFUND row for each use: the same tenant, channel, pool, period, event
-  // and guest, the quantity negative. refundOfId is unique, so a use is
-  // given back once whatever races (the second insert is skipped).
-  createRefunds: async (
-    tx: Prisma.TransactionClient,
-    uses: { id: string; tenantId: string; channel: CreditChannel; pool: MessageCreditPool; quantity: number; eventId: string | null; guestId: string | null; inviteId: string | null; emailSendItemId: string | null; periodStart: Date }[]
-  ): Promise<number> => {
+  // Round 6: a reminder send's round, not yet given back.
+  findRefundableRound: (db: Db, emailSendId: string) =>
+    db.messageCreditUse.findMany({ where: { emailSendId, creditType: 'REMINDER_ROUND', ...REFUNDABLE } }),
+
+  // Round 6: an announcement's use, not yet given back.
+  findRefundableForAnnouncement: (db: Db, announcementId: string) =>
+    db.messageCreditUse.findMany({ where: { announcementId, creditType: 'ANNOUNCEMENT', ...REFUNDABLE } }),
+
+  // Round 6: the send's row lock, so the checks of whether any of its emails
+  // went (one per email that ends without going) run one after the other,
+  // and the last one sees every other outcome committed.
+  lockEmailSend: async (tx: Prisma.TransactionClient, emailSendId: string): Promise<void> => {
+    await tx.$queryRaw`SELECT "id" FROM "EmailSend" WHERE "id" = ${emailSendId} FOR UPDATE`;
+  },
+
+  // Round 6: a send's emails still waiting or going out, and those sent.
+  countSendEmails: async (db: Db, emailSendId: string): Promise<{ pending: number; sent: number }> => {
+    const rows = await db.emailSendItem.groupBy({
+      by: ['status'],
+      where: { sendId: emailSendId, channel: 'EMAIL', status: { in: ['QUEUED', 'SENDING', 'SENT'] } },
+      _count: { _all: true },
+    });
+    const n = (status: string) => rows.find((r) => r.status === status)?._count._all ?? 0;
+    return { pending: n('QUEUED') + n('SENDING'), sent: n('SENT') };
+  },
+
+  // A REFUND row for each use: the same tenant, channel, type, pool, period,
+  // event, guest and send, the quantity negative. refundOfId is unique, so a
+  // use is given back once whatever races (the second insert is skipped).
+  createRefunds: async (tx: Prisma.TransactionClient, uses: RefundableUse[]): Promise<number> => {
     if (!uses.length) return 0;
     const { count } = await tx.messageCreditUse.createMany({
       data: uses.map((use) => ({
         tenantId: use.tenantId,
         channel: use.channel,
+        creditType: use.creditType ?? use.channel,
         pool: use.pool,
         reason: CREDIT_REASONS.REFUND,
         quantity: -use.quantity,
@@ -83,6 +138,8 @@ export const messageCreditRepository = {
         guestId: use.guestId,
         inviteId: use.inviteId,
         emailSendItemId: use.emailSendItemId,
+        emailSendId: use.emailSendId,
+        announcementId: use.announcementId,
         refundOfId: use.id,
         periodStart: use.periodStart,
       })),

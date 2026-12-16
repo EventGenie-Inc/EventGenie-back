@@ -1793,15 +1793,30 @@ enum MessageCreditPool {
   BOUGHT
 }
 
+// Ticket 14, Round 6: which allowance a ledger row counts against. EMAIL and
+// SMS are the invitation credits (Round 5); REMINDER_ROUND and ANNOUNCEMENT
+// are counted per sending, however many guests it reaches.
+enum MessageCreditType {
+  EMAIL
+  SMS
+  REMINDER_ROUND
+  ANNOUNCEMENT
+}
+
 model MessageCreditUse {
   id              String            @id @default(cuid())
   tenantId        String
-  // EMAIL or SMS: which credits.
+  // The delivery channel: EMAIL or SMS (a reminder round or an announcement
+  // is EMAIL). Which allowance it counts against is creditType.
   channel         DeliveryMethod
+  // Round 6: which allowance (EMAIL, SMS, REMINDER_ROUND, ANNOUNCEMENT).
+  // Nullable only so the migration could add it: it filled every existing
+  // row from channel, and the code always writes it. A row without one
+  // (written by Round 5 code during a deploy) counts by its channel.
+  creditType      MessageCreditType?
   pool            MessageCreditPool
   // What it was for (message-credit.types.ts, CREDIT_REASONS): INVITATION,
-  // RESEND, REGISTRATION, SMS_EXTRA_PARTS, REFUND. Text, so Round 6's
-  // reminder rounds and announcements add reasons without an enum change.
+  // RESEND, REGISTRATION, REMINDER, ANNOUNCEMENT, SMS_EXTRA_PARTS, REFUND.
   reason          String
   // Credits used: positive; a refund negative.
   quantity        Int
@@ -1810,6 +1825,10 @@ model MessageCreditUse {
   inviteId        String?
   // The queued message it paid for (the email-send queue), if any.
   emailSendItemId String?
+  // Round 6: a reminder round's send (EmailSend), and an announcement
+  // (Announcement), so a send that fails completely can give it back.
+  emailSendId     String?
+  announcementId  String?
   // A REFUND row: the use it gives back.
   refundOfId      String?           @unique
   // The credit period it counts in (its start).
@@ -1822,7 +1841,10 @@ model MessageCreditUse {
   refund   MessageCreditUse? @relation("MessageCreditRefund")
 
   @@index([tenantId, channel, pool, periodStart])
+  @@index([tenantId, creditType, pool, periodStart])
   @@index([emailSendItemId])
+  @@index([emailSendId])
+  @@index([announcementId])
 }
 
 // A message that wasn't sent for want of credits where the action itself
