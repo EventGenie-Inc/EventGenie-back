@@ -286,6 +286,46 @@ export const reserveLocked = async (tx: Tx, input: ReserveInput): Promise<string
   return messageCreditRepository.createUses(tx, rows);
 };
 
+// ── Skipped registration emails (Round 5b) ─────────────────────────────
+// An open shortfall row is an email still owed. It is dealt with once: SENT
+// (sent after all), or its guest no longer needs it.
+
+type ShortfallRow = { eventId: string | null; guestId: string | null };
+type ShortfallGuest = Awaited<ReturnType<typeof messageCreditRepository.findShortfallGuests>>[number];
+
+// Why a row's guest no longer needs the email, or null if they still do.
+// Removed: no such guest, archived (removed from the list), moved off the
+// event, or no invitation left. Declined: their registration was declined,
+// or their RSVP is a no.
+export const shortfallNoLongerNeeded = (row: ShortfallRow, guest: ShortfallGuest | undefined): 'GUEST_REMOVED' | 'GUEST_DECLINED' | null => {
+  if (guest?.registrationDeclinedAt) return 'GUEST_DECLINED';
+  if (!guest || guest.isArchived || guest.eventId !== row.eventId) return 'GUEST_REMOVED';
+  const invite = guest.invites[0];
+  if (!invite) return 'GUEST_REMOVED';
+  if (invite.status === 'DECLINED') return 'GUEST_DECLINED';
+  return null;
+};
+
+// Resolves the open rows (an organisation's, or one event's) whose guests no
+// longer need the email. Run before every count, list and send, so whatever
+// removed the guest (archive, delete, a declined registration or RSVP, from
+// any path) needs no hook of its own. Harmless to run twice.
+const sweepShortfalls = async (where: { tenantId?: string; eventId?: string }, now: Date = new Date()): Promise<void> => {
+  const open = await messageCreditRepository.findOpenShortfalls(prisma, { ...where, reason: CREDIT_REASONS.REGISTRATION });
+  if (!open.length) return;
+  const guestIds = [...new Set(open.map((r) => r.guestId).filter((id): id is string => id !== null))];
+  const guests = new Map((await messageCreditRepository.findShortfallGuests(prisma, guestIds)).map((g) => [g.id, g]));
+  const removed: string[] = [];
+  const declined: string[] = [];
+  for (const row of open) {
+    const why = shortfallNoLongerNeeded(row, row.guestId ? guests.get(row.guestId) : undefined);
+    if (why === 'GUEST_REMOVED') removed.push(row.id);
+    if (why === 'GUEST_DECLINED') declined.push(row.id);
+  }
+  await messageCreditRepository.resolveShortfalls(prisma, removed, 'GUEST_REMOVED', now, null);
+  await messageCreditRepository.resolveShortfalls(prisma, declined, 'GUEST_DECLINED', now, null);
+};
+
 export const messageCreditService = {
   // The organisation's balance per channel (GET /api/credits).
   getBalance: async (tenantId: string, now: Date = new Date()): Promise<CreditBalance> => {
@@ -296,7 +336,9 @@ export const messageCreditService = {
     const [email, sms, registrationEmailsSkipped] = await Promise.all([
       channelBalance(prisma, tenant.id, 'EMAIL', planAllowance(plan.values, 'EMAIL'), period, now, bundles),
       channelBalance(prisma, tenant.id, 'SMS', planAllowance(plan.values, 'SMS'), period, now, bundles),
-      messageCreditRepository.countShortfalls(prisma, tenant.id, CREDIT_REASONS.REGISTRATION, period.start),
+      sweepShortfalls({ tenantId: tenant.id }, now).then(() =>
+        messageCreditRepository.countOpenShortfalls(prisma, tenant.id, CREDIT_REASONS.REGISTRATION)
+      ),
     ]);
     return {
       tenantId: tenant.id,
@@ -410,6 +452,16 @@ export const messageCreditService = {
         return { charged: false as const };
       }
     });
+  },
+
+  sweepShortfalls,
+
+  // A registration email that went (registering again with credits, an
+  // approval, or the organiser's send-skipped): the guest's open rows on the
+  // event are resolved SENT. `resolvedBy`: the organiser, when it was theirs.
+  resolveSentForGuest: async (eventId: string, guestId: string, resolvedBy: string | null = null, now: Date = new Date()): Promise<void> => {
+    const open = await messageCreditRepository.findOpenShortfalls(prisma, { eventId, guestIds: [guestId], reason: CREDIT_REASONS.REGISTRATION });
+    await messageCreditRepository.resolveShortfalls(prisma, open.map((r) => r.id), 'SENT', now, resolvedBy);
   },
 
   // Gives back one use (a registration email the provider refused).

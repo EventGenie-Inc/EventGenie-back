@@ -290,8 +290,8 @@ describe('every send path uses one credit', () => {
 
   it('no account, billing, ticket or other email path reaches the credit service', () => {
     // Only these files use it: the queue (charge on queueing, refund in the
-    // worker), the invitation dispatch (registration emails, the quote) and
-    // its own routes. A sign-in code, password, team invitation, billing or
+    // worker), the invitation dispatch (registration emails, the quote),
+    // the skipped registration emails (Round 5b) and its own routes. A sign-in code, password, team invitation, billing or
     // ticket email can't use a credit without appearing here.
     const files: string[] = [];
     const walk = (dir: string) => {
@@ -307,6 +307,8 @@ describe('every send path uses one credit', () => {
       'src/modules/email-send/email-send.service.ts',
       'src/modules/email-send/email-send.worker.ts',
       'src/modules/invite/invite-dispatch.service.ts',
+      // Round 5b: sending skipped registration emails.
+      'src/modules/registration-email/registration-email.service.ts',
     ]);
   });
 });

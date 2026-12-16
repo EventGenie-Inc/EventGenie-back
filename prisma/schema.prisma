@@ -1828,7 +1828,19 @@ model MessageCreditUse {
 // A message that wasn't sent for want of credits where the action itself
 // isn't refused (decision 11: a public registration is saved and the guest
 // sees their confirmation on screen, but the email is skipped). The
-// organiser is told from these (GET /api/credits). Append-only.
+// organiser is told from these (GET /api/credits).
+//
+// Round 5b: each row is dealt with once (resolvedAt, resolution): SENT when
+// the email went after all (the organiser's send-skipped, or the guest
+// registering again with credits); GUEST_REMOVED or GUEST_DECLINED when the
+// guest no longer needs it. Open rows (resolvedAt null) are the ones still
+// owed; nothing else about a row ever changes.
+enum MessageCreditShortfallResolution {
+  SENT
+  GUEST_REMOVED
+  GUEST_DECLINED
+}
+
 model MessageCreditShortfall {
   id          String         @id @default(cuid())
   tenantId    String
@@ -1842,12 +1854,19 @@ model MessageCreditShortfall {
   inviteId    String?
   periodStart DateTime
   createdAt   DateTime       @default(now())
+  // Round 5b. Null: still owed.
+  resolvedAt  DateTime?
+  resolution  MessageCreditShortfallResolution?
+  // The organiser whose send resolved it; null when resolved on its own.
+  resolvedBy  String?
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   event  Event? @relation(fields: [eventId], references: [id], onDelete: Cascade)
 
   @@index([tenantId, periodStart])
   @@index([eventId])
+  @@index([tenantId, resolvedAt])
+  @@index([eventId, resolvedAt])
 }
 
 // ─────────────────────────────────────────
