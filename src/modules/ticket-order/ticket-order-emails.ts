@@ -6,7 +6,7 @@ import { frontendUrl } from '../../shared/utils/frontend-url.util.js';
 import { formatGuestDate, formatGuestTime } from '../../shared/utils/guest-date.util.js';
 import { buildOrderToken } from '../check-in-pass/check-in-pass-token.util.js';
 import { paymentAccountRepository } from '../payment-account/payment-account.repository.js';
-import { paymentAlertRecipient } from '../payment-alert/payment-alert.service.js';
+import { adminRecipients } from '../../shared/messaging/admin-recipients.util.js';
 import { ticketOrderRepository, type OrderRow } from './ticket-order.repository.js';
 import { admittedDaysOf, namedTicket, ticketLabel, ticketPayloadOf } from './ticket-order-view.js';
 import { buyerGuestService } from './buyer-guest.service.js';
@@ -65,12 +65,17 @@ const sendQuietly = async (label: string, email: Parameters<typeof sendEmail>[0]
   }
 };
 
-// To the organisation's admins, and (when asked) e-velope's payments address.
+// To the organisation's admins, and (when asked) e-velope's admin addresses
+// (ADMIN_EMAIL, ADMIN_CC_EMAILS in CC: one email).
 const notifyOrganisation = async (
   event: EventRow,
   input: { subject: string; title: string; lines: string[]; facts: string[]; alsoPayments?: boolean }
 ): Promise<void> => {
-  const recipients = [...(await organisationAdmins(event.tenantId)), ...(input.alsoPayments ? [paymentAlertRecipient()] : [])];
+  const ours = input.alsoPayments ? adminRecipients() : null;
+  const recipients: { to: string; cc?: string[] }[] = [
+    ...(await organisationAdmins(event.tenantId)).map((to) => ({ to })),
+    ...(ours ? [{ to: ours.to, ...(ours.cc.length ? { cc: ours.cc } : {}) }] : []),
+  ];
   const { html, text } = renderEmail({
     subject: input.subject,
     preheader: input.lines[0] ?? input.title,
@@ -83,8 +88,8 @@ const notifyOrganisation = async (
     ],
     reason: "You received this because you're an admin of an organisation that sells tickets with e-velope.",
   });
-  for (const to of recipients) {
-    await sendQuietly(input.subject, { to, from: formatFromHeader('e-velope ticket sales', eventSenderAddress()), subject: input.subject, html, text });
+  for (const { to, cc } of recipients) {
+    await sendQuietly(input.subject, { to, ...(cc ? { cc } : {}), from: formatFromHeader('e-velope ticket sales', eventSenderAddress()), subject: input.subject, html, text });
   }
 };
 

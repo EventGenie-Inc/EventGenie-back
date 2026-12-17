@@ -1,5 +1,6 @@
 import { PlatformRole } from '@prisma/client';
 import { HttpError } from '../../shared/errors/http-error.js';
+import { fulfilmentRequestService } from '../fulfilment-request/fulfilment-request.service.js';
 import { eventFinishesAt } from '../event/event-status.util.js';
 import { countAttendingForDays } from '../event-day/day-capacity.util.js';
 import { resolveEventPlanName } from '../subscription-tier-config/effective-plan.util.js';
@@ -130,7 +131,7 @@ const toListFields = (row: ConsoleEventRow, now: Date): Omit<ConsoleEventListIte
 export const adminConsoleService = {
   // GET /api/admin/stats
   stats: async (now: Date = new Date()): Promise<ConsoleStats> => {
-    const [tenants, total, draft, live, finished, cancelled, archived, guests] = await Promise.all([
+    const [tenants, total, draft, live, finished, cancelled, archived, guests, processing] = await Promise.all([
       adminConsoleRepository.countTenants(),
       adminConsoleRepository.countEvents(null, now),
       adminConsoleRepository.countEvents('DRAFT', now),
@@ -139,11 +140,13 @@ export const adminConsoleService = {
       adminConsoleRepository.countEvents('CANCELLED', now),
       adminConsoleRepository.countEvents('ARCHIVED', now),
       adminConsoleRepository.countGuests(),
+      fulfilmentRequestService.countProcessing(),
     ]);
     return {
       tenants: { total: tenants },
       events: { total, draft, live, finished, cancelled, archived },
       guests: { total: guests },
+      fulfilment: { processing },
     };
   },
 

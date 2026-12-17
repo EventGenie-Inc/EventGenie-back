@@ -278,7 +278,8 @@ describe('the purchase', () => {
     expect(await prisma.paymentLedgerEntry.count({ where: { relatedId: purchase.id, type: 'CREDIT_PURCHASE_SUCCEEDED' } })).toBe(1);
     const b = (await balance(o.admin)).body.data;
     expect(b.email).toMatchObject({ bought: 100, available: 100 });
-    expect(b.sms).toMatchObject({ bought: 30 });
+    // Round 7b: bought SMS waits for its fulfilment request (processing).
+    expect(b.sms).toMatchObject({ bought: 0, processing: 30 });
 
     // Billing history shows it.
     const history = await request(app).get('/api/billing-history').set(headersFor(o.admin));

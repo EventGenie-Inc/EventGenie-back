@@ -2,14 +2,15 @@ import { renderEmail } from '../../shared/messaging/email-layout.js';
 import { formatFromHeader } from '../../shared/messaging/email-address.util.js';
 import { eventSenderAddress, sendEmail, type OutgoingEmail } from '../../shared/messaging/email.engine.js';
 import { frontendUrl } from '../../shared/utils/frontend-url.util.js';
-import { LAUNCH_CONTACT_EMAIL } from '../subscription-tier-config/tier-refusal-wording.util.js';
+import { adminEmailAddress, adminRecipients } from '../../shared/messaging/admin-recipients.util.js';
 import { type PaymentAlertInput, type PaymentAlertKind } from './payment-alert.types.js';
 
 // ─────────────────────────────────────────
 //  PAYMENT ALERTS (payments release 1)
 //
-//  An email to the people who run e-velope's money (PAYMENTS_ALERT_EMAIL,
-//  default admin@e-velope.co.za) when something needs a person: a
+//  An email to the people who run e-velope's money (the admin addresses:
+//  ADMIN_EMAIL with ADMIN_CC_EMAILS in CC, admin-recipients.util.ts; Round
+//  7b, ticket 17) when something needs a person: a
 //  chargeback, a payment for the wrong amount, a webhook nothing handles,
 //  a reconciliation mismatch, a second live subscription, a refund that
 //  failed or didn't match anything.
@@ -33,9 +34,13 @@ const KIND_EYEBROW: Record<PaymentAlertKind, string> = {
   SYNC: 'Subscription sync',
 };
 
-export const paymentAlertRecipient = (): string => process.env.PAYMENTS_ALERT_EMAIL?.trim() || LAUNCH_CONTACT_EMAIL;
+// The main admin address (ADMIN_EMAIL), or '' when none is set.
+export const paymentAlertRecipient = (): string => adminEmailAddress() ?? '';
 
-export const buildPaymentAlertEmail = (input: PaymentAlertInput): OutgoingEmail => {
+// null: no admin address is set (logged by adminRecipients).
+export const buildPaymentAlertEmail = (input: PaymentAlertInput): OutgoingEmail | null => {
+  const recipients = adminRecipients();
+  if (!recipients) return null;
   const subject = `[e-velope payments] ${input.subject}`;
   const { html, text } = renderEmail({
     subject,
@@ -52,7 +57,8 @@ export const buildPaymentAlertEmail = (input: PaymentAlertInput): OutgoingEmail 
     reason: 'You received this because this address receives e-velope payment alerts.',
   });
   return {
-    to: paymentAlertRecipient(),
+    to: recipients.to,
+    ...(recipients.cc.length ? { cc: recipients.cc } : {}),
     from: formatFromHeader('e-velope payments', eventSenderAddress()),
     subject,
     html,
@@ -63,7 +69,9 @@ export const buildPaymentAlertEmail = (input: PaymentAlertInput): OutgoingEmail 
 export const paymentAlertService = {
   send: async (input: PaymentAlertInput): Promise<boolean> => {
     try {
-      const result = await sendEmail(buildPaymentAlertEmail(input));
+      const email = buildPaymentAlertEmail(input);
+      if (!email) return false;
+      const result = await sendEmail(email);
       if (!result.ok) {
         console.error(`[payment alert] could not send "${input.subject}": ${result.reason}`);
         return false;

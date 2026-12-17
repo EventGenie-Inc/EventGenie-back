@@ -83,7 +83,8 @@ export const customTierRequestService = {
   create: async (tenantId: string, userId: string, body: CustomTierRequestInput) => {
     const data = parseRequest(body ?? {});
     const request = await customTierRequestRepository.create({ ...data, tenantId, requestedByUserId: userId });
-    const result = await sendEmail(buildCustomTierRequestEmail({ organisationName: request.tenant.name, ...data }));
+    const email = buildCustomTierRequestEmail({ organisationName: request.tenant.name, ...data });
+    const result = email ? await sendEmail(email) : { ok: false as const, reason: 'no admin address (ADMIN_EMAIL) is set' };
     if (!result.ok) console.error(`[custom tier requests] the email for request ${request.id} failed: ${result.reason}`);
     const { tenant: _tenant, ...view } = request;
     return { ...view, adminNotified: result.ok };

@@ -148,7 +148,9 @@ export const messageCreditRepository = {
   // included), never below 0.
   findLiveLots: async (db: Db, tenantId: string, type: CreditType): Promise<LiveLot[]> => {
     const lots = await db.messageCreditLot.findMany({
-      where: { tenantId, creditType: type, removedAt: null },
+      // Round 7b: a held lot (bought SMS waiting to be replenished) isn't
+      // usable.
+      where: { tenantId, creditType: type, removedAt: null, held: false },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: { id: true, quantity: true, guestCap: true, createdAt: true },
     });
@@ -158,6 +160,10 @@ export const messageCreditRepository = {
   },
 
   sumUsedByLot: (db: Db, lotIds: string[]) => sumUsedByLot(db, lotIds),
+
+  // Round 7b: bought credits of a type held (processing), not removed.
+  sumHeldLots: async (db: Db, tenantId: string, type: CreditType): Promise<number> =>
+    (await db.messageCreditLot.aggregate({ where: { tenantId, creditType: type, removedAt: null, held: true }, _sum: { quantity: true } }))._sum.quantity ?? 0,
 
   // The new rows' ids, in the order given.
   createUses: async (tx: Prisma.TransactionClient, rows: NewCreditUse[]): Promise<string[]> => {

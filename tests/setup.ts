@@ -41,6 +41,16 @@ process.env.PRISMA_TEST_ADAPTER = 'pg';
 process.env.FEATURES_DISABLED = '';
 
 // ─────────────────────────────────────────
+//  ADMIN EMAILS (Round 7b, ticket 17) — every admin notification goes to
+//  ADMIN_EMAIL, ADMIN_CC_EMAILS in CC (admin-recipients.util.ts). Fixed here
+//  so a developer's .env can't change who the suite emails; a test of the
+//  CC stubs it with vi.stubEnv.
+// ─────────────────────────────────────────
+process.env.ADMIN_EMAIL = 'admin@e-velope.co.za';
+process.env.ADMIN_CC_EMAILS = '';
+process.env.PAYMENTS_ALERT_EMAIL = '';
+
+// ─────────────────────────────────────────
 //  EMAIL PACING — invitations and reminders go one Resend call per email,
 //  paced (email.engine.ts's sendEmailsPaced, 6 a second in production).
 //  Resend is mocked here, so the suite doesn't wait on that pace; the test

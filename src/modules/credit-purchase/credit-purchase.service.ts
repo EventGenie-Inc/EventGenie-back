@@ -32,6 +32,7 @@ import { messageCreditRepository } from '../message-credit/message-credit.reposi
 import { type ChannelBalance, type CreditType } from '../message-credit/message-credit.types.js';
 import { creditPriceSettingsService } from './credit-price-settings.service.js';
 import { creditPurchaseRepository } from './credit-purchase.repository.js';
+import { fulfilmentRequestService } from '../fulfilment-request/fulfilment-request.service.js';
 import {
   CREDIT_ORDER_CODES,
   describeLines,
@@ -353,7 +354,15 @@ export const creditPurchaseService = {
 
     const now = new Date();
     await creditPurchaseRepository.markPaid(purchase.id, transactionId, now, tx);
-    await creditPurchaseRepository.createLots(tx, purchase, lines, now);
+    // Round 7b: the fulfilment request (emailed to the admins after commit).
+    // With SMS in it, PROCESSING: the SMS lot is held until it is marked
+    // replenished; everything else is usable at once.
+    const request = await fulfilmentRequestService.createForCreditPurchase(
+      ctx,
+      purchase,
+      lines.map((line) => ({ creditType: line.creditType, quantity: line.credits, guests: line.guests }))
+    );
+    await creditPurchaseRepository.createLots(tx, purchase, lines, now, { requestId: request.id, holdSms: request.status === 'PROCESSING' });
     await paymentLedgerService.record(
       {
         type: 'CREDIT_PURCHASE_SUCCEEDED',
@@ -475,7 +484,10 @@ export const creditPurchaseService = {
         });
       });
     }
-    return { effect: 'CREDITS_REMOVED', details: { removed, alreadyUsed } };
+    // Round 7b: a request still PROCESSING is CANCELLED (its held SMS was
+    // unused, so removed above).
+    const cancelled = await fulfilmentRequestService.cancelForCreditPurchase(tx, current.id, now);
+    return { effect: 'CREDITS_REMOVED', details: { removed, alreadyUsed, ...(cancelled && { fulfilmentCancelled: true }) } };
   },
 
   // The hourly stale sweep (payment-maintenance.service.ts).

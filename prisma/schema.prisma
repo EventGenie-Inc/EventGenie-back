@@ -510,6 +510,7 @@ model Tenant {
   // Round 7: bought credits.
   creditPurchases         CreditPurchase[]
   messageCreditLots       MessageCreditLot[]
+  fulfilmentRequests      FulfilmentRequest[]
   eventAssignments        EventAssignment[]
   teamInvites             TeamInvite[]
   eventFeedback           EventFeedback[]
@@ -1941,13 +1942,81 @@ model MessageCreditLot {
   removedAt       DateTime?
   removedQuantity Int?
   usedAtRemoval   Int?
+  // Round 7b: the fulfilment request this lot was bought under, and whether
+  // it is held: bought SMS waits (shown as processing, not usable) until the
+  // super admin marks the request replenished.
+  fulfilmentRequestId String?
+  held                Boolean @default(false)
 
-  tenant   Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  purchase CreditPurchase     @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
-  uses     MessageCreditUse[]
+  tenant             Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  purchase           CreditPurchase      @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  fulfilmentRequest  FulfilmentRequest?  @relation(fields: [fulfilmentRequestId], references: [id], onDelete: SetNull)
+  uses               MessageCreditUse[]
 
   @@index([tenantId, creditType, removedAt])
   @@index([purchaseId])
+  @@index([fulfilmentRequestId])
+}
+
+// Ticket 14, Round 7b. AUTO_APPROVED: no SMS involved, credited at once.
+// PROCESSING: SMS involved and held until the super admin marks it
+// replenished (FULFILLED). CANCELLED: refunded or lost to a chargeback while
+// still PROCESSING.
+enum FulfilmentRequestStatus {
+  AUTO_APPROVED
+  PROCESSING
+  FULFILLED
+  CANCELLED
+}
+
+enum FulfilmentRequestKind {
+  CREDIT_PURCHASE
+  PLAN_SUBSCRIBE
+  PLAN_UPGRADE
+}
+
+// Ticket 14, Round 7b: a record, kept for good, of every credit purchase and
+// every plan subscribe or upgrade, so Levy can buy the SMS stock it needs by
+// hand. See fulfilment-request.service.ts.
+model FulfilmentRequest {
+  id               String                  @id @default(cuid())
+  tenantId         String
+  kind             FulfilmentRequestKind
+  status           FulfilmentRequestStatus
+  // One request per source: `credits:<purchaseId>` or
+  // `subscription:<subscriptionCode>`.
+  sourceKey        String                  @unique
+  creditPurchaseId String?                 @unique
+  // Who bought (a credit purchase's buyer; who started the subscribe or
+  // upgrade, when known).
+  boughtById       String?
+  // What was bought: [{ creditType, quantity, guests }] for credits, or
+  // [{ plan: { tier, period, smsAllowance } }] for a plan.
+  items            Json
+  planTier         SubscriptionTier?
+  planPeriod       SubscriptionPeriod?
+  // The SMS involved: bought SMS credits, or the plan's SMS per period (null
+  // with smsInvolved: the plan's SMS is unlimited).
+  smsInvolved      Boolean                 @default(false)
+  smsQuantity      Int?
+  // A plan's: the credit period whose plan SMS is held while PROCESSING.
+  periodStart      DateTime?
+  amountCents      Int
+  currency         String                  @default("ZAR")
+  paymentRef       String?
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
+  fulfilledAt      DateTime?
+  fulfilledById    String?
+  note             String?
+  cancelledAt      DateTime?
+
+  tenant Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  lots   MessageCreditLot[]
+
+  @@index([tenantId, createdAt])
+  @@index([status, createdAt])
+  @@index([tenantId, status, periodStart])
 }
 
 // A message that wasn't sent for want of credits where the action itself

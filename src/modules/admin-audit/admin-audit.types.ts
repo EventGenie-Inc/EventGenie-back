@@ -53,6 +53,10 @@ export const ADMIN_AUDIT_ACTIONS = {
   // (credit-price-settings.service.ts), platform-wide. Details: { changed:
   // field names, before, after } in cents (quantities for the minimums).
   CREDIT_PRICES_CHANGED: 'CREDIT_PRICES_CHANGED',
+  // Ticket 14, Round 7b: a super admin marked an SMS fulfilment request
+  // replenished (fulfilment-request.service.ts), releasing its held SMS.
+  // Details: { requestId, kind, smsQuantity, note }.
+  FULFILMENT_REQUEST_FULFILLED: 'FULFILMENT_REQUEST_FULFILLED',
   // Starter designs (invitation-starter.service.ts), platform-wide. Details:
   // the starter's id and name, and what changed (field names, statuses,
   // files released); never the document itself.

@@ -63,6 +63,10 @@ export interface CreditShortage {
   // reaches. `reach`: the guests it reaches; `largestBought`: the most any
   // bought one left covers; `moreNeeded`: reach − largestBought.
   guests?: { reach: number; largestBought: number; moreNeeded: number };
+  // Round 7b, SMS only: present (true) when SMS is processing (bought SMS
+  // held, or the plan's SMS for this period held): more will be usable once
+  // it is released.
+  processing?: boolean;
 }
 
 export interface CreditRefusalDetails {
@@ -89,6 +93,14 @@ export interface ChannelBalance {
   // bought ones per guest count they were bought for, largest first. One
   // covers a send reaching up to `guests`.
   boughtByGuests?: { guests: number; remaining: number }[];
+  // Round 7b, SMS only: SMS shown but not usable yet ("Processing").
+  // `processing`: bought SMS held, plus the plan's SMS left this period while
+  // it is held (0 for an unlimited plan's). `planOnHold`: the plan's SMS for
+  // this period is held (a subscribe or upgrade not yet fulfilled); while it
+  // is, `unlimited` is false, `planRemaining` 0 and `available` the bought
+  // SMS only.
+  processing?: number;
+  planOnHold?: boolean;
 }
 
 export interface CreditBalance {
