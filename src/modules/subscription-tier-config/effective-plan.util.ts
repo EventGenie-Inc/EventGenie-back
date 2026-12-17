@@ -62,7 +62,9 @@ import { DEFAULT_TICKET_COMMISSION_BPS } from '../../shared/payments/ticket-comm
 
 export const PLAN_LIMIT_KEYS = [
   'maxEvents',
-  'maxGuestsPerEvent',
+  // maxGuestsPerEvent is no longer a setting (Ticket 14, Round 7): it hasn't
+  // limited anything since Round 5 and is neither returned nor accepted. Its
+  // columns stay until they are dropped after go-live.
   'maxSmsPerMonth',
   'maxVendorSpaces',
   'maxMemoryHubBytesPerEvent',

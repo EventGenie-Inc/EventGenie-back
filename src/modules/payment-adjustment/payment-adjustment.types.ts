@@ -33,6 +33,8 @@ export type TakeBackEffect =
   | 'TICKET_NOT_CHANGED'
   // A ticket order (ticket sales Round B): its valid tickets voided.
   | 'TICKETS_VOIDED'
+  // Extra credits (Ticket 14, Round 7): what was left of them removed.
+  | 'CREDITS_REMOVED'
   | 'PARTIAL_RECORDED_ONLY';
 
 export interface TakeBackResult {

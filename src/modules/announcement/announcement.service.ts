@@ -402,7 +402,9 @@ export const announcementService = {
     const { audience, eventDayId } = parseAudience(data, event);
     const selection = await resolveAudience(event.id, audience, eventDayId);
     const needed = selection.reachable.length ? 1 : 0;
-    const { shortages, balances, plan } = await messageCreditService.check(event.tenantId, event, { ANNOUNCEMENT: needed });
+    const { shortages, balances, plan } = await messageCreditService.check(event.tenantId, event, { ANNOUNCEMENT: needed }, undefined, {
+      ANNOUNCEMENT: selection.reachable.length,
+    });
     const balance = balances.ANNOUNCEMENT;
     const refusal = shortages.length ? creditRefusal(shortages, plan) : null;
     return {
@@ -473,7 +475,8 @@ export const announcementService = {
         tenantId: event.tenantId,
         eventId: event.id,
         reason: 'ANNOUNCEMENT',
-        charges: [{ channel: 'EMAIL', type: 'ANNOUNCEMENT', guestId: null, inviteId: null, emailSendItemId: null, announcementId: created.id }],
+        // Round 7: the guests it goes to, for a bought announcement's guest cap.
+        charges: [{ channel: 'EMAIL', type: 'ANNOUNCEMENT', guestId: null, inviteId: null, emailSendItemId: null, announcementId: created.id, guests: selection.reachable.length }],
         prepared,
       });
       return created;

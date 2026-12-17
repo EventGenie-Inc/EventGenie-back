@@ -20,6 +20,9 @@ export interface NewCreditUse {
   emailSendItemId: string | null;
   emailSendId?: string | null;
   announcementId?: string | null;
+  // Round 7: the bought lot a BOUGHT row was taken from (null: a PLAN row,
+  // or bought SMS from the Event Pass SMS bundles).
+  lotId?: string | null;
   periodStart: Date;
 }
 
@@ -45,7 +48,24 @@ type RefundableUse = {
   emailSendItemId: string | null;
   emailSendId: string | null;
   announcementId: string | null;
+  lotId: string | null;
   periodStart: Date;
+};
+
+// Round 7: a bought lot with what it has left.
+export interface LiveLot {
+  id: string;
+  quantity: number;
+  guestCap: number | null;
+  createdAt: Date;
+  remaining: number;
+}
+
+// Net credits used per lot (refunds included).
+const sumUsedByLot = async (db: Db, lotIds: string[]): Promise<Map<string, number>> => {
+  if (!lotIds.length) return new Map();
+  const rows = await db.messageCreditUse.groupBy({ by: ['lotId'], where: { lotId: { in: lotIds } }, _sum: { quantity: true } });
+  return new Map(rows.map((r) => [r.lotId as string, r._sum.quantity ?? 0]));
 };
 
 const REFUNDABLE = { quantity: { gt: 0 }, reason: { not: CREDIT_REASONS.REFUND }, refund: { is: null } } as const;
@@ -71,15 +91,33 @@ export const messageCreditRepository = {
     return result._sum.quantity ?? 0;
   },
 
-  // Bought credits of one type used, ever (net of refunds): bought credits
-  // never reset.
-  sumBoughtUsed: async (db: Db, tenantId: string, type: CreditType): Promise<number> => {
+  // Bought credits of one type used, ever (net of refunds), that came from no
+  // lot: bought SMS taken from the Event Pass SMS bundles (Round 5). Bought
+  // credits never reset. Round 7: every other bought row names its lot.
+  sumUnlottedBoughtUsed: async (db: Db, tenantId: string, type: CreditType): Promise<number> => {
     const result = await db.messageCreditUse.aggregate({
-      where: { tenantId, pool: 'BOUGHT', ...ofType(type) },
+      where: { tenantId, pool: 'BOUGHT', lotId: null, ...ofType(type) },
       _sum: { quantity: true },
     });
     return result._sum.quantity ?? 0;
   },
+
+  // Round 7: the organisation's bought lots of one type still counting (not
+  // removed by a refund or a lost chargeback), oldest first, each with what
+  // it has left: its quantity minus every ledger row naming it (refunds
+  // included), never below 0.
+  findLiveLots: async (db: Db, tenantId: string, type: CreditType): Promise<LiveLot[]> => {
+    const lots = await db.messageCreditLot.findMany({
+      where: { tenantId, creditType: type, removedAt: null },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, quantity: true, guestCap: true, createdAt: true },
+    });
+    if (!lots.length) return [];
+    const used = await sumUsedByLot(db, lots.map((l) => l.id));
+    return lots.map((lot) => ({ ...lot, remaining: Math.max(0, lot.quantity - (used.get(lot.id) ?? 0)) }));
+  },
+
+  sumUsedByLot: (db: Db, lotIds: string[]) => sumUsedByLot(db, lotIds),
 
   // The new rows' ids, in the order given.
   createUses: async (tx: Prisma.TransactionClient, rows: NewCreditUse[]): Promise<string[]> => {
@@ -140,6 +178,7 @@ export const messageCreditRepository = {
         emailSendItemId: use.emailSendItemId,
         emailSendId: use.emailSendId,
         announcementId: use.announcementId,
+        lotId: use.lotId,
         refundOfId: use.id,
         periodStart: use.periodStart,
       })),

@@ -7,7 +7,9 @@ import { type CustomTier, type CustomTierRequestStatus } from '@prisma/client';
 // A CustomTier row as the code sees it: the two BIGINT byte limits as plain
 // numbers, like subscription-tier-config.repository.ts's TierConfigRow (a
 // bigint can't be written to JSON or compared with a byte count).
-export type CustomTierRow = Omit<CustomTier, 'maxMemoryHubBytesPerEvent' | 'maxDocumentBytesPerEvent' | 'dragDropBuilder'> & {
+// maxGuestsPerEvent is left out (Ticket 14, Round 7): never returned or
+// accepted; its column is dropped after go-live.
+export type CustomTierRow = Omit<CustomTier, 'maxMemoryHubBytesPerEvent' | 'maxDocumentBytesPerEvent' | 'dragDropBuilder' | 'maxGuestsPerEvent'> & {
   maxMemoryHubBytesPerEvent: number | null;
   maxDocumentBytesPerEvent: number | null;
 };
@@ -20,7 +22,6 @@ export interface CustomTierInput {
   name?: unknown;
   description?: unknown;
   maxEvents?: unknown;
-  maxGuestsPerEvent?: unknown;
   maxSmsPerMonth?: unknown;
   maxVendorSpaces?: unknown;
   maxMemoryHubBytesPerEvent?: unknown;

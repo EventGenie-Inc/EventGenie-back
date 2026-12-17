@@ -43,7 +43,7 @@ export type BillingHistoryOutcome = 'SUCCESS' | 'FAILED' | 'INFO' | 'UNDER_REVIE
 //   CANCELLATION the subscription set to end at its period end
 //   OTHER        anything else (never expected in billing history)
 export type BillingHistoryKind = 'CHARGE' | 'REFUND' | 'REVERSAL' | 'PLAN_CHANGE' | 'CANCELLATION' | 'OTHER';
-export type BillingHistoryProduct = 'SUBSCRIPTION' | 'EVENT_PASS' | 'SMS_BUNDLE';
+export type BillingHistoryProduct = 'SUBSCRIPTION' | 'EVENT_PASS' | 'SMS_BUNDLE' | 'CREDITS';
 
 export interface BillingHistoryDescription {
   description: string;
@@ -58,14 +58,16 @@ const PRODUCT_BY_RELATED_TYPE: Record<string, BillingHistoryProduct> = {
   Tenant: 'SUBSCRIPTION',
   EventPassPurchase: 'EVENT_PASS',
   EventSmsBundlePurchase: 'SMS_BUNDLE',
+  CreditPurchase: 'CREDITS',
 };
-const PRODUCT_LABEL: Record<BillingHistoryProduct, string> = { SUBSCRIPTION: 'Subscription', EVENT_PASS: 'Event Pass', SMS_BUNDLE: 'SMS bundle' };
+const PRODUCT_LABEL: Record<BillingHistoryProduct, string> = { SUBSCRIPTION: 'Subscription', EVENT_PASS: 'Event Pass', SMS_BUNDLE: 'SMS bundle', CREDITS: 'Credits' };
 const isProduct = (value: unknown): value is BillingHistoryProduct => typeof value === 'string' && value in PRODUCT_LABEL;
 
 const productOf = (type: LedgerEntryType, payload: Record<string, unknown>, relatedType: string | null): BillingHistoryProduct | null => {
   if (type.startsWith('SUBSCRIPTION_')) return 'SUBSCRIPTION';
   if (type.startsWith('EVENT_PASS_')) return 'EVENT_PASS';
   if (type.startsWith('SMS_BUNDLE_')) return 'SMS_BUNDLE';
+  if (type.startsWith('CREDIT_PURCHASE_')) return 'CREDITS';
   const byRelated = relatedType ? PRODUCT_BY_RELATED_TYPE[relatedType] : undefined;
   if (byRelated) return byRelated;
   return isProduct(payload['product']) ? payload['product'] : null;
@@ -78,6 +80,8 @@ const KIND_BY_TYPE: Partial<Record<LedgerEntryType, BillingHistoryKind>> = {
   EVENT_PASS_PURCHASE_FAILED: 'CHARGE',
   SMS_BUNDLE_PURCHASE_SUCCEEDED: 'CHARGE',
   SMS_BUNDLE_PURCHASE_FAILED: 'CHARGE',
+  CREDIT_PURCHASE_SUCCEEDED: 'CHARGE',
+  CREDIT_PURCHASE_FAILED: 'CHARGE',
   PAYMENT_DUPLICATE: 'CHARGE',
   PAYMENT_AMOUNT_MISMATCH: 'CHARGE',
   REFUND_ISSUED: 'REFUND',
@@ -176,6 +180,15 @@ const describeText = (
 
     case 'SMS_BUNDLE_PURCHASE_FAILED':
       return { description: 'SMS bundle purchase failed', outcome: 'FAILED' };
+
+    // Ticket 14, Round 7: payload.description, e.g. "100 SMS, 50 emails".
+    case 'CREDIT_PURCHASE_SUCCEEDED': {
+      const what = typeof payload['description'] === 'string' ? payload['description'] : null;
+      return { description: what ? `Credits purchased: ${what}` : 'Credits purchased', outcome: 'SUCCESS' };
+    }
+
+    case 'CREDIT_PURCHASE_FAILED':
+      return { description: 'Credits purchase failed', outcome: 'FAILED' };
 
     default:
       return { description: type, outcome: 'INFO' };

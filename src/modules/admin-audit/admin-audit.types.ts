@@ -49,6 +49,10 @@ export const ADMIN_AUDIT_ACTIONS = {
   // in basis points (a custom tier's null: its base plan's rate). Written
   // beside the tier's own update entry, if it has one.
   TICKET_COMMISSION_CHANGED: 'TICKET_COMMISSION_CHANGED',
+  // Ticket 14, Round 7: the prices and minimums of extra credits
+  // (credit-price-settings.service.ts), platform-wide. Details: { changed:
+  // field names, before, after } in cents (quantities for the minimums).
+  CREDIT_PRICES_CHANGED: 'CREDIT_PRICES_CHANGED',
   // Starter designs (invitation-starter.service.ts), platform-wide. Details:
   // the starter's id and name, and what changed (field names, statuses,
   // files released); never the document itself.

@@ -8,7 +8,8 @@ export interface CreateSubscriptionTierConfigDto {
   // unlimited. Validated and normalised (blank string -> null) by
   // tier-limit-validation.util.ts's normalizeTierLimits.
   maxEvents?: number | null;
-  maxGuestsPerEvent?: number | null;
+  // maxGuestsPerEvent: no longer accepted (Ticket 14, Round 7); sent, it is
+  // ignored.
   maxSmsPerMonth?: number | null;
   maxVendorSpaces?: number | null;
   maxMemoryHubBytesPerEvent?: number | null;
@@ -45,7 +46,6 @@ export interface CreateSubscriptionTierConfigDto {
 export interface UpdateSubscriptionTierConfigDto {
   // See CreateSubscriptionTierConfigDto's comment.
   maxEvents?: number | null;
-  maxGuestsPerEvent?: number | null;
   maxSmsPerMonth?: number | null;
   maxVendorSpaces?: number | null;
   maxMemoryHubBytesPerEvent?: number | null;

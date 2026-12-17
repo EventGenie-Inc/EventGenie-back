@@ -12,6 +12,7 @@ import { subscriptionSyncService } from '../subscription/subscription-sync.servi
 import { withPaymentContext } from '../payment-webhook/payment-context.util.js';
 import { paymentReconciliationService, utcDay } from './payment-reconciliation.service.js';
 import { seatLockoutService } from '../user/seat-lockout.service.js';
+import { creditPurchaseService } from '../credit-purchase/credit-purchase.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const PAYMENT_MAINTENANCE_INTERVAL_MS = 60 * 60 * 1000;
@@ -102,6 +103,21 @@ export const paymentMaintenanceService = {
             payload: { stage: 'expired', paystackStatus: status ?? null } as unknown as Prisma.InputJsonValue,
           });
         }
+        failed++;
+      } else {
+        skipped++;
+      }
+    }
+
+    // Extra credits (Ticket 14, Round 7): the same as an SMS bundle.
+    for (const purchase of await creditPurchaseService.findStalePending(before, options.tenantIds)) {
+      if (!purchase.paymentRef) continue;
+      const { verdict, raw, status } = await verdictFor(purchase.paymentRef);
+      if (verdict === 'paid' && raw) {
+        await withPaymentContext('sweep', raw, (ctx) => creditPurchaseService.confirmWithinTransaction(ctx, purchase.paymentRef!));
+        confirmed++;
+      } else if (verdict === 'not_paid') {
+        await creditPurchaseService.markStaleFailed(purchase, status ?? null);
         failed++;
       } else {
         skipped++;

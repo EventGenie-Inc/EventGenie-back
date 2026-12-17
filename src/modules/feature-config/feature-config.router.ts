@@ -2,6 +2,7 @@ import { Router, type NextFunction, type Request, type Response } from 'express'
 import { getFeatureFlags } from '../../shared/features/feature-flags.js';
 import { getPublicTicketCommission } from '../ticket-sales/ticket-commission-public.js';
 import { getPublicPlans } from '../subscription/subscription-plans-public.js';
+import { creditPriceSettingsService } from '../credit-purchase/credit-price-settings.service.js';
 
 // Public, no authentication: the frontend reads this before anyone signs
 // in, to decide which navigation, routes and buttons exist at all. It is
@@ -37,6 +38,22 @@ router.get('/ticket-commission', async (_req: Request, res: Response, next: Next
 router.get('/plans', (_req: Request, res: Response) => {
   res.set('Cache-Control', 'public, max-age=300');
   res.status(200).json({ status: 'ok', data: getPublicPlans() });
+});
+
+// GET /api/config/credit-prices -> the prices and minimums of extra credits
+// (Ticket 14, Round 7; for the buying calculator): { currency, smsUnitCents,
+// smsVolumeUnitCents, smsVolumeMinQuantity, smsMinQuantity, emailUnitCents,
+// emailMinQuantity, reminderRoundGuestCents, reminderRoundMinCents,
+// announcementGuestCents, announcementPackMinCents, orderMinCents,
+// announcementPackSize, updatedAt }. The same for everyone; cached for 5
+// minutes like /plans, so a super admin's change may take that long to
+// show. The purchase always prices from the settings themselves.
+router.get('/credit-prices', async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const data = await creditPriceSettingsService.get();
+    res.set('Cache-Control', 'public, max-age=300');
+    res.status(200).json({ status: 'ok', data });
+  } catch (err) { next(err); }
 });
 
 export default router;

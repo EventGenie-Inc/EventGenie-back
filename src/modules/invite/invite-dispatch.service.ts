@@ -767,11 +767,15 @@ export const inviteDispatchService = {
 
     // An event with an active Event Pass texts from its own bundle.
     const bundle = smsNeeded ? await messageCreditService.eventBundleRemaining(event) : null;
-    const { shortages, balances, plan } = await messageCreditService.check(event.tenantId, event, {
-      EMAIL: emailNeeded,
-      SMS: bundle === null ? smsNeeded : 0,
-      REMINDER_ROUND: roundNeeded,
-    });
+    // Round 7: a bought round covers a reminder reaching up to its own guest
+    // count (the round's emails).
+    const { shortages, balances, plan } = await messageCreditService.check(
+      event.tenantId,
+      event,
+      { EMAIL: emailNeeded, SMS: bundle === null ? smsNeeded : 0, REMINDER_ROUND: roundNeeded },
+      undefined,
+      { REMINDER_ROUND: emailsQueued }
+    );
 
     const creditQuote = (type: 'EMAIL' | 'SMS' | 'REMINDER_ROUND', needed: number): ChannelQuote => {
       const balance = balances[type];

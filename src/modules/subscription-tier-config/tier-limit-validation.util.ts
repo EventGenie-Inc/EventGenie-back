@@ -16,7 +16,6 @@ import { GUEST_DOCUMENT_CEILING_BYTES } from '../upload/upload-constants.js';
 // (GUEST_DOCUMENT_CEILING_BYTES): a larger figure could never be uploaded.
 export const TIER_LIMIT_LABELS = {
   maxEvents: 'Max events',
-  maxGuestsPerEvent: 'Max guests / event',
   maxSmsPerMonth: 'Max SMS / month',
   maxVendorSpaces: 'Max vendor spaces',
   maxMemoryHubBytesPerEvent: 'Memory Hub storage per event (bytes)',
