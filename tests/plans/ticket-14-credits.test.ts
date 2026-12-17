@@ -729,6 +729,11 @@ describe('GET /api/credits', () => {
       // Round 6 (the custom tier fixture leaves both unlimited).
       reminderRounds: { unlimited: true, planAllowance: null, planUsed: 0, planRemaining: null, bought: 0, available: null, boughtByGuests: [] },
       announcements: { unlimited: true, planAllowance: null, planUsed: 0, planRemaining: null, bought: 0, available: null, boughtByGuests: [] },
+      // Round 7c: the admin is the creator; one active event with 3 guests,
+      // whose invitations haven't been marked delivered yet.
+      canBuyCredits: true,
+      largestPendingGuests: 0,
+      largestEventGuests: 3,
     });
   }, 60_000);
 

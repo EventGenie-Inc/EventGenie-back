@@ -11,6 +11,8 @@ import {
 import { resolveCreditPeriod, type CreditPeriod, type CreditPeriodTenant } from '../subscription-tier-config/credit-period.util.js';
 import { launchLimitMessage, tierRefusalMessage } from '../subscription-tier-config/tier-refusal-wording.util.js';
 import { messageCreditRepository, type LiveLot, type NewCreditUse } from './message-credit.repository.js';
+import { eventRepository } from '../event/event.repository.js';
+import { canBuyCredits, type CreditBuyerCandidate } from '../credit-purchase/credit-buyer.util.js';
 import {
   CREDIT_REASONS,
   CREDIT_TYPES,
@@ -19,6 +21,7 @@ import {
   type ChannelBalance,
   type ChargeReason,
   type CreditBalance,
+  type CreditOverview,
   type CreditChannel,
   type CreditShortage,
   type CreditType,
@@ -557,6 +560,18 @@ export const messageCreditService = {
       reminderRounds,
       announcements,
     };
+  },
+
+  // GET /api/credits (Round 7c): the balance, whether `viewer` may buy
+  // credits (the purchase routes' rule, canBuyCredits) and the guest counts
+  // the buying calculator suggests from (CreditOverview).
+  getOverview: async (tenantId: string, viewer: CreditBuyerCandidate, now: Date = new Date()): Promise<CreditOverview> => {
+    const [balance, canBuy, counts] = await Promise.all([
+      messageCreditService.getBalance(tenantId, now),
+      canBuyCredits(viewer),
+      eventRepository.findActiveIds(tenantId, now).then((ids) => messageCreditRepository.largestGuestCounts(ids)),
+    ]);
+    return { ...balance, canBuyCredits: canBuy, ...counts };
   },
 
   // Would `needed` (per type) for this event fit, and what there is (a
