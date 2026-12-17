@@ -72,6 +72,7 @@ import guestDocumentRouter from './modules/guest-document/guest-document.router.
 import smsDeliveryRouter from './modules/sms-delivery/sms-delivery.router.js';
 import { recordSuperAdminWrites } from './modules/admin-audit/admin-audit.middleware.js';
 import adminConsoleRouter from './modules/admin-console/admin-console.router.js';
+import fulfilmentRequestRouter from './modules/fulfilment-request/fulfilment-request.router.js';
 import { auditLogRouter, tenantAuditLogRouter } from './modules/admin-audit/admin-audit.router.js';
 import { customTierRouter, tenantCustomTierRouter } from './modules/custom-tier/custom-tier.router.js';
 import eventPassTierConfigRouter from './modules/event-pass/event-pass-tier-config.router.js';
@@ -413,6 +414,10 @@ app.use('/api/admin/feedback', feedbackAdminRouter);
 // ─────────────────────────────────────────
 app.use('/api/admin', adminConsoleRouter);
 app.use('/api/admin', vendorAdminRouter);
+// SMS fulfilment requests (Ticket 14, Round 7b): /api/admin/fulfilment-requests/processing,
+// /api/admin/fulfilment-requests/:id/mark-replenished,
+// /api/admin/tenants/:tenantId/fulfilment-requests. Per-route guards.
+app.use('/api/admin', fulfilmentRequestRouter);
 
 // ─────────────────────────────────────────
 //  ARCHIVED-EVENT MEDIA (super admin only; anyone else gets the global 404)

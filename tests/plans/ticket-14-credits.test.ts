@@ -724,7 +724,7 @@ describe('GET /api/credits', () => {
       periodStart: period.start.toISOString(),
       nextRefillAt: period.end.toISOString(),
       email: { unlimited: false, planAllowance: 10, planUsed: 2, planRemaining: 8, bought: 0, available: 8 },
-      sms: { unlimited: false, planAllowance: 4, planUsed: 1, planRemaining: 3, bought: 3, available: 6, eventBundles: [] },
+      sms: { unlimited: false, planAllowance: 4, planUsed: 1, planRemaining: 3, bought: 3, available: 6, eventBundles: [], processing: 0, planOnHold: false },
       registrationEmailsSkipped: 0,
       // Round 6 (the custom tier fixture leaves both unlimited).
       reminderRounds: { unlimited: true, planAllowance: null, planUsed: 0, planRemaining: null, bought: 0, available: null, boughtByGuests: [] },

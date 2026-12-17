@@ -50,7 +50,14 @@ export const creditPurchaseRepository = {
 
   // The lots a paid purchase grants: one per line, its credits and (rounds,
   // packs) the guests each covers.
-  createLots: (tx: Prisma.TransactionClient, purchase: { id: string; tenantId: string }, lines: PricedLine[], now: Date) =>
+  // Round 7b: under its fulfilment request; SMS held while it is PROCESSING.
+  createLots: (
+    tx: Prisma.TransactionClient,
+    purchase: { id: string; tenantId: string },
+    lines: PricedLine[],
+    now: Date,
+    fulfilment: { requestId: string; holdSms: boolean }
+  ) =>
     tx.messageCreditLot.createMany({
       data: lines.map((line) => ({
         tenantId: purchase.tenantId,
@@ -59,6 +66,8 @@ export const creditPurchaseRepository = {
         quantity: line.credits,
         guestCap: line.guests,
         createdAt: now,
+        fulfilmentRequestId: fulfilment.requestId,
+        held: fulfilment.holdSms && line.creditType === 'SMS',
       })),
     }),
 

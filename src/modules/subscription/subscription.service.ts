@@ -37,6 +37,9 @@ import { resolveLatestSubscriptionPayment, pickLatestSubscriptionPaymentRow } fr
 import { needsSettlingOnFree, subscribeAvailability } from './subscription-state.util.js';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { isCustomTierCurrent, resolveTenantPlan } from '../subscription-tier-config/effective-plan.util.js';
+import { resolveCreditPeriod } from '../subscription-tier-config/credit-period.util.js';
+import { fulfilmentRequestService } from '../fulfilment-request/fulfilment-request.service.js';
+import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
 import { seatLockoutService } from '../user/seat-lockout.service.js';
 import {
   getPlanCode,
@@ -330,7 +333,9 @@ export const subscriptionService = {
   // Payments release 1: the pending attempt is claimed, not overwritten. The
   // same plan again within the reuse window gets the same checkout link
   // (`reused: true`); another plan is 409 PAYMENT_ALREADY_PENDING.
-  subscribe: async (tenantId: string, body: SubscribeDto, callbackUrl: string): Promise<CheckoutResult> => {
+  // `byUserId`: who started it, kept on the INITIATED row for the SMS
+  // fulfilment request (Round 7b).
+  subscribe: async (tenantId: string, body: SubscribeDto, callbackUrl: string, byUserId: string | null = null): Promise<CheckoutResult> => {
     const dto = parsePlanChoice(body);
     const tenant = await subscriptionRepository.findBillingStateByTenantId(tenantId);
     if (!tenant) throw new HttpError(404, ORGANISATION_NOT_FOUND_MESSAGE);
@@ -380,7 +385,7 @@ export const subscriptionService = {
       paystackReference: reference,
       relatedType: 'Tenant',
       relatedId: tenantId,
-      payload: { tier: dto.tier, period: dto.period } as unknown as Prisma.InputJsonValue,
+      payload: { tier: dto.tier, period: dto.period, byUserId } as unknown as Prisma.InputJsonValue,
     });
 
     try {
@@ -433,7 +438,7 @@ export const subscriptionService = {
   // gets no clear answer (timeout, network, 5xx) may have charged: it is
   // recorded as SUBSCRIPTION_CHARGE_UNCERTAIN, the tenant is flagged for
   // the sync, and the answer is `pending_confirmation`, never FAILED.
-  changeTier: async (tenantId: string, body: ChangeTierDto): Promise<ChangeTierResult> => {
+  changeTier: async (tenantId: string, body: ChangeTierDto, byUserId: string | null = null): Promise<ChangeTierResult> => {
     const dto: ChangeTierDto = parsePlanChoice(body);
     const tenant = await subscriptionRepository.findBillingStateByTenantId(tenantId);
     if (!tenant) throw new HttpError(404, ORGANISATION_NOT_FOUND_MESSAGE);
@@ -496,7 +501,7 @@ export const subscriptionService = {
           paystackReference: created.subscriptionCode,
           relatedType: 'Tenant',
           relatedId: tenantId,
-          payload: { tier: dto.tier, period: dto.period, upgrade: true } as unknown as Prisma.InputJsonValue,
+          payload: { tier: dto.tier, period: dto.period, upgrade: true, byUserId } as unknown as Prisma.InputJsonValue,
         });
 
         // The tier flip waits for subscription.create (or the sync): this
@@ -1241,6 +1246,41 @@ export const subscriptionService = {
       },
       tx
     );
+
+    // Ticket 14, Round 7b: a subscribe (a paid plan starting) or an upgrade
+    // (a higher plan or period) gets a fulfilment request; with SMS in the
+    // new plan it is PROCESSING and the plan's SMS for this credit period is
+    // held until the super admin marks it replenished. A move to a lower or
+    // the same plan (a resubscribe within a cancelled period) gets none;
+    // renewals never come here, and downgrades take effect without a new
+    // subscription.
+    const fromRank = TIER_RANK[fromTier] * 10 + (fromPeriod ? PERIOD_RANK[fromPeriod] : 0);
+    const toRank = TIER_RANK[resolved.tier] * 10 + PERIOD_RANK[resolved.period];
+    const fulfilmentKind = startsPaidPlan ? 'PLAN_SUBSCRIBE' : toRank > fromRank ? 'PLAN_UPGRADE' : null;
+    if (fulfilmentKind) {
+      const now = new Date();
+      const activated = await tx.tenant.findUniqueOrThrow({ where: { id: tenant.id } });
+      const plan = await resolveTenantPlan(activated, now);
+      const initiated = await tx.paymentLedgerEntry.findFirst({
+        where: { tenantId: tenant.id, type: 'SUBSCRIPTION_CHARGE_INITIATED' },
+        orderBy: { createdAt: 'desc' },
+        select: { payload: true },
+      });
+      const started = (initiated?.payload ?? {}) as { tier?: string; period?: string; byUserId?: string | null };
+      await fulfilmentRequestService.createForPlan(ctx, {
+        tenantId: tenant.id,
+        kind: fulfilmentKind,
+        subscriptionCode,
+        tier: resolved.tier,
+        period: resolved.period,
+        smsEnabled: plan.values.smsEnabled && isFeatureEnabled('sms'),
+        smsAllowance: plan.values.maxSmsPerMonth,
+        periodStart: resolveCreditPeriod(activated, now).start,
+        amountCents: paidPriceCents(resolved.tier, resolved.period),
+        paymentRef: (fulfilmentKind === 'PLAN_SUBSCRIBE' ? tenant.subscriptionPendingReference : null) ?? subscriptionCode,
+        boughtById: started.tier === resolved.tier && started.period === resolved.period ? started.byUserId ?? null : null,
+      });
+    }
 
     if (refundedLeftover && refundedLeftover.code !== subscriptionCode) {
       ctx.after(async () => {

@@ -18,6 +18,7 @@ import { ticketOrderEmails } from '../ticket-order/ticket-order-emails.js';
 import { type OriginalPayment, type TakeBackResult } from './payment-adjustment.types.js';
 import { seatLockoutService } from '../user/seat-lockout.service.js';
 import { creditPurchaseService } from '../credit-purchase/credit-purchase.service.js';
+import { fulfilmentRequestService } from '../fulfilment-request/fulfilment-request.service.js';
 
 // ─────────────────────────────────────────
 //  REFUNDS, REVERSALS AND CHARGEBACKS (payments release 1)
@@ -165,6 +166,9 @@ const takeBack = async (
     if (tenant.subscriptionTier === 'FREE') return { effect: 'ALREADY_TAKEN_BACK', details: {} };
 
     await subscriptionRepository.endSubscriptionNow(tenant.id, tx);
+    // Round 7b: a plan subscribe or upgrade still PROCESSING is CANCELLED
+    // (its held plan SMS goes with the plan).
+    await fulfilmentRequestService.cancelPlanHolds(tx, tenant.id);
     // On Free at once: the drop rule once committed (Ticket 14, Round 4).
     ctx.after(async () => {
       await seatLockoutService.applySeatDropSafely(tenant.id);

@@ -54,7 +54,7 @@ router.post('/subscribe', requireFeature('payments'), requireTenantAdmin, async 
     const tenantId = requireOwnTenantId(req, res);
     if (!tenantId) return;
     const callbackUrl = frontendUrl('/billing/callback');
-    const result = await subscriptionService.subscribe(tenantId, req.body, callbackUrl);
+    const result = await subscriptionService.subscribe(tenantId, req.body, callbackUrl, (req as AuthenticatedRequest).user.id);
     res.status(200).json({ status: 'ok', data: result });
   } catch (err) { next(err); }
 });
@@ -86,7 +86,7 @@ router.put('/change-tier', requireFeature('payments'), requireTenantAdmin, async
   try {
     const tenantId = requireOwnTenantId(req, res);
     if (!tenantId) return;
-    const result = await subscriptionService.changeTier(tenantId, req.body);
+    const result = await subscriptionService.changeTier(tenantId, req.body, (req as AuthenticatedRequest).user.id);
     res.status(200).json({ status: 'ok', data: result });
   } catch (err) { next(err); }
 });

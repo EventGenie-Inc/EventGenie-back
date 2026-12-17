@@ -3,6 +3,7 @@ import { formatFromHeader, sanitizeDisplayName } from '../../shared/messaging/em
 import { eventSenderAddress, type OutgoingEmail } from '../../shared/messaging/email.engine.js';
 import { frontendUrl } from '../../shared/utils/frontend-url.util.js';
 import { LAUNCH_CONTACT_EMAIL } from '../subscription-tier-config/tier-refusal-wording.util.js';
+import { adminRecipients } from '../../shared/messaging/admin-recipients.util.js';
 
 // ─────────────────────────────────────────
 //  VENDOR SPACE RESTORE EMAILS — account emails, built like the custom
@@ -24,7 +25,11 @@ export const buildVendorRestoreRequestEmail = (input: {
   requesterName: string;
   requesterEmail: string;
   message: string | null;
-}): OutgoingEmail => {
+}): OutgoingEmail | null => {
+  // To the admin addresses (ADMIN_EMAIL, ADMIN_CC_EMAILS in CC); null when
+  // none is set (Round 7b, ticket 17).
+  const recipients = adminRecipients();
+  if (!recipients) return null;
   const subject = `Vendor space restore request from ${sanitizeDisplayName(input.organisationName, 80) || 'an organisation'}`;
   const { html, text } = renderEmail({
     subject,
@@ -38,7 +43,7 @@ export const buildVendorRestoreRequestEmail = (input: {
     ],
     reason: 'You received this because an organisation asked for a vendor space to be restored on e-velope.',
   });
-  return { to: LAUNCH_CONTACT_EMAIL, from: from(), replyTo: input.requesterEmail, subject, html, text };
+  return { to: recipients.to, ...(recipients.cc.length ? { cc: recipients.cc } : {}), from: from(), replyTo: input.requesterEmail, subject, html, text };
 };
 
 // To the person who asked: the super admin's decision, with the note or

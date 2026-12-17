@@ -11,6 +11,7 @@ import {
 import { resolveCreditPeriod, type CreditPeriod, type CreditPeriodTenant } from '../subscription-tier-config/credit-period.util.js';
 import { launchLimitMessage, tierRefusalMessage } from '../subscription-tier-config/tier-refusal-wording.util.js';
 import { messageCreditRepository, type LiveLot, type NewCreditUse } from './message-credit.repository.js';
+import { fulfilmentRequestRepository } from '../fulfilment-request/fulfilment-request.repository.js';
 import {
   CREDIT_REASONS,
   CREDIT_TYPES,
@@ -99,6 +100,16 @@ import {
 //      whose every email fails is given back. The cancellation email never
 //      uses one.
 //    Neither uses email credits.
+//
+//  SMS PROCESSING (Round 7b, fulfilment-request.service.ts): SMS waiting
+//  for Levy to replenish it is shown but never usable, everywhere this
+//  service counts (the balance, quotes, every reservation):
+//    - bought SMS in a PROCESSING request is a held lot (findLiveLots leaves
+//      it out; sumHeldLots counts it as `processing`);
+//    - after a plan subscribe or upgrade still PROCESSING, the plan's SMS
+//      for that credit period is held (`planOnHold`): no plan SMS is usable
+//      until it is fulfilled. Bought SMS already owned stays usable, and the
+//      next period's plan SMS is never held.
 // ─────────────────────────────────────────
 
 type Tx = Prisma.TransactionClient;
@@ -219,18 +230,34 @@ const typeState = async (
   bundles?: BundleState,
   reach = 0
 ): Promise<{ balance: ChannelBalance; bought: BoughtState }> => {
-  const [planUsed, state] = await Promise.all([
+  const sms = type === 'SMS';
+  const [planUsed, state, heldBought, planOnHold] = await Promise.all([
     messageCreditRepository.sumPlanUsed(db, tenantId, type, period.start),
     boughtState(db, tenantId, type, now, bundles),
+    sms ? messageCreditRepository.sumHeldLots(db, tenantId, type) : Promise.resolve(0),
+    sms && allowance !== 0 ? fulfilmentRequestRepository.isPlanSmsHeld(db, tenantId, period.start) : Promise.resolve(false),
   ]);
   const bought = usableBought(type, state, reach);
   const lots = isGuestCapped(type) ? { boughtByGuests: lotsByGuests(state) } : {};
+  // Round 7b: the plan's SMS this period held: shown as processing, none of
+  // it usable (whatever the plan's number, unlimited included).
+  if (planOnHold) {
+    const heldPlan = allowance === null ? 0 : Math.max(0, allowance - planUsed);
+    return {
+      balance: {
+        unlimited: false, planAllowance: allowance, planUsed, planRemaining: 0, bought, available: bought,
+        processing: heldBought + heldPlan, planOnHold: true,
+      },
+      bought: state,
+    };
+  }
+  const processing = sms ? { processing: heldBought, planOnHold: false } : {};
   if (allowance === null) {
-    return { balance: { unlimited: true, planAllowance: null, planUsed, planRemaining: null, bought, available: null, ...lots }, bought: state };
+    return { balance: { unlimited: true, planAllowance: null, planUsed, planRemaining: null, bought, available: null, ...lots, ...processing }, bought: state };
   }
   const planRemaining = Math.max(0, allowance - planUsed);
   return {
-    balance: { unlimited: false, planAllowance: allowance, planUsed, planRemaining, bought, available: planRemaining + bought, ...lots },
+    balance: { unlimited: false, planAllowance: allowance, planUsed, planRemaining, bought, available: planRemaining + bought, ...lots, ...processing },
     bought: state,
   };
 };
@@ -251,7 +278,9 @@ export const allocateCredits = (
 // ── The refusal ────────────────────────────────────────────────────────
 
 const describe = (s: CreditShortage): string =>
-  s.guests
+  s.processing
+    ? `${s.needed} ${TYPE_LABEL[s.type]} (${s.available} left, ${s.missing} missing; more are processing)`
+    : s.guests
     ? `${s.needed} ${TYPE_LABEL[s.type]} for ${s.guests.reach} guests (${s.available} left; your bought ${TYPE_LABEL[s.type].replace('(s)', 's')} ` +
       `cover up to ${s.guests.largestBought} guests, so ${s.guests.moreNeeded} more guests are needed)`
     : `${s.needed} ${TYPE_LABEL[s.type]} (${s.available} left, ${s.missing} missing)`;
@@ -398,7 +427,10 @@ const shortagesFor = async (
     bought[type] = state.bought;
     const { missing } = allocateCredits(n, state.balance);
     if (missing > 0) {
-      shortages.push(shortage(type, n, state.balance.available ?? 0, missing, allowance, guestShortfall(type, state.bought, guests)));
+      const s = shortage(type, n, state.balance.available ?? 0, missing, allowance, guestShortfall(type, state.bought, guests));
+      // Round 7b: SMS waiting to be released.
+      if (state.balance.planOnHold || (state.balance.processing ?? 0) > 0) s.processing = true;
+      shortages.push(s);
     }
   }
   return { shortages, balances, bought };

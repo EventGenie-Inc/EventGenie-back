@@ -159,15 +159,14 @@ export const vendorRestoreService = {
 
     if (!outcome.created) return { request: outcome.request, created: false };
     const { vendorSpace, tenant, requestedBy, ...request } = outcome.request;
-    const sent = await sendEmail(
-      buildVendorRestoreRequestEmail({
-        organisationName: tenant.name,
-        spaceName: vendorSpace.name,
-        requesterName: requestedBy.username,
-        requesterEmail: requestedBy.email,
-        message,
-      })
-    );
+    const email = buildVendorRestoreRequestEmail({
+      organisationName: tenant.name,
+      spaceName: vendorSpace.name,
+      requesterName: requestedBy.username,
+      requesterEmail: requestedBy.email,
+      message,
+    });
+    const sent = email ? await sendEmail(email) : { ok: false as const, reason: 'no admin address (ADMIN_EMAIL) is set' };
     if (!sent.ok) console.error(`[vendor restore] the email for request ${request.id} failed: ${sent.reason}`);
     return { request: { ...request, adminNotified: sent.ok }, created: true };
   },
