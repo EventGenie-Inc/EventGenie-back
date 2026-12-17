@@ -30,14 +30,20 @@ router.get('/ticket-commission', async (_req: Request, res: Response, next: Next
   } catch (err) { next(err); }
 });
 
-// GET /api/config/plans -> { currency, plans: [{ tier, pricesCents, offered }] }
-// for FREE, SPARK, CELEBRATE and ELEVATE (Ticket 14, Round 2b; for the
-// public Pricing page and the subscription pages). No tenant data
-// (subscription-plans-public.ts). Cached for 5 minutes like
-// /ticket-commission: setting Spark's plan codes may take that long to show.
-router.get('/plans', (_req: Request, res: Response) => {
-  res.set('Cache-Control', 'public, max-age=300');
-  res.status(200).json({ status: 'ok', data: getPublicPlans() });
+// GET /api/config/plans -> { currency, plans: [{ tier, pricesCents, offered,
+// maxSmsPerMonth, emailCredits, reminderRoundsPerPeriod,
+// announcementsPerPeriod, maxSeats, maxEvents }] } for FREE, SPARK,
+// CELEBRATE and ELEVATE (Ticket 14, Round 2b; the limits Round 7c, null
+// unlimited; for the public Pricing page and the subscription pages). No
+// tenant data, no custom tiers (subscription-plans-public.ts). Cached for 5
+// minutes like /ticket-commission: setting Spark's plan codes, or a super
+// admin's change to a plan's settings, may take that long to show.
+router.get('/plans', async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const data = await getPublicPlans();
+    res.set('Cache-Control', 'public, max-age=300');
+    res.status(200).json({ status: 'ok', data });
+  } catch (err) { next(err); }
 });
 
 // GET /api/config/credit-prices -> the prices and minimums of extra credits

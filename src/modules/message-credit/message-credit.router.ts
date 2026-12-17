@@ -4,6 +4,7 @@ import { requireEventAdmin } from '../../shared/middleware/role.middleware.js';
 import { type AuthenticatedRequest } from '../../shared/types/common.types.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { messageCreditService } from './message-credit.service.js';
+import { type CreditOverview } from './message-credit.types.js';
 
 // GET /api/credits — the organisation's invitation credits (Ticket 14,
 // Round 5): per channel (email, SMS) the plan's allowance for the period,
@@ -13,6 +14,8 @@ import { messageCreditService } from './message-credit.service.js';
 // open ones only; see registration-email.router.ts). Round 6 adds
 // `reminderRounds` and `announcements`, each in the same shape as a
 // channel (allowance, used, remaining, bought, available, unlimited).
+// Round 7c adds `canBuyCredits` (the caller's, by the purchase routes' own
+// rule), `largestPendingGuests` and `largestEventGuests` (CreditOverview).
 //
 // Tenant admins and event admins (both send invitations) read their own
 // organisation's. A super admin names one: ?tenantId=.
@@ -29,8 +32,8 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
       tenantId = asked;
     }
     if (!tenantId) throw new HttpError(400, 'User has no associated tenant');
-    const balance = await messageCreditService.getBalance(tenantId);
-    res.status(200).json({ status: 'ok', data: balance });
+    const data: CreditOverview = await messageCreditService.getOverview(tenantId, auth.user);
+    res.status(200).json({ status: 'ok', data });
   } catch (err) { next(err); }
 });
 
