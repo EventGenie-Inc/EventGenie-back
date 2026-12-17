@@ -26,7 +26,7 @@ import { withPaymentContext, PAYMENT_TRANSACTION_OPTIONS } from '../payment-webh
 import { type WebhookContext } from '../payment-webhook/payment-webhook.types.js';
 import { type TakeBackResult } from '../payment-adjustment/payment-adjustment.types.js';
 import { CONFIRMABLE_STATUSES } from '../event-pass/event-pass.repository.js';
-import { resolveCreatorUserId } from '../subscription-tier-config/seat-tier-enforcement.util.js';
+import { canBuyCredits } from './credit-buyer.util.js';
 import { messageCreditService } from '../message-credit/message-credit.service.js';
 import { messageCreditRepository } from '../message-credit/message-credit.repository.js';
 import { type ChannelBalance, type CreditType } from '../message-credit/message-credit.types.js';
@@ -97,13 +97,13 @@ interface Buyer {
   tenantId: string | null;
 }
 
-// Tenant admins of the organisation, and its creator whatever their role.
+// Tenant admins of the organisation, and its creator whatever their role
+// (canBuyCredits, the rule GET /api/credits answers `canBuyCredits` with).
 // A super admin has no organisation of its own (400), like every billing
 // route; anyone else 403.
 const assertBuyer = async (user: Buyer): Promise<string> => {
   if (!user.tenantId) throw new HttpError(400, NO_ORGANISATION_MESSAGE);
-  if (user.role === 'TENANT_ADMIN') return user.tenantId;
-  if ((await resolveCreatorUserId(user.tenantId)) === user.id) return user.tenantId;
+  if (await canBuyCredits(user)) return user.tenantId;
   throw new HttpError(403, FORBIDDEN_MESSAGE, CREDITS_PURCHASE_FORBIDDEN);
 };
 

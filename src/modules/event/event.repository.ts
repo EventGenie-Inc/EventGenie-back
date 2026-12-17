@@ -44,6 +44,17 @@ const scopedWhere = (id: string, includeArchived: boolean, tenantId?: string, ev
 
 type Tx = Prisma.TransactionClient;
 
+// THE ACTIVE EVENTS' ids (see countActive below): published, not archived,
+// not finished. `where` narrows further (the tenant; for the event limit,
+// no pass or grant).
+const activeEventIds = async (db: Tx | typeof prisma, where: Prisma.EventWhereInput, now: Date): Promise<string[]> => {
+  const published = await db.event.findMany({
+    where: { ...where, isArchived: false, status: 'PUBLISHED' },
+    select: { id: true, status: true, eventDays: { where: { isArchived: false }, select: { date: true, endTime: true } } },
+  });
+  return published.filter((event) => !isFinished(event, now)).map((event) => event.id);
+};
+
 // Which events a list holds: the live ones (every organiser list), only the
 // archived ones (an organiser's read-only Archived list), or both (the
 // super admin's view of a tenant).
@@ -159,13 +170,16 @@ export const eventRepository = {
   // Pass (`eventPass: null` is permanent, not just while a pass is active:
   // see event-entitlement.util.ts for why expiry grandfathers rather than
   // re-counting), and a granted event (custom tiers, EventGrant).
-  countActive: async (tenantId: string, db: Tx | typeof prisma = prisma, now: Date = new Date()): Promise<number> => {
-    const published = await db.event.findMany({
-      where: { tenantId, isArchived: false, status: 'PUBLISHED', eventPass: null, eventGrantId: null },
-      select: { status: true, eventDays: { where: { isArchived: false }, select: { date: true, endTime: true } } },
-    });
-    return published.filter((event) => !isFinished(event, now)).length;
-  },
+  countActive: async (tenantId: string, db: Tx | typeof prisma = prisma, now: Date = new Date()): Promise<number> =>
+    (await activeEventIds(db, { tenantId, eventPass: null, eventGrantId: null }, now)).length,
+
+  // The organisation's ACTIVE EVENTS by the same rule (published, not
+  // archived, not finished or cancelled; drafts never), Event Pass and
+  // granted events included: for what isn't the event limit (Round 7c,
+  // GET /api/credits' guest counts; credits are always the organisation's,
+  // whatever the event's plan).
+  findActiveIds: (tenantId: string, now: Date = new Date()): Promise<string[]> =>
+    activeEventIds(prisma, { tenantId }, now),
 
   // THE EVENT-LIMIT LOCK: one per tenant, held until the transaction ends.
   // Every path that makes an event active (publishing, restoring an archived

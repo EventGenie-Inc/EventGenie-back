@@ -128,6 +128,23 @@ export interface CreditBalance {
   announcements: ChannelBalance;
 }
 
+// GET /api/credits (Round 7c): the balance, and what the buying screen
+// needs beside it.
+export interface CreditOverview extends CreditBalance {
+  // The caller may buy credits: the purchase routes' own rule
+  // (credit-buyer.util.ts). Always false for a super admin.
+  canBuyCredits: boolean;
+  // Across the organisation's active events (published, not archived, not
+  // finished; Event Pass and granted events included), the most guests on
+  // any one event who were invited (their invitation reached them) and
+  // haven't replied; 0 with no active event. Plus-ones, registrations
+  // awaiting approval and ticket holders are not counted.
+  largestPendingGuests: number;
+  // The most guests on any one active event, replied or not; 0 with none.
+  // Plus-ones and registrations awaiting approval are not counted.
+  largestEventGuests: number;
+}
+
 // One channel of a quote: what an action would need against what there is.
 export interface ChannelQuote {
   needed: number;

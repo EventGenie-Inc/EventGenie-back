@@ -1,6 +1,7 @@
 import { Prisma, type MessageCreditPool, type MessageCreditShortfallResolution } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { type CreditChannel, type CreditType, CREDIT_REASONS } from './message-credit.types.js';
+import { PLACES_FROM_RSVP } from '../ticket-order/buyer-guest-where.util.js';
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
@@ -70,7 +71,46 @@ const sumUsedByLot = async (db: Db, lotIds: string[]): Promise<Map<string, numbe
 
 const REFUNDABLE = { quantity: { gt: 0 }, reason: { not: CREDIT_REASONS.REFUND }, refund: { is: null } } as const;
 
+// Round 7c: a guest an organiser's message can be for. Live, not a plus-one
+// (covered by their host, never contacted) and not a registration awaiting
+// approval (nothing reaches them until approved).
+const MESSAGEABLE_GUEST = { isArchived: false, hostGuestId: null, pendingApproval: false } as const satisfies Prisma.GuestWhereInput;
+
+// ...and invited but not replied: their live invitation reached them and is
+// still PENDING, and their places don't come from a ticket (a ticket holder
+// counts as having accepted, PLACES_FROM_RSVP). Whom a reminder is for.
+const PENDING_GUEST = {
+  ...MESSAGEABLE_GUEST,
+  ...PLACES_FROM_RSVP,
+  invites: { some: { isArchived: false, status: 'PENDING', deliveredAt: { not: null } } },
+} as const satisfies Prisma.GuestWhereInput;
+
+// The most guests matching `where` on any one of `eventIds` (0 for none):
+// a count per event, only the largest read back.
+const largestPerEvent = async (eventIds: string[], where: Prisma.GuestWhereInput): Promise<number> => {
+  if (!eventIds.length) return 0;
+  const [top] = await prisma.guest.groupBy({
+    by: ['eventId'],
+    where: { ...where, eventId: { in: eventIds } },
+    _count: { id: true },
+    orderBy: { _count: { id: 'desc' } },
+    take: 1,
+  });
+  return top?._count.id ?? 0;
+};
+
 export const messageCreditRepository = {
+  // Round 7c, for the buying calculator (GET /api/credits): across the
+  // given events (the organisation's active ones), the most guests who are
+  // invited and haven't replied on any one, and the most guests on any one.
+  largestGuestCounts: async (eventIds: string[]): Promise<{ largestPendingGuests: number; largestEventGuests: number }> => {
+    const [largestPendingGuests, largestEventGuests] = await Promise.all([
+      largestPerEvent(eventIds, PENDING_GUEST),
+      largestPerEvent(eventIds, MESSAGEABLE_GUEST),
+    ]);
+    return { largestPendingGuests, largestEventGuests };
+  },
+
   // The organisation's credit lock: every reservation takes it, inside its
   // own transaction, so two sends of the same organisation (on any events,
   // from any server) count and spend one after the other and can never both

@@ -29,7 +29,10 @@ describe('GET /api/config/plans', () => {
     const res = await get();
     expect(res.status).toBe(200);
     expect(res.headers['cache-control']).toBe('public, max-age=300');
-    expect(res.body).toEqual({
+    // The prices and offers (each plan's limits, Round 7c, are
+    // ticket-14-round-7c-reads.test.ts's).
+    const pricesOnly = res.body.data.plans.map(({ tier, pricesCents, offered }: Record<string, unknown>) => ({ tier, pricesCents, offered }));
+    expect({ status: res.body.status, data: { currency: res.body.data.currency, plans: pricesOnly } }).toEqual({
       status: 'ok',
       data: {
         currency: 'ZAR',
@@ -54,15 +57,17 @@ describe('GET /api/config/plans', () => {
 
     // Plan codes set but a price of 0: not offered.
     SUBSCRIPTION_PRICES_CENTS.SPARK.MONTHLY = 0;
-    expect(await spark()).toEqual({ tier: 'SPARK', pricesCents: { MONTHLY: 0, ANNUAL: 199_000 }, offered: { MONTHLY: false, ANNUAL: true } });
+    expect(await spark()).toMatchObject({ tier: 'SPARK', pricesCents: { MONTHLY: 0, ANNUAL: 199_000 }, offered: { MONTHLY: false, ANNUAL: true } });
   });
 
-  it('every price and offer matches the tenant pricing endpoint; nothing else is in it', async () => {
+  it('every price and offer matches the tenant pricing endpoint; nothing else is in it but the plan\'s limits (Round 7c)', async () => {
     vi.stubEnv('PAYSTACK_PLAN_SPARK_MONTHLY', 'PLN_fake_spark_monthly');
     const data = (await get()).body.data;
     const pricing = subscriptionService.getPricing();
     for (const plan of data.plans) {
-      expect(Object.keys(plan).sort()).toEqual(['offered', 'pricesCents', 'tier']);
+      expect(Object.keys(plan).sort()).toEqual(
+        ['offered', 'pricesCents', 'tier', 'maxSmsPerMonth', 'emailCredits', 'reminderRoundsPerPeriod', 'announcementsPerPeriod', 'maxSeats', 'maxEvents'].sort()
+      );
       expect(plan.pricesCents).toEqual(pricing.prices[plan.tier as keyof typeof pricing.prices]);
       if (plan.tier !== 'FREE') expect(plan.offered).toEqual(pricing.offered[plan.tier as keyof typeof pricing.offered]);
     }
