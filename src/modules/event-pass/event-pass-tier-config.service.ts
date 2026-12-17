@@ -4,7 +4,7 @@ import { HttpError } from '../../shared/errors/http-error.js';
 import { DEFAULT_TICKET_COMMISSION_BPS, parseTicketCommissionBps } from '../../shared/payments/ticket-commission.util.js';
 import { adminAuditService } from '../admin-audit/admin-audit.service.js';
 import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
-import { EVENT_PASS_GRANTED_TIER, EVENT_PASS_GUEST_CAP, EVENT_PASS_PRICES_CENTS, EVENT_PASS_TIER_RANK } from './event-pass-plans.config.js';
+import { EVENT_PASS_GRANTED_TIER, EVENT_PASS_PRICES_CENTS, EVENT_PASS_TIER_RANK } from './event-pass-plans.config.js';
 import { eventPassTierConfigRepository } from './event-pass-tier-config.repository.js';
 
 // ─────────────────────────────────────────
@@ -12,7 +12,8 @@ import { eventPassTierConfigRepository } from './event-pass-tier-config.reposito
 //
 //  GET /api/admin/event-pass-tiers            every pass tier: its own
 //      settings (ticketCommissionBps) and, read only, what is fixed in code
-//      (price, guest number, the standard tier its features come from).
+//      (price, the standard tier its features come from). The guest number
+//      is no longer returned (Ticket 14, Round 7: it limits nothing).
 //  PUT /api/admin/event-pass-tiers/:passTier  { ticketCommissionBps }
 //      0 to 1000 basis points, 422 TICKET_COMMISSION_OUT_OF_RANGE otherwise.
 //      Applies to new checkouts on events with that pass active; an order
@@ -26,7 +27,6 @@ export interface EventPassTierView {
   passTier: EventPassTier;
   ticketCommissionBps: number;
   priceCents: number;
-  guestCap: number;
   featuresFromTier: string;
   updatedAt: Date | null;
 }
@@ -35,7 +35,6 @@ const viewOf = (passTier: EventPassTier, row: EventPassTierConfig | null): Event
   passTier,
   ticketCommissionBps: row?.ticketCommissionBps ?? DEFAULT_TICKET_COMMISSION_BPS,
   priceCents: EVENT_PASS_PRICES_CENTS[passTier],
-  guestCap: EVENT_PASS_GUEST_CAP[passTier],
   featuresFromTier: EVENT_PASS_GRANTED_TIER[passTier],
   updatedAt: row?.updatedAt ?? null,
 });

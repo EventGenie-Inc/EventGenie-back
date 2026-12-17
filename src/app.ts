@@ -75,6 +75,8 @@ import adminConsoleRouter from './modules/admin-console/admin-console.router.js'
 import { auditLogRouter, tenantAuditLogRouter } from './modules/admin-audit/admin-audit.router.js';
 import { customTierRouter, tenantCustomTierRouter } from './modules/custom-tier/custom-tier.router.js';
 import eventPassTierConfigRouter from './modules/event-pass/event-pass-tier-config.router.js';
+import creditPurchaseRouter from './modules/credit-purchase/credit-purchase.router.js';
+import creditPriceSettingsRouter from './modules/credit-purchase/credit-price-settings.router.js';
 import { customTierRequestRouter, adminCustomTierRequestRouter } from './modules/custom-tier/custom-tier-request.router.js';
 import { eventTemplateRouter, eventGrantRouter } from './modules/event-grant/event-grant.router.js';
 import { assertSmsProviderConfigValid } from './shared/messaging/sms-provider.js';
@@ -251,6 +253,7 @@ app.get('/health', (_req: Request, res: Response) => {
 //  /api/config/features (public — which optional features are on)
 //  /api/config/ticket-commission (public — the public plans' ticket commission)
 //  /api/config/plans (public — the standard plans' prices and which are sold)
+//  /api/config/credit-prices (public — the prices of extra credits)
 //
 //  A switched-off feature's routes 404 through requireFeature
 //  (shared/middleware/feature.middleware.ts), applied inside each
@@ -376,6 +379,10 @@ app.use('/api/sms/delivery-reports', smsDeliveryRouter);
 app.use('/api/subscriptions', subscriptionRouter);
 app.use('/api/billing-history', paymentLedgerRouter);
 app.use('/api/event-passes', eventPassSignalRouter);
+// Ticket 14, Round 7: buying extra credits (tenant admins and the creator).
+// Mounted before /api/credits, whose event-admin gate would let event
+// admins this far; the purchase routes check the buyer themselves.
+app.use('/api/credits/purchase', creditPurchaseRouter);
 // Ticket 14, Round 5: the organisation's invitation credits.
 app.use('/api/credits', messageCreditRouter);
 
@@ -437,6 +444,8 @@ app.use('/api/admin/storage', storageAdminRouter);
 app.use('/api/admin/custom-tiers', customTierRouter);
 // Event Pass tiers' own settings (Ticket 9, Round A2): the ticket commission.
 app.use('/api/admin/event-pass-tiers', eventPassTierConfigRouter);
+// Ticket 14, Round 7: the prices and minimums of extra credits.
+app.use('/api/admin/credit-prices', creditPriceSettingsRouter);
 app.use('/api/admin/tenants/:tenantId/custom-tier', tenantCustomTierRouter);
 app.use('/api/admin/tenants/:tenantId/audit-log', tenantAuditLogRouter);
 // Ticket 9, Round B: pause sales, block paid events, restrict.

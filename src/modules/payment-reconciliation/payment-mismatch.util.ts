@@ -17,13 +17,15 @@ export const formatRand = (cents: number | null | undefined, currency = 'ZAR'): 
 // and the daily reconciliation.
 export const isTicketLoss = (actualFeeCents: number, transactionChargeCents: number): boolean => actualFeeCents > transactionChargeCents;
 
-export type PaymentProduct = 'SUBSCRIPTION' | 'EVENT_PASS' | 'SMS_BUNDLE' | 'TICKET';
+export type PaymentProduct = 'SUBSCRIPTION' | 'EVENT_PASS' | 'SMS_BUNDLE' | 'TICKET' | 'CREDITS';
 
 export const PRODUCT_LABEL: Record<PaymentProduct, string> = {
   SUBSCRIPTION: 'subscription',
   EVENT_PASS: 'Event Pass',
   SMS_BUNDLE: 'SMS bundle',
   TICKET: 'ticket',
+  // Ticket 14, Round 7: extra credits (CreditPurchase).
+  CREDITS: 'credits',
 };
 
 // ─────────────────────────────────────────

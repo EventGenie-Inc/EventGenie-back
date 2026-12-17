@@ -329,6 +329,11 @@ enum LedgerEntryType {
   // a stale subscribe checkout paid while the subscription is live).
   // Nothing extra granted; a PaymentMismatch row and an alert to refund it.
   PAYMENT_DUPLICATE
+  // Ticket 14, Round 7: a purchase of extra credits (CreditPurchase), the
+  // organisation's own, one Paystack one-time checkout.
+  CREDIT_PURCHASE_INITIATED
+  CREDIT_PURCHASE_SUCCEEDED
+  CREDIT_PURCHASE_FAILED
 }
 
 // ─────────────────────────────────────────
@@ -502,6 +507,9 @@ model Tenant {
   // Ticket 14, Round 5: invitation credits (MessageCreditUse).
   messageCreditUses       MessageCreditUse[]
   messageCreditShortfalls MessageCreditShortfall[]
+  // Round 7: bought credits.
+  creditPurchases         CreditPurchase[]
+  messageCreditLots       MessageCreditLot[]
   eventAssignments        EventAssignment[]
   teamInvites             TeamInvite[]
   eventFeedback           EventFeedback[]
@@ -1831,6 +1839,10 @@ model MessageCreditUse {
   announcementId  String?
   // A REFUND row: the use it gives back.
   refundOfId      String?           @unique
+  // Round 7: a BOUGHT row's lot (the credits bought in one purchase that it
+  // was taken from). Null on PLAN rows, and on BOUGHT SMS rows taken from the
+  // Event Pass SMS bundles (the Round 5 top-up, which has no lots).
+  lotId           String?
   // The credit period it counts in (its start).
   periodStart     DateTime
   createdAt       DateTime          @default(now())
@@ -1839,12 +1851,103 @@ model MessageCreditUse {
   event    Event?            @relation(fields: [eventId], references: [id], onDelete: Cascade)
   refundOf MessageCreditUse? @relation("MessageCreditRefund", fields: [refundOfId], references: [id])
   refund   MessageCreditUse? @relation("MessageCreditRefund")
+  lot      MessageCreditLot? @relation(fields: [lotId], references: [id])
 
   @@index([tenantId, channel, pool, periodStart])
   @@index([tenantId, creditType, pool, periodStart])
   @@index([emailSendItemId])
   @@index([emailSendId])
   @@index([announcementId])
+  @@index([lotId])
+}
+
+// ─────────────────────────────────────────
+//  BOUGHT CREDITS (Ticket 14, Part E; Round 7)
+//
+//  CreditPriceSettings: the one row of prices and minimums the super admin
+//  edits (id "default"; no row: the defaults below, which are Part E's
+//  numbers). Cents, ZAR.
+//
+//  CreditPurchase: one Paystack one-time checkout for a mix of credits,
+//  the organisation's own (never an event's). `lines` is the priced order
+//  as it was charged (credit-pricing.util.ts), so what is granted never
+//  depends on prices changed later.
+//
+//  MessageCreditLot: what a PAID purchase granted, one row per credit type,
+//  written when the payment is confirmed. A lot's remaining credits are its
+//  quantity minus the ledger rows that name it (refunds included). Reminder
+//  rounds and announcements carry the guest count they were priced for
+//  (guestCap): a send reaching more guests can't use them. A refund or a
+//  lost chargeback sets removedAt: what was unused then is gone
+//  (removedQuantity), what was already used is recorded (usedAtRemoval) and
+//  never taken back.
+// ─────────────────────────────────────────
+model CreditPriceSettings {
+  id                       String   @id @default("default")
+  // SMS: per credit (one SMS part), and per credit for every SMS in an order
+  // of smsVolumeMinQuantity or more.
+  smsUnitCents             Int      @default(150)
+  smsVolumeUnitCents       Int      @default(100)
+  smsVolumeMinQuantity     Int      @default(1000)
+  smsMinQuantity           Int      @default(25)
+  emailUnitCents           Int      @default(20)
+  emailMinQuantity         Int      @default(50)
+  // Reminder round: per guest it may reach; the line's minimum total.
+  reminderRoundGuestCents  Int      @default(10)
+  reminderRoundMinCents    Int      @default(1000)
+  // Announcement pack (5 announcements): per guest per announcement; the
+  // line's minimum total.
+  announcementGuestCents   Int      @default(5)
+  announcementPackMinCents Int      @default(1500)
+  // The whole purchase's minimum total.
+  orderMinCents            Int      @default(2000)
+  updatedById              String?
+  updatedAt                DateTime @updatedAt
+}
+
+model CreditPurchase {
+  id                    String               @id @default(cuid())
+  tenantId              String
+  // Who started it (a tenant admin or the account's creator).
+  createdById           String?
+  amountCents           Int
+  currency              String               @default("ZAR")
+  // The priced lines as charged: [{ type, quantity, guests, unitCents,
+  // totalCents, volumePrice, credits }].
+  lines                 Json
+  paymentRef            String?              @unique
+  paystackTransactionId String?
+  authorizationUrl      String?
+  status                PaymentAttemptStatus @default(PENDING)
+  confirmedAt           DateTime?
+  purchasedAt           DateTime             @default(now())
+
+  tenant Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  lots   MessageCreditLot[]
+
+  @@index([tenantId, status, purchasedAt])
+}
+
+model MessageCreditLot {
+  id              String            @id @default(cuid())
+  tenantId        String
+  purchaseId      String
+  creditType      MessageCreditType
+  quantity        Int
+  // REMINDER_ROUND and ANNOUNCEMENT: the guests one may reach; null for
+  // EMAIL and SMS.
+  guestCap        Int?
+  createdAt       DateTime          @default(now())
+  removedAt       DateTime?
+  removedQuantity Int?
+  usedAtRemoval   Int?
+
+  tenant   Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  purchase CreditPurchase     @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  uses     MessageCreditUse[]
+
+  @@index([tenantId, creditType, removedAt])
+  @@index([purchaseId])
 }
 
 // A message that wasn't sent for want of credits where the action itself

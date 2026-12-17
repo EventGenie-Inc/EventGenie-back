@@ -168,7 +168,7 @@ afterAll(async () => {
 describe('the migration', () => {
   it('is additive: a type, nullable columns, indexes, and the one backfill of creditType from channel', () => {
     const sql = readFileSync('prisma/migrations/20261216172500_ticket_14_round_6_reminders_announcements/migration.sql', 'utf8');
-    const statements = sql.split('\n').filter((l) => l.trim() && !l.trim().startsWith('--'));
+    const statements = sql.split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith('--'));
     for (const line of statements) expect(line).not.toMatch(/\b(DROP|DELETE|TRUNCATE|INSERT|RENAME|ALTER COLUMN|NOT NULL)\b/i);
     const updates = statements.filter((l) => /^\s*UPDATE\b/i.test(l));
     expect(updates).toEqual([`UPDATE "MessageCreditUse" SET "creditType" = "channel"::text::"MessageCreditType" WHERE "creditType" IS NULL;`]);
@@ -361,8 +361,8 @@ describe('refill on the period date, with no carry-over', () => {
 
     const after = await messageCreditService.getBalance(o.tenantId, period.end);
     expect(after.nextRefillAt).toBe(addCalendarMonths(period.end, 1).toISOString());
-    expect(after.reminderRounds).toEqual({ unlimited: false, planAllowance: 2, planUsed: 0, planRemaining: 2, bought: 0, available: 2 });
-    expect(after.announcements).toEqual({ unlimited: false, planAllowance: 3, planUsed: 0, planRemaining: 3, bought: 0, available: 3 });
+    expect(after.reminderRounds).toEqual({ unlimited: false, planAllowance: 2, planUsed: 0, planRemaining: 2, bought: 0, available: 2, boughtByGuests: [] });
+    expect(after.announcements).toEqual({ unlimited: false, planAllowance: 3, planUsed: 0, planRemaining: 3, bought: 0, available: 3, boughtByGuests: [] });
 
     // Spending in the new period: 2 rounds fit, a 3rd doesn't.
     const reserveRounds = (n: number) =>
@@ -388,7 +388,7 @@ describe('unlimited and 0', () => {
     const uses = await usesOf(o.tenantId);
     expect(uses.map((u) => [u.creditType, u.pool])).toEqual([['REMINDER_ROUND', 'PLAN'], ['ANNOUNCEMENT', 'PLAN'], ['ANNOUNCEMENT', 'PLAN']]);
     const balance = await messageCreditService.getBalance(o.tenantId);
-    expect(balance.reminderRounds).toEqual({ unlimited: true, planAllowance: null, planUsed: 1, planRemaining: null, bought: 0, available: null });
+    expect(balance.reminderRounds).toEqual({ unlimited: true, planAllowance: null, planUsed: 1, planRemaining: null, bought: 0, available: null, boughtByGuests: [] });
     expect(balance.announcements).toMatchObject({ unlimited: true, planUsed: 2 });
   }, 60_000);
 });
@@ -650,8 +650,8 @@ describe('the balance and the quotes', () => {
     expect((await announce(o, ev.eventId)).status).toBe(201);
     const res = await request(app).get('/api/credits').set(headersFor(o.admin));
     expect(res.status).toBe(200);
-    expect(res.body.data.reminderRounds).toEqual({ unlimited: false, planAllowance: 2, planUsed: 1, planRemaining: 1, bought: 0, available: 1 });
-    expect(res.body.data.announcements).toEqual({ unlimited: false, planAllowance: 5, planUsed: 2, planRemaining: 3, bought: 0, available: 3 });
+    expect(res.body.data.reminderRounds).toEqual({ unlimited: false, planAllowance: 2, planUsed: 1, planRemaining: 1, bought: 0, available: 1, boughtByGuests: [] });
+    expect(res.body.data.announcements).toEqual({ unlimited: false, planAllowance: 5, planUsed: 2, planRemaining: 3, bought: 0, available: 3, boughtByGuests: [] });
     // A reminder and announcements use no email credits.
     expect(res.body.data.email.planUsed).toBe(0);
   }, 60_000);

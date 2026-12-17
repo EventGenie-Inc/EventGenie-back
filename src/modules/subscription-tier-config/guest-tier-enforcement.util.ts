@@ -9,9 +9,9 @@ import { assertWithinGuestCeiling } from '../guest/guest-ceiling.util.js';
 // ─────────────────────────────────────────
 //  THE PER-EVENT GUEST LIMIT NO LONGER BLOCKS ADDING GUESTS (Ticket 14,
 //  Part C; Round 5). What an organisation pays for is sending (invitation
-//  credits, message-credit.service.ts), never how many guests it adds: the
-//  plan's maxGuestsPerEvent (and an Event Pass's own guest cap) stays as a
-//  setting, shown here as information, but `limit` is always null
+//  credits, message-credit.service.ts), never how many guests it adds. The
+//  plan's maxGuestsPerEvent is no longer a setting at all (Round 7: neither
+//  returned nor accepted; its columns stay until after go-live), and `limit` is always null
 //  (unlimited) so nothing refuses on it: not adding a guest, importing,
 //  restoring, duplicating, a public registration ("full"), nor the
 //  registration cap's setting. The hard 5,000 safety cap, plus-ones included
@@ -29,10 +29,6 @@ export interface GuestLimitInfo {
   // tier's own ('Free trial').
   planName: string;
   plan: ResolvedPlan; // for refusal wording (tierRefusalMessage)
-  // The plan's own maxGuestsPerEvent setting (a granted event's raised by its
-  // grant), before any pass; null = unlimited. Information only: it no
-  // longer limits anything.
-  tenantLimit: number | null;
   passTier: EventPassTier | null; // this event's own pass tier, whether or not it's currently active
   passActive: boolean;
   passCap: number | null; // the pass's advertised cap; only set while the pass is active (information only)
@@ -62,7 +58,6 @@ export const resolveGuestLimit = async (
     tenantTier: plan.tier,
     planName: plan.name,
     plan,
-    tenantLimit: plan.values.maxGuestsPerEvent,
     passTier,
     passActive,
     passCap,

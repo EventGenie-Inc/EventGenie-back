@@ -4,6 +4,7 @@ import { eventPassRepository } from '../event-pass/event-pass.repository.js';
 import { paymentLedgerRepository } from '../payment-ledger/payment-ledger.repository.js';
 import { type OriginalPayment } from './payment-adjustment.types.js';
 import { ticketOrderRepository } from '../ticket-order/ticket-order.repository.js';
+import { creditPurchaseRepository } from '../credit-purchase/credit-purchase.repository.js';
 
 const findNothingGrantedSubscriptionPayment = (keys: OriginalPaymentKeys, tx: Prisma.TransactionClient) => {
   const or: Prisma.PaymentLedgerEntryWhereInput[] = [];
@@ -65,6 +66,22 @@ export const paymentAdjustmentRepository = {
         transactionId: bundle.paystackTransactionId ?? keys.transactionId,
         paidCents: bundle.amountPaidCents,
         currency: bundle.currency,
+        ledgerEntryId: null,
+      };
+    }
+    // Extra credits (Ticket 14, Round 7).
+    const credits = await creditPurchaseRepository.findByPaymentKeys(keys, tx);
+    if (credits) {
+      return {
+        product: 'CREDITS',
+        tenantId: credits.tenantId,
+        eventId: null,
+        relatedType: 'CreditPurchase',
+        relatedId: credits.id,
+        reference: credits.paymentRef,
+        transactionId: credits.paystackTransactionId ?? keys.transactionId,
+        paidCents: credits.amountCents,
+        currency: credits.currency,
         ledgerEntryId: null,
       };
     }

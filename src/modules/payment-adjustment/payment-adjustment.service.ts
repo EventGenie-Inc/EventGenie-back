@@ -17,6 +17,7 @@ import { ticketOrderConfirmService } from '../ticket-order/ticket-order-confirm.
 import { ticketOrderEmails } from '../ticket-order/ticket-order-emails.js';
 import { type OriginalPayment, type TakeBackResult } from './payment-adjustment.types.js';
 import { seatLockoutService } from '../user/seat-lockout.service.js';
+import { creditPurchaseService } from '../credit-purchase/credit-purchase.service.js';
 
 // ─────────────────────────────────────────
 //  REFUNDS, REVERSALS AND CHARGEBACKS (payments release 1)
@@ -35,6 +36,9 @@ import { seatLockoutService } from '../user/seat-lockout.service.js';
 //     otherwise the highest still-paid tier. Nothing of the event is deleted.
 //   SMS bundle refunded: REFUNDED, so its credits stop counting; credits
 //     already sent stay sent, what was left of them is gone.
+//   Extra credits refunded (Ticket 14, Round 7): REFUNDED, and what is left
+//     of the purchase's lots is removed; credits already used stay used
+//     (never taken negative), recorded, and the super admin alerted.
 //   Ticket order refunded (ticket sales Round B): every valid ticket is
 //     voided (its QR stops working, its place freed), the order REFUNDED, the
 //     organisation's admins told. e-velope's commission isn't returned. A
@@ -144,6 +148,10 @@ const takeBack = async (
       effect: 'SMS_CREDITS_REMOVED',
       details: { smsCount: purchase.smsCount, creditsRemoved: remainingBefore - remainingAfter, remainingAfter },
     };
+  }
+
+  if (original.product === 'CREDITS') {
+    return creditPurchaseService.takeBackWithinTransaction(ctx, original.relatedId, status);
   }
 
   if (original.product === 'SUBSCRIPTION') {

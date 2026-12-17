@@ -108,7 +108,11 @@ const chargeCredits = async (
     reason === 'REMINDER'
       ? [
           ...(emails.length
-            ? [{ channel: 'EMAIL' as const, type: 'REMINDER_ROUND' as const, guestId: null, inviteId: null, emailSendItemId: null, emailSendId: sendId }]
+            ? [
+                // Round 7: the guests the round reaches (its emails), for a
+                // bought round's guest cap.
+                { channel: 'EMAIL' as const, type: 'REMINDER_ROUND' as const, guestId: null, inviteId: null, emailSendItemId: null, emailSendId: sendId, guests: emails.length },
+              ]
             : []),
           ...texts,
         ]

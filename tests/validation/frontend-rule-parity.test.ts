@@ -131,7 +131,7 @@ describe('whole numbers: program item duration, ticket quantity', () => {
 });
 
 describe('tier limits', () => {
-  it('all four refuse a decimal or negative with 422; blank sets unlimited', async () => {
+  it('all three refuse a decimal or negative with 422; blank sets unlimited', async () => {
     actingAs = superAdmin;
     // The test database may hold no tier configs (the seed never runs
     // there): make a FREE row for this test if there isn't one, and put
@@ -141,7 +141,6 @@ describe('tier limits', () => {
       existing ?? (await prisma.subscriptionTierConfig.create({ data: { tier: 'FREE', maxEvents: 3, maxGuestsPerEvent: 100, maxSmsPerMonth: 0, maxVendorSpaces: 0 } }));
     const labels = {
       maxEvents: 'Max events',
-      maxGuestsPerEvent: 'Max guests / event',
       maxSmsPerMonth: 'Max SMS / month',
       maxVendorSpaces: 'Max vendor spaces',
     } as const;
@@ -158,6 +157,13 @@ describe('tier limits', () => {
       const blank = await request(app).put('/api/subscription-tiers/FREE').set(superHeaders).send({ maxEvents: '  ' });
       expect(blank.status).toBe(200);
       expect(blank.body.data.maxEvents).toBeNull();
+
+      // Max guests / event is no longer a setting (Ticket 14, Round 7): a value
+      // sent, even an invalid one, is ignored, never saved.
+      const ignored = await request(app).put('/api/subscription-tiers/FREE').set(superHeaders).send({ maxGuestsPerEvent: 1.5 });
+      expect(ignored.status).toBe(200);
+      expect(ignored.body.data).not.toHaveProperty('maxGuestsPerEvent');
+      expect((await prisma.subscriptionTierConfig.findUniqueOrThrow({ where: { tier: 'FREE' } })).maxGuestsPerEvent).toBe(before.maxGuestsPerEvent);
     } finally {
       if (!existing) {
         await prisma.subscriptionTierConfig.delete({ where: { tier: 'FREE' } });

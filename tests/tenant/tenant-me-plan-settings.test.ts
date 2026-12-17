@@ -53,6 +53,10 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+// maxGuestsPerEvent is still a column (written below) but no longer returned
+// (Ticket 14, Round 7).
+const shown = <T extends Record<string, unknown>>({ maxGuestsPerEvent: _gone, ...rest }: T): Omit<T, 'maxGuestsPerEvent'> => rest;
+
 describe('GET /api/tenants/me — planSettings', () => {
   it('changing a setting for FREE changes what /me returns', async () => {
     installFirebaseMock();
@@ -83,7 +87,7 @@ describe('GET /api/tenants/me — planSettings', () => {
       eventCalendarEnabled: false,
     };
     await prisma.subscriptionTierConfig.upsert({ where: { tier: 'FREE' }, create: { tier: 'FREE', ...freeRow }, update: freeRow });
-    expect(await me()).toEqual(freeRow);
+    expect(await me()).toEqual(shown(freeRow));
 
     const switchedOn = {
       maxGuestsPerEvent: 300,
@@ -105,7 +109,7 @@ describe('GET /api/tenants/me — planSettings', () => {
       eventCalendarEnabled: true,
     };
     await prisma.subscriptionTierConfig.update({ where: { tier: 'FREE' }, data: switchedOn });
-    expect(await me()).toEqual({ ...freeRow, ...switchedOn });
+    expect(await me()).toEqual(shown({ ...freeRow, ...switchedOn }));
   }, 60000);
 
   it('with no config row, the same fallback the server enforces with', async () => {
@@ -115,7 +119,6 @@ describe('GET /api/tenants/me — planSettings', () => {
     await onTier('FREE');
     expect(await me()).toEqual({
       maxEvents: null,
-      maxGuestsPerEvent: null,
       maxSmsPerMonth: null,
       maxVendorSpaces: null,
       maxSeats: null,
@@ -165,7 +168,7 @@ describe('GET /api/tenants/me — planSettings', () => {
       expect(settings).not.toHaveProperty(key);
     }
     expect(Object.keys(settings).sort()).toEqual(
-      ['customRsvpFieldsEnabled', 'guestExportEnabled', 'maxEvents', 'maxGuestsPerEvent', 'maxMemoryHubBytesPerEvent', 'memoryHubEnabled', 'maxSeats', 'emailCredits', 'reminderRoundsPerPeriod', 'announcementsPerPeriod'].sort()
+      ['customRsvpFieldsEnabled', 'guestExportEnabled', 'maxEvents', 'maxMemoryHubBytesPerEvent', 'memoryHubEnabled', 'maxSeats', 'emailCredits', 'reminderRoundsPerPeriod', 'announcementsPerPeriod'].sort()
     );
   }, 60000);
 });

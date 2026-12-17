@@ -10,7 +10,7 @@ import {
 } from '../subscription-tier-config/effective-plan.util.js';
 import { resolveCreditPeriod, type CreditPeriod, type CreditPeriodTenant } from '../subscription-tier-config/credit-period.util.js';
 import { launchLimitMessage, tierRefusalMessage } from '../subscription-tier-config/tier-refusal-wording.util.js';
-import { messageCreditRepository, type NewCreditUse } from './message-credit.repository.js';
+import { messageCreditRepository, type LiveLot, type NewCreditUse } from './message-credit.repository.js';
 import {
   CREDIT_REASONS,
   CREDIT_TYPES,
@@ -48,7 +48,17 @@ import {
 //      the upgrade one (CREDITS_NOT_IN_PLAN).
 //
 //  BOUGHT CREDITS: used only once the plan's are gone; they never reset and
-//  don't depend on the plan. Balance = bought − every BOUGHT ledger row.
+//  don't depend on the plan, so they survive plan changes.
+//    - Round 7: credits bought through POST /api/credits/purchase
+//      (credit-purchase.service.ts) are lots (MessageCreditLot), one per
+//      type per paid purchase. Every BOUGHT ledger row names the lot it was
+//      taken from (lotId), so a lot's remaining is its quantity minus its
+//      rows, and a refund removes exactly what is left of its own lots.
+//      Email and SMS are taken oldest first (the SMS bundles' pool below
+//      before any lot). A bought reminder round or announcement covers a
+//      send reaching up to its lot's guest count (guestCap): the smallest
+//      lot that covers it is used; a send larger than every bought one is
+//      refused with how many more guests it needs (shortage.guests).
 //    - SMS: the existing SMS top-up (Event Pass SMS bundles,
 //      EventSmsBundlePurchase, PAID) counts as bought SMS credits: what each
 //      event's bundle has left (bought minus its own texts, sent or queued)
@@ -57,7 +67,7 @@ import {
 //      as before (sms-tier-enforcement.util.ts, never these credits), and the
 //      bundle joins the organisation's bought SMS once the pass has ended.
 //      So no bought SMS is lost and nothing changes for a pass on release.
-//    - EMAIL: none can be bought yet (Round 7 adds them), so 0.
+//      They join the lots above (pool first).
 //
 //  RESERVING: inside the transaction that writes the send record, under the
 //  organisation's credit lock (messageCreditRepository.lockTenantCredits):
@@ -77,7 +87,7 @@ import {
 //  same ledger (MessageCreditUse.creditType REMINDER_ROUND, ANNOUNCEMENT;
 //  channel EMAIL), with the same lock, period, plan-then-bought order and
 //  refusals. The plan's numbers are `reminderRoundsPerPeriod` and
-//  `announcementsPerPeriod`. Bought ones are 0 until Round 7.
+//  `announcementsPerPeriod`. Bought ones: Round 7, above.
 //    - one reminder round is one sending of reminders for one event that
 //      queues at least one email, however many guests it reaches (the
 //      email-send queue, enqueueLocked, reason REMINDER). Its texts use SMS
@@ -155,35 +165,77 @@ const bundleState = async (db: Db, tenantId: string, now: Date): Promise<BundleS
   return state;
 };
 
-// Bought credits of a type the organisation can use now. Only SMS can be
-// bought so far (the bundles); email, rounds and announcements in Round 7.
-const boughtBalance = async (db: Db, tenantId: string, type: CreditType, now: Date, bundles?: BundleState): Promise<number> => {
-  const purchased = type === 'SMS' ? (bundles ?? (await bundleState(db, tenantId, now))).pooled : 0;
-  const used = await messageCreditRepository.sumBoughtUsed(db, tenantId, type);
-  return Math.max(0, purchased - used);
+// Round 7: rounds and announcements are bought for a number of guests: a
+// bought one covers a send reaching up to its lot's guestCap, never more.
+export const isGuestCapped = (type: CreditType): type is 'REMINDER_ROUND' | 'ANNOUNCEMENT' =>
+  type === 'REMINDER_ROUND' || type === 'ANNOUNCEMENT';
+
+// What an organisation has bought of a type and not used:
+//   - pool: SMS only, the Event Pass SMS bundles' remainder (Round 5's
+//     top-up, ended passes) less the bought SMS rows that name no lot;
+//   - lots: each purchase's credits (Round 7), oldest first.
+interface BoughtState {
+  pool: number;
+  lots: LiveLot[];
+}
+
+const boughtState = async (db: Db, tenantId: string, type: CreditType, now: Date, bundles?: BundleState): Promise<BoughtState> => {
+  const lots = await messageCreditRepository.findLiveLots(db, tenantId, type);
+  if (type !== 'SMS') return { pool: 0, lots };
+  const pooled = (bundles ?? (await bundleState(db, tenantId, now))).pooled;
+  const used = await messageCreditRepository.sumUnlottedBoughtUsed(db, tenantId, type);
+  return { pool: Math.max(0, pooled - used), lots };
+};
+
+// The lots a send reaching `reach` guests may use: every lot for email and
+// SMS; for rounds and announcements only those bought for at least `reach`
+// guests. `reach` 0: any.
+const lotsFor = (type: CreditType, state: BoughtState, reach: number): LiveLot[] =>
+  state.lots.filter((lot) => lot.remaining > 0 && (!isGuestCapped(type) || (lot.guestCap ?? 0) >= reach));
+
+const usableBought = (type: CreditType, state: BoughtState, reach: number): number =>
+  state.pool + lotsFor(type, state, reach).reduce((n, lot) => n + lot.remaining, 0);
+
+// Rounds and announcements: what is left per guest count bought, largest
+// first (GET /api/credits).
+const lotsByGuests = (state: BoughtState): { guests: number; remaining: number }[] => {
+  const byCap = new Map<number, number>();
+  for (const lot of state.lots) if (lot.remaining > 0) byCap.set(lot.guestCap ?? 0, (byCap.get(lot.guestCap ?? 0) ?? 0) + lot.remaining);
+  return [...byCap.entries()].sort((a, b) => b[0] - a[0]).map(([guests, remaining]) => ({ guests, remaining }));
 };
 
 // ── One type's state ───────────────────────────────────────────────────
 
-const channelBalance = async (
+// `reach`: the guests the send would reach (rounds and announcements): only
+// bought ones covering that many count in `bought` and `available`. Left
+// out (the balance), every bought one counts.
+const typeState = async (
   db: Db,
   tenantId: string,
   type: CreditType,
   allowance: number | null,
   period: CreditPeriod,
   now: Date,
-  bundles?: BundleState
-): Promise<ChannelBalance> => {
-  const [planUsed, bought] = await Promise.all([
+  bundles?: BundleState,
+  reach = 0
+): Promise<{ balance: ChannelBalance; bought: BoughtState }> => {
+  const [planUsed, state] = await Promise.all([
     messageCreditRepository.sumPlanUsed(db, tenantId, type, period.start),
-    boughtBalance(db, tenantId, type, now, bundles),
+    boughtState(db, tenantId, type, now, bundles),
   ]);
+  const bought = usableBought(type, state, reach);
+  const lots = isGuestCapped(type) ? { boughtByGuests: lotsByGuests(state) } : {};
   if (allowance === null) {
-    return { unlimited: true, planAllowance: null, planUsed, planRemaining: null, bought, available: null };
+    return { balance: { unlimited: true, planAllowance: null, planUsed, planRemaining: null, bought, available: null, ...lots }, bought: state };
   }
   const planRemaining = Math.max(0, allowance - planUsed);
-  return { unlimited: false, planAllowance: allowance, planUsed, planRemaining, bought, available: planRemaining + bought };
+  return {
+    balance: { unlimited: false, planAllowance: allowance, planUsed, planRemaining, bought, available: planRemaining + bought, ...lots },
+    bought: state,
+  };
 };
+
+const channelBalance = async (...args: Parameters<typeof typeState>): Promise<ChannelBalance> => (await typeState(...args)).balance;
 
 // How `needed` credits would be taken: plan first, then bought.
 export const allocateCredits = (
@@ -198,23 +250,47 @@ export const allocateCredits = (
 
 // ── The refusal ────────────────────────────────────────────────────────
 
-const describe = (s: CreditShortage): string => `${s.needed} ${TYPE_LABEL[s.type]} (${s.available} left, ${s.missing} missing)`;
+const describe = (s: CreditShortage): string =>
+  s.guests
+    ? `${s.needed} ${TYPE_LABEL[s.type]} for ${s.guests.reach} guests (${s.available} left; your bought ${TYPE_LABEL[s.type].replace('(s)', 's')} ` +
+      `cover up to ${s.guests.largestBought} guests, so ${s.guests.moreNeeded} more guests are needed)`
+    : `${s.needed} ${TYPE_LABEL[s.type]} (${s.available} left, ${s.missing} missing)`;
 
 // A shortage of one type, as the refusal and the quotes give it.
-const shortage = (type: CreditType, needed: number, available: number, missing: number, allowance: number | null): CreditShortage => ({
+const shortage = (
+  type: CreditType,
+  needed: number,
+  available: number,
+  missing: number,
+  allowance: number | null,
+  guests?: CreditShortage['guests']
+): CreditShortage => ({
   type,
   channel: type,
   needed,
   available,
   missing,
   planAllowance: allowance ?? 0,
+  ...(guests && { guests }),
 });
+
+// Round 7: a round or announcement short only because every bought one
+// left is for fewer guests than this send reaches: how many more it needs.
+const guestShortfall = (type: CreditType, state: BoughtState, reach: number): CreditShortage['guests'] => {
+  if (!isGuestCapped(type)) return undefined;
+  const caps = state.lots.filter((lot) => lot.remaining > 0).map((lot) => lot.guestCap ?? 0);
+  if (!caps.length) return undefined;
+  const largestBought = Math.max(...caps);
+  return largestBought < reach ? { reach, largestBought, moreNeeded: reach - largestBought } : undefined;
+};
 
 export const creditRefusal = (shortages: CreditShortage[], plan: ResolvedPlan): HttpError => {
   const details = { shortages };
   const needs = shortages.map(describe).join(' and ');
-  // A short type the plan has none of: the upgrade message.
-  const notInPlan = shortages.filter((s) => s.planAllowance === 0);
+  // A short type the plan has none of: the upgrade message. Not when bought
+  // ones are left that are only too small for this send (Round 7): those
+  // need more bought, for more guests.
+  const notInPlan = shortages.filter((s) => s.planAllowance === 0 && !s.guests);
   // Fewer guests helps only with per-message credits: a round or an
   // announcement is one however many guests (Round 6).
   const perMessage = shortages.every((s) => s.type === 'EMAIL' || s.type === 'SMS');
@@ -260,6 +336,10 @@ export interface CreditCharge {
   // A reminder round's send; an announcement.
   emailSendId?: string | null;
   announcementId?: string | null;
+  // Round 7: a round or an announcement: the guests it reaches (a bought
+  // one covers up to its own guest count). The round's emails; the
+  // announcement's recipients.
+  guests?: number;
 }
 
 const typeOf = (charge: CreditCharge): CreditType => charge.type ?? charge.channel;
@@ -292,6 +372,8 @@ export const prepareCredits = async (tenantId: string, now: Date = new Date()): 
 };
 
 export type CreditNeeds = Partial<Record<CreditType, number>>;
+// Round 7: the guests a round or an announcement would reach.
+export type CreditReach = Partial<Record<'REMINDER_ROUND' | 'ANNOUNCEMENT', number>>;
 
 // Needed per type, as shortages (empty: it fits).
 const shortagesFor = async (
@@ -300,26 +382,57 @@ const shortagesFor = async (
   plan: ResolvedPlan,
   period: CreditPeriod,
   needed: CreditNeeds,
-  now: Date
-): Promise<{ shortages: CreditShortage[]; balances: Partial<Record<CreditType, ChannelBalance>> }> => {
+  now: Date,
+  reach: CreditReach = {}
+): Promise<{ shortages: CreditShortage[]; balances: Partial<Record<CreditType, ChannelBalance>>; bought: Partial<Record<CreditType, BoughtState>> }> => {
   const shortages: CreditShortage[] = [];
   const balances: Partial<Record<CreditType, ChannelBalance>> = {};
+  const bought: Partial<Record<CreditType, BoughtState>> = {};
   for (const type of CREDIT_TYPES) {
     const n = needed[type] ?? 0;
     if (n === 0) continue;
     const allowance = planAllowance(plan.values, type);
-    const balance = await channelBalance(db, tenant.id, type, allowance, period, now);
-    balances[type] = balance;
-    const { missing } = allocateCredits(n, balance);
-    if (missing > 0) shortages.push(shortage(type, n, balance.available ?? 0, missing, allowance));
+    const guests = isGuestCapped(type) ? (reach[type] ?? 0) : 0;
+    const state = await typeState(db, tenant.id, type, allowance, period, now, undefined, guests);
+    balances[type] = state.balance;
+    bought[type] = state.bought;
+    const { missing } = allocateCredits(n, state.balance);
+    if (missing > 0) {
+      shortages.push(shortage(type, n, state.balance.available ?? 0, missing, allowance, guestShortfall(type, state.bought, guests)));
+    }
   }
-  return { shortages, balances };
+  return { shortages, balances, bought };
 };
 
-const countByType = (charges: CreditCharge[]): CreditNeeds => {
+const countByType = (charges: CreditCharge[]): { needs: CreditNeeds; reach: CreditReach } => {
   const needs: CreditNeeds = {};
-  for (const charge of charges) needs[typeOf(charge)] = (needs[typeOf(charge)] ?? 0) + 1;
-  return needs;
+  const reach: CreditReach = {};
+  for (const charge of charges) {
+    const type = typeOf(charge);
+    needs[type] = (needs[type] ?? 0) + 1;
+    if (isGuestCapped(type)) reach[type] = Math.max(reach[type] ?? 0, charge.guests ?? 0);
+  }
+  return { needs, reach };
+};
+
+// Round 7: which bought credit a charge takes. Email and SMS: the bundle
+// pool first (the oldest bought SMS), then each lot oldest first. A round
+// or an announcement: the lot bought for the fewest guests that still
+// covers this send (then the oldest), so larger ones stay for larger sends.
+// Takes one from what it picks. Undefined: nothing fits (never, once
+// shortagesFor has passed).
+const takeBought = (type: CreditType, state: BoughtState, reach: number): { lotId: string | null } | undefined => {
+  if (!isGuestCapped(type) && state.pool > 0) {
+    state.pool -= 1;
+    return { lotId: null };
+  }
+  const candidates = lotsFor(type, state, reach);
+  const lot = isGuestCapped(type)
+    ? [...candidates].sort((a, b) => (a.guestCap ?? 0) - (b.guestCap ?? 0) || a.createdAt.getTime() - b.createdAt.getTime())[0]
+    : candidates[0];
+  if (!lot) return undefined;
+  lot.remaining -= 1;
+  return { lotId: lot.id };
 };
 
 // THE RESERVATION. Inside the caller's transaction (the one writing the send
@@ -335,7 +448,8 @@ export const reserveLocked = async (tx: Tx, input: ReserveInput): Promise<string
   const plan = input.prepared?.plan ?? (await planForEvent(tenant, event, now));
   const period = resolveCreditPeriod(tenant, now);
 
-  const { shortages, balances } = await shortagesFor(tx, tenant, plan, period, countByType(input.charges), now);
+  const { needs, reach } = countByType(input.charges);
+  const { shortages, balances, bought } = await shortagesFor(tx, tenant, plan, period, needs, now, reach);
   if (shortages.length) throw creditRefusal(shortages, plan);
 
   // Written in the order given (callers map ids back by position).
@@ -349,7 +463,15 @@ export const reserveLocked = async (tx: Tx, input: ReserveInput): Promise<string
     const s = split.get(type)!;
     const pool: MessageCreditPool = s.taken < s.plan ? 'PLAN' : 'BOUGHT';
     s.taken += 1;
+    // A bought credit names the lot it came from (Round 7).
+    let lotId: string | null = null;
+    if (pool === 'BOUGHT') {
+      const taken = takeBought(type, bought[type]!, isGuestCapped(type) ? (charge.guests ?? 0) : 0);
+      if (!taken) throw creditRefusal([shortage(type, 1, 0, 1, planAllowance(plan.values, type))], plan);
+      lotId = taken.lotId;
+    }
     return {
+      lotId,
       tenantId: tenant.id,
       channel: charge.channel,
       creditType: type,
@@ -439,18 +561,23 @@ export const messageCreditService = {
 
   // Would `needed` (per type) for this event fit, and what there is (a
   // quote; nothing written, no lock: the send itself decides).
+  // `reach` (Round 7): the guests a round or announcement would reach; the
+  // balances then count only the bought ones covering that many, as the send
+  // would.
   check: async (
     tenantId: string,
     event: { id: string },
     needed: CreditNeeds,
-    now: Date = new Date()
+    now: Date = new Date(),
+    reach: CreditReach = {}
   ): Promise<{ shortages: CreditShortage[]; balances: Record<CreditType, ChannelBalance>; plan: ResolvedPlan }> => {
     const tenant = await loadTenant(tenantId);
     const plan = await planForEvent(tenant, event, now);
     const period = resolveCreditPeriod(tenant, now);
-    const { shortages } = await shortagesFor(prisma, tenant, plan, period, needed, now);
+    const { shortages } = await shortagesFor(prisma, tenant, plan, period, needed, now, reach);
     const bundles = await bundleState(prisma, tenant.id, now);
-    const balanceOf = (type: CreditType) => channelBalance(prisma, tenant.id, type, planAllowance(plan.values, type), period, now, bundles);
+    const balanceOf = (type: CreditType) =>
+      channelBalance(prisma, tenant.id, type, planAllowance(plan.values, type), period, now, bundles, isGuestCapped(type) ? (reach[type] ?? 0) : 0);
     const [EMAIL, SMS, REMINDER_ROUND, ANNOUNCEMENT] = await Promise.all(CREDIT_TYPES.map(balanceOf));
     return { shortages, balances: { EMAIL: EMAIL!, SMS: SMS!, REMINDER_ROUND: REMINDER_ROUND!, ANNOUNCEMENT: ANNOUNCEMENT! }, plan };
   },
@@ -517,6 +644,7 @@ export const messageCreditService = {
         guestId: first.guestId,
         inviteId: first.inviteId,
         emailSendItemId,
+        lotId: first.lotId,
         periodStart: first.periodStart,
       },
     ]);

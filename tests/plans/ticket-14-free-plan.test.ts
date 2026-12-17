@@ -309,8 +309,8 @@ describe('the SPARK row, unused by default', () => {
   const tenantIds: string[] = [];
   beforeAll(async () => {
     restore = await saveTierConfigs(['FREE', 'SPARK']);
-    await writeTierConfig('FREE', { maxEvents: 2, maxGuestsPerEvent: 21 });
-    await writeTierConfig('SPARK', { maxEvents: 8, maxGuestsPerEvent: 88 });
+    await writeTierConfig('FREE', { maxEvents: 2 });
+    await writeTierConfig('SPARK', { maxEvents: 8 });
   });
   afterAll(async () => {
     await prisma.tenant.deleteMany({ where: { id: { in: tenantIds } } });
@@ -325,7 +325,7 @@ describe('the SPARK row, unused by default', () => {
     expect(tenant.subscriptionTier).toBe('FREE');
     const plan = await resolveTenantPlan(tenant);
     expect(plan.name).toBe('FREE');
-    expect(plan.values).toMatchObject({ maxEvents: 2, maxGuestsPerEvent: 21 });
+    expect(plan.values).toMatchObject({ maxEvents: 2 });
   });
 
   it('without a row, Spark defaults as Free does (it starts as Free’s copy)', () => {

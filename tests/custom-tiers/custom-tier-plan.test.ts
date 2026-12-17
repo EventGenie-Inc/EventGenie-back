@@ -96,7 +96,10 @@ describe('a tenant on a custom tier gets its limits everywhere', () => {
     expect(plan.name).toBe(trialName);
     expect(plan.tier).toBeNull();
     expect(plan.customTier).toMatchObject({ id: trialId, name: trialName, endsAt: null });
-    expect(plan.values).toMatchObject(TRIAL_VALUES);
+    const { maxGuestsPerEvent: _gone, ...trialSettings } = TRIAL_VALUES;
+    expect(plan.values).toMatchObject(trialSettings);
+    // maxGuestsPerEvent is no longer returned (Ticket 14, Round 7).
+    expect(plan.values).not.toHaveProperty('maxGuestsPerEvent');
   });
 
   it('GET /api/tenants/me: planSettings are the custom tier\'s, with its name; subscriptionTier stays the billing tier', async () => {
@@ -106,7 +109,6 @@ describe('a tenant on a custom tier gets its limits everywhere', () => {
     expect(res.body.data.customTier).toMatchObject({ id: trialId, name: trialName, endsAt: null });
     expect(res.body.data.planSettings).toMatchObject({
       maxEvents: 2,
-      maxGuestsPerEvent: 400,
       memoryHubEnabled: true,
       guestExportEnabled: true,
       publicEventsEnabled: true,
@@ -153,7 +155,8 @@ describe('a tenant on a custom tier gets its limits everywhere', () => {
     const event = await eventOf(customTenantId, customAdmin.id);
     const guests = await resolveGuestLimit(event);
     // The custom tier's own number (Ticket 14, Round 5: shown, never a limit).
-    expect(guests).toMatchObject({ limit: null, tenantLimit: 400, tenantTier: null, planName: trialName });
+    expect(guests).toMatchObject({ limit: null, tenantTier: null, planName: trialName });
+    expect(guests).not.toHaveProperty('tenantLimit');
     await expect(assertGuestsCreatable(event, 3)).resolves.toBeUndefined(); // Free: 2
     await expect(assertGuestExportEnabled(event)).resolves.toBeUndefined();
     await expect(assertMemoryHubAccessible(event)).resolves.toBeUndefined();
@@ -190,14 +193,14 @@ describe('after the end date the tenant is back on Free', () => {
     expect(refused.message).toBe('The Free plan only supports private events. Upgrade your plan to make this event public.');
     const me = await request(app).get('/api/tenants/me').set(headersFor(admin));
     expect(me.body.data.customTier).toBeNull();
-    expect(me.body.data.planSettings).toMatchObject({ maxEvents: 1, maxGuestsPerEvent: 2, publicEventsEnabled: false, memoryHubEnabled: false });
+    expect(me.body.data.planSettings).toMatchObject({ maxEvents: 1, publicEventsEnabled: false, memoryHubEnabled: false });
   });
 });
 
 describe('a custom tier and an Event Pass: per setting, the more generous wins', () => {
   it("the trial's own guest number (400) and a Small pass's 50 are both shown; neither limits (Ticket 14, Round 5)", async () => {
     const event = await eventOf(customTenantId, customAdmin.id, { pass: 'SMALL' });
-    expect(await resolveGuestLimit(event)).toMatchObject({ limit: null, tenantLimit: 400, passCap: 50, boundByPass: false });
+    expect(await resolveGuestLimit(event)).toMatchObject({ limit: null, passCap: 50, boundByPass: false });
   });
 
   it("a Large pass's unlimited Memory Hub (Elevate) beats the trial's 1000 bytes; the trial keeps its own priority placement", async () => {
@@ -222,7 +225,7 @@ describe('a tenant on a standard tier is unaffected', () => {
     const { tenantId } = await standardTenant('FREE');
     const plan = await resolveTenantPlan(await reload(tenantId));
     expect(plan).toMatchObject({ name: 'FREE', tier: 'FREE', customTier: null });
-    expect(plan.values).toMatchObject({ maxEvents: 1, maxGuestsPerEvent: 2, publicEventsEnabled: false, smsEnabled: false });
+    expect(plan.values).toMatchObject({ maxEvents: 1, publicEventsEnabled: false, smsEnabled: false });
     const refused = await refusal(() => assertEventCreatable(tenantId, { hasCustomRsvpFields: true }));
     expect(refused.message).toBe('The Free plan does not support additional fields. Upgrade your plan to add them.');
   });
@@ -241,7 +244,7 @@ describe('a tenant on a standard tier is unaffected', () => {
     const plan = await resolveEventPlan(await reload(tenantId), event);
     expect(plan.name).toBe('CELEBRATE');
     expect(plan.values.vendorPriorityPlacement).toBe(true);
-    expect(await resolveGuestLimit(event)).toMatchObject({ limit: null, tenantLimit: 300 });
+    expect(await resolveGuestLimit(event)).toMatchObject({ limit: null });
   });
 
   it('GET /api/tenants/me on Celebrate: customTier null, Celebrate\'s settings', async () => {
@@ -249,6 +252,7 @@ describe('a tenant on a standard tier is unaffected', () => {
     const res = await request(app).get('/api/tenants/me').set(headersFor(admin));
     expect(res.body.data.customTier).toBeNull();
     expect(res.body.data.subscriptionTier).toBe('CELEBRATE');
-    expect(res.body.data.planSettings).toMatchObject({ maxEvents: 5, maxGuestsPerEvent: 300, smsEnabled: true, memoryHubEnabled: true });
+    expect(res.body.data.planSettings).toMatchObject({ maxEvents: 5, smsEnabled: true, memoryHubEnabled: true });
+    expect(res.body.data.planSettings).not.toHaveProperty('maxGuestsPerEvent');
   });
 });

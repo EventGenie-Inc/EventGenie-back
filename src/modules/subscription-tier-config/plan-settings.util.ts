@@ -28,7 +28,8 @@ import { documentLimitsFromConfig } from '../guest-document/guest-document-allow
 
 export interface PlanSettings {
   maxEvents: number | null; // null = unlimited
-  maxGuestsPerEvent: number | null;
+  // maxGuestsPerEvent: gone (Ticket 14, Round 7); it limited nothing since
+  // Round 5.
   maxSmsPerMonth?: number | null;
   maxVendorSpaces?: number | null;
   maxMemoryHubBytesPerEvent: number | null;
@@ -104,7 +105,6 @@ const SETTING_FEATURE: Record<FeatureSettingKey, FeatureName> = {
 export const planSettingsFromValues = (values: PlanValues): PlanSettings => {
   const settings: PlanSettings = {
     maxEvents: values.maxEvents,
-    maxGuestsPerEvent: values.maxGuestsPerEvent,
     maxSmsPerMonth: values.maxSmsPerMonth,
     maxVendorSpaces: values.maxVendorSpaces,
     maxMemoryHubBytesPerEvent: values.maxMemoryHubBytesPerEvent,

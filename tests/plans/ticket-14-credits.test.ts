@@ -319,6 +319,9 @@ describe('every send path uses one credit', () => {
       'src/modules/announcement/announcement.service.ts',
       'src/modules/reminder-schedule/reminder-schedule.service.ts',
       'src/modules/reminder-schedule/reminder-schedule.worker.ts',
+      // Round 7: bought credits (the quote's "after this purchase", and a
+      // refund taking back what is unused).
+      'src/modules/credit-purchase/credit-purchase.service.ts',
     ].sort());
   });
 });
@@ -724,8 +727,8 @@ describe('GET /api/credits', () => {
       sms: { unlimited: false, planAllowance: 4, planUsed: 1, planRemaining: 3, bought: 3, available: 6, eventBundles: [] },
       registrationEmailsSkipped: 0,
       // Round 6 (the custom tier fixture leaves both unlimited).
-      reminderRounds: { unlimited: true, planAllowance: null, planUsed: 0, planRemaining: null, bought: 0, available: null },
-      announcements: { unlimited: true, planAllowance: null, planUsed: 0, planRemaining: null, bought: 0, available: null },
+      reminderRounds: { unlimited: true, planAllowance: null, planUsed: 0, planRemaining: null, bought: 0, available: null, boughtByGuests: [] },
+      announcements: { unlimited: true, planAllowance: null, planUsed: 0, planRemaining: null, bought: 0, available: null, boughtByGuests: [] },
     });
   }, 60_000);
 

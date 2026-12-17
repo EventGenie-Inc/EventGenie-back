@@ -58,6 +58,11 @@ export interface CreditShortage {
   missing: number;
   // The plan's own number for the period (0 for CREDITS_NOT_IN_PLAN).
   planAllowance: number;
+  // Round 7, REMINDER_ROUND and ANNOUNCEMENT only: present when bought ones
+  // are left but every one was bought for fewer guests than this send
+  // reaches. `reach`: the guests it reaches; `largestBought`: the most any
+  // bought one left covers; `moreNeeded`: reach − largestBought.
+  guests?: { reach: number; largestBought: number; moreNeeded: number };
 }
 
 export interface CreditRefusalDetails {
@@ -75,10 +80,15 @@ export interface ChannelBalance {
   planUsed: number;
   // Plan credits left this period; null when unlimited.
   planRemaining: number | null;
-  // Bought credits left (never reset).
+  // Bought credits left (never reset). Rounds and announcements in a quote:
+  // only the bought ones covering the send's guests.
   bought: number;
   // What a send can use now: planRemaining + bought; null when unlimited.
   available: number | null;
+  // Round 7, reminder rounds and announcements only: what is left of the
+  // bought ones per guest count they were bought for, largest first. One
+  // covers a send reaching up to `guests`.
+  boughtByGuests?: { guests: number; remaining: number }[];
 }
 
 export interface CreditBalance {
@@ -101,7 +111,7 @@ export interface CreditBalance {
   registrationEmailsSkipped: number;
   // Round 6: reminder rounds (one per sending of reminders for an event,
   // however many guests) and announcements (one per announcement), per
-  // period like the credits. Bought ones come in Round 7 (0 until then).
+  // period like the credits. Bought ones: Round 7 (boughtByGuests).
   reminderRounds: ChannelBalance;
   announcements: ChannelBalance;
 }
