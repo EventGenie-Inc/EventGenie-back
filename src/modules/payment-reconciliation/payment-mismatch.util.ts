@@ -17,7 +17,7 @@ export const formatRand = (cents: number | null | undefined, currency = 'ZAR'): 
 // and the daily reconciliation.
 export const isTicketLoss = (actualFeeCents: number, transactionChargeCents: number): boolean => actualFeeCents > transactionChargeCents;
 
-export type PaymentProduct = 'SUBSCRIPTION' | 'EVENT_PASS' | 'SMS_BUNDLE' | 'TICKET' | 'CREDITS';
+export type PaymentProduct = 'SUBSCRIPTION' | 'EVENT_PASS' | 'SMS_BUNDLE' | 'TICKET' | 'CREDITS' | 'ONCE_OFF';
 
 export const PRODUCT_LABEL: Record<PaymentProduct, string> = {
   SUBSCRIPTION: 'subscription',
@@ -26,6 +26,8 @@ export const PRODUCT_LABEL: Record<PaymentProduct, string> = {
   TICKET: 'ticket',
   // Ticket 14, Round 7: extra credits (CreditPurchase).
   CREDITS: 'credits',
+  // Ticket 14, Round 8: a once-off plan (OnceOffPurchase).
+  ONCE_OFF: 'once-off plan',
 };
 
 // ─────────────────────────────────────────
@@ -184,6 +186,90 @@ export const recordDuplicatePayment = async (
         `Amount: ${formatRand(input.amountCents, input.currency)}`,
         `Tenant: ${input.tenantId ?? 'unknown'}`,
         ...(input.eventId ? [`Event: ${input.eventId}`] : []),
+      ],
+    });
+  });
+};
+
+// ─────────────────────────────────────────
+//  PAID, BUT NO LONGER GRANTABLE (Ticket 14, Round 8)
+//
+//  A once-off checked at checkout, then paid when the organisation could no
+//  longer have it (a higher once-off or plan by then, or a custom tier).
+//  Nothing is granted. Recorded like a wrong amount (the customer's billing
+//  history shows "Payment under review"): a PAYMENT_AMOUNT_MISMATCH ledger
+//  row with reason NOT_GRANTED (the amount was right), a NOT_GRANTED
+//  PaymentMismatch, and an alert after commit asking for a refund. The
+//  caller marks its purchase UNDER_REVIEW, which makes a redelivery a no-op.
+// ─────────────────────────────────────────
+export const recordUngrantedPayment = async (
+  ctx: Pick<WebhookContext, 'tx' | 'payload' | 'after'>,
+  input: {
+    product: PaymentProduct;
+    reference: string | null;
+    transactionId: string | null;
+    tenantId: string;
+    relatedType: string;
+    relatedId: string;
+    amountCents: number;
+    currency: string;
+    occurredAt?: Date;
+    // Why it could not be granted, for the super admin.
+    reason: string;
+  }
+): Promise<void> => {
+  await paymentLedgerRepository.create(
+    {
+      type: 'PAYMENT_AMOUNT_MISMATCH',
+      amountCents: input.amountCents,
+      currency: input.currency,
+      tenantId: input.tenantId,
+      eventId: null,
+      paystackReference: input.reference,
+      paystackTransactionId: input.transactionId,
+      relatedType: input.relatedType,
+      relatedId: input.relatedId,
+      ...(input.occurredAt && { occurredAt: input.occurredAt }),
+      payload: {
+        product: input.product,
+        reason: 'NOT_GRANTED',
+        detail: input.reason,
+        expectedCents: input.amountCents,
+        expectedCurrency: input.currency,
+        actualCents: input.amountCents,
+        actualCurrency: input.currency,
+        provider: ctx.payload,
+      } as unknown as Prisma.InputJsonValue,
+    },
+    ctx.tx
+  );
+  await paymentReconciliationRepository.createMismatch(
+    {
+      source: 'WEBHOOK',
+      kind: 'NOT_GRANTED',
+      paystackReference: input.reference,
+      paystackTransactionId: input.transactionId,
+      tenantId: input.tenantId,
+      eventId: null,
+      expectedAmountCents: input.amountCents,
+      actualAmountCents: input.amountCents,
+      currency: input.currency,
+      details: { product: input.product, reason: input.reason, relatedType: input.relatedType, relatedId: input.relatedId },
+    },
+    ctx.tx
+  );
+  ctx.after(async () => {
+    await paymentAlertService.send({
+      kind: 'REFUND',
+      subject: `A ${PRODUCT_LABEL[input.product]} was paid for but could not be granted`,
+      lines: [
+        `${input.reason} Nothing was granted.`,
+        "Refund it from Paystack's dashboard (Transactions → the payment → Refund).",
+      ],
+      facts: [
+        `Reference: ${input.reference ?? 'none'}`,
+        `Amount: ${formatRand(input.amountCents, input.currency)}`,
+        `Tenant: ${input.tenantId}`,
       ],
     });
   });

@@ -65,9 +65,12 @@ export const NO_ORGANISATION_MESSAGE = "Your account isn't part of an organisati
 //                       it is still being set up, and for a plan change)
 //    credits            CREDITS only (Ticket 14, Round 7): the priced lines
 //                       of the pending order
+//    onceOffTier        ONCE_OFF only (Ticket 14, Round 8): the tier of the
+//                       pending once-off
 // ─────────────────────────────────────────
 export interface PendingPurchaseDetails {
-  product: 'EVENT_PASS' | 'SMS_BUNDLE' | 'SUBSCRIPTION' | 'CREDITS';
+  product: 'EVENT_PASS' | 'SMS_BUNDLE' | 'SUBSCRIPTION' | 'CREDITS' | 'ONCE_OFF';
+  onceOffTier?: string;
   purchaseId: string | null;
   passTier: string | null;
   smsCount: number | null;

@@ -1,3 +1,4 @@
+import { reopenEventPassSales } from '../helpers/event-pass-sales.js';
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import jwt from 'jsonwebtoken';
@@ -82,6 +83,8 @@ afterAll(async () => {
 }, 60000);
 
 beforeEach(() => {
+  // Checkouts started before Event Passes were retired (Round 8).
+  reopenEventPassSales();
   vi.stubEnv('FEATURES_DISABLED', 'ticketing');
   mockInitializeTransaction.mockReset();
   mockVerifyIdToken.mockImplementation(async (token: string) => {

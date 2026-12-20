@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 import request from 'supertest';
 import jwt from 'jsonwebtoken';
 import { randomUUID } from 'crypto';
 import app from '../../src/app.js';
 import { mockVerifyIdToken } from '../setup.js';
+import { reopenEventPassSales } from '../helpers/event-pass-sales.js';
 import {
   createTestTenant,
   deleteTestTenant,
@@ -230,6 +231,16 @@ describe('program item: a day is required on a multi-day event', () => {
 });
 
 describe('SMS credit purchase: 1 to 5000', () => {
+  // SMS bundles are retired (Round 8); the form's rule is still checked for
+  // a checkout started before.
+  let reopened: ReturnType<typeof reopenEventPassSales>;
+  beforeEach(() => {
+    reopened = reopenEventPassSales();
+  });
+  afterEach(() => {
+    reopened.mockRestore();
+  });
+
   it('outside the range, or not whole, is 422 before anything else is looked at', async () => {
     for (const smsCount of [0, 5001, 10.5, '100']) {
       const res = await post('/pass/sms-bundle/purchase', { smsCount });

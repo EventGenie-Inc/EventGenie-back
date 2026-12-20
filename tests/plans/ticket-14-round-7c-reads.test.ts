@@ -96,7 +96,8 @@ describe('GET /api/config/plans: each plan\'s limits', () => {
     expect(signedIn.body).toEqual(anonymous.body);
     expect(anonymous.body.data.plans.map((p: { tier: string }) => p.tier)).toEqual(['FREE', 'SPARK', 'CELEBRATE', 'ELEVATE']);
     for (const plan of anonymous.body.data.plans) {
-      expect(Object.keys(plan).sort()).toEqual(['offered', 'pricesCents', 'tier', ...LIMIT_KEYS].sort());
+      // onceOffPriceCents: Round 8.
+      expect(Object.keys(plan).sort()).toEqual(['offered', 'pricesCents', 'onceOffPriceCents', 'tier', ...LIMIT_KEYS].sort());
     }
     expect(JSON.stringify(anonymous.body)).not.toContain('777');
   });

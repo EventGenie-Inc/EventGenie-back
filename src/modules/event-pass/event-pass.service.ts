@@ -49,6 +49,30 @@ const generateSmsBundleReference = (): string => `smsb_${crypto.randomBytes(16).
 
 export const EVENT_PASS_TIER_UNKNOWN = 'EVENT_PASS_TIER_UNKNOWN';
 
+// ─────────────────────────────────────────
+//  RETIRED (Ticket 14, Round 8, Part D): once-off plans replace Event Passes
+//  (once-off.service.ts). No new pass, upgrade or SMS bundle is sold: 410
+//  EVENT_PASS_RETIRED / SMS_BUNDLE_RETIRED, before anything is read or
+//  saved. Passes already bought keep working until their event ends
+//  (event-entitlement.util.ts, unchanged), and their payments still
+//  confirm, reconcile, sweep and refund as before (a checkout started
+//  before the retirement can still be paid). The pass settings table stays,
+//  unused for sales.
+// ─────────────────────────────────────────
+export const EVENT_PASS_RETIRED = 'EVENT_PASS_RETIRED';
+export const SMS_BUNDLE_RETIRED = 'SMS_BUNDLE_RETIRED';
+
+// An object, so the tests of those older checkouts can start one the old
+// way (tests/helpers/event-pass-sales.ts spies on it).
+export const eventPassRetirement = {
+  assertOpen: (what: 'pass' | 'bundle'): void => {
+    if (what === 'pass') {
+      throw new HttpError(410, 'Event Passes are no longer sold. A once-off plan on the Subscriptions page covers your whole organisation for 30 days.', EVENT_PASS_RETIRED);
+    }
+    throw new HttpError(410, 'SMS bundles are no longer sold. Buy SMS credits for your organisation instead.', SMS_BUNDLE_RETIRED);
+  },
+};
+
 const TIER_LABEL: Record<EventPassTier, string> = { SMALL: 'Small', STANDARD: 'Standard', LARGE: 'Large' };
 
 // A pass tier from the request body: one of the three, or 422 before
@@ -205,6 +229,7 @@ export const eventPassService = {
     dto: PurchaseEventPassDto,
     callbackUrl: string
   ): Promise<PassCheckoutResult> => {
+    eventPassRetirement.assertOpen('pass');
     const passTier = parsePassTier(dto);
     const event = await eventService.getById(eventId, role, tenantId); // 404s cross-tenant
     const tenant = await tenantRepository.findById(event.tenantId);
@@ -329,6 +354,7 @@ export const eventPassService = {
     dto: PurchaseSmsBundleDto,
     callbackUrl: string
   ): Promise<PassCheckoutResult> => {
+    eventPassRetirement.assertOpen('bundle');
     // 422 with the purchase form's own words (sms-bundle-purchase.ts on the
     // frontend, 1 to 5000).
     if (

@@ -66,12 +66,13 @@ describe('GET /api/config/plans', () => {
     const pricing = subscriptionService.getPricing();
     for (const plan of data.plans) {
       expect(Object.keys(plan).sort()).toEqual(
-        ['offered', 'pricesCents', 'tier', 'maxSmsPerMonth', 'emailCredits', 'reminderRoundsPerPeriod', 'announcementsPerPeriod', 'maxSeats', 'maxEvents'].sort()
+        // onceOffPriceCents: Round 8 (ticket-14-once-offs.test.ts).
+        ['offered', 'pricesCents', 'onceOffPriceCents', 'tier', 'maxSmsPerMonth', 'emailCredits', 'reminderRoundsPerPeriod', 'announcementsPerPeriod', 'maxSeats', 'maxEvents'].sort()
       );
       expect(plan.pricesCents).toEqual(pricing.prices[plan.tier as keyof typeof pricing.prices]);
       if (plan.tier !== 'FREE') expect(plan.offered).toEqual(pricing.offered[plan.tier as keyof typeof pricing.offered]);
     }
-    expect(Object.keys(data).sort()).toEqual(['currency', 'plans']);
+    expect(Object.keys(data).sort()).toEqual(['currency', 'onceOffDays', 'plans']);
   });
 
   it('a signed-in or bogus Authorization header changes nothing: the same answer for everyone', async () => {

@@ -1,5 +1,5 @@
 import { type SubscriptionPeriod, type SubscriptionTier } from '@prisma/client';
-import { SUBSCRIPTION_PRICES_CENTS, isPaidTier, isPlanOffered } from './subscription-plans.config.js';
+import { ONCE_OFF_DAYS, ONCE_OFF_PRICES_CENTS, SUBSCRIPTION_PRICES_CENTS, isPaidTier, isPlanOffered } from './subscription-plans.config.js';
 import { resolveStandardPlan, type PlanLimitKey } from '../subscription-tier-config/effective-plan.util.js';
 
 // ─────────────────────────────────────────
@@ -19,6 +19,11 @@ import { resolveStandardPlan, type PlanLimitKey } from '../subscription-tier-con
 //  plan's own settings resolve them (resolveStandardPlan, the tier's
 //  SubscriptionTierConfig row, read as enforcement reads it): null is
 //  unlimited, 0 none. Only these: a plan's other settings stay out.
+//
+//  Round 8: each plan's once-off price (onceOffPriceCents: 30 days of the
+//  plan for a one-time payment, ONCE_OFF_PRICES_CENTS; null for Free, which
+//  is never bought), and onceOffDays at the top. Whether a given
+//  organisation may buy one is GET /api/once-offs's to say.
 // ─────────────────────────────────────────
 
 export const PUBLIC_PLAN_ORDER: SubscriptionTier[] = ['FREE', 'SPARK', 'CELEBRATE', 'ELEVATE'];
@@ -38,10 +43,12 @@ export type PublicPlanDto = {
   tier: SubscriptionTier;
   pricesCents: Record<SubscriptionPeriod, number>;
   offered: Record<SubscriptionPeriod, boolean>;
+  onceOffPriceCents: number | null;
 } & Record<PublicPlanLimitKey, number | null>;
 
 export interface PublicPlansDto {
   currency: 'ZAR';
+  onceOffDays: number;
   plans: PublicPlanDto[];
 }
 
@@ -55,11 +62,13 @@ const publicPlan = async (tier: SubscriptionTier): Promise<PublicPlanDto> => {
     tier,
     pricesCents: { MONTHLY: SUBSCRIPTION_PRICES_CENTS[tier].MONTHLY, ANNUAL: SUBSCRIPTION_PRICES_CENTS[tier].ANNUAL },
     offered: { MONTHLY: offeredFor(tier, 'MONTHLY'), ANNUAL: offeredFor(tier, 'ANNUAL') },
+    onceOffPriceCents: isPaidTier(tier) ? ONCE_OFF_PRICES_CENTS[tier] : null,
     ...limits,
   };
 };
 
 export const getPublicPlans = async (): Promise<PublicPlansDto> => ({
   currency: 'ZAR',
+  onceOffDays: ONCE_OFF_DAYS,
   plans: await Promise.all(PUBLIC_PLAN_ORDER.map(publicPlan)),
 });

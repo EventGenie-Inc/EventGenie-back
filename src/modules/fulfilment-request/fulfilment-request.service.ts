@@ -6,7 +6,7 @@ import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
 import { type WebhookContext } from '../payment-webhook/payment-webhook.types.js';
 import { fulfilmentRequestRepository } from './fulfilment-request.repository.js';
 import { sendFulfilmentRequestEmail } from './fulfilment-request-email.util.js';
-import { describeItems, type CreditItem, type PlanItem } from './fulfilment-request.types.js';
+import { describeItems, type CreditItem, type OnceOffItem, type PlanItem } from './fulfilment-request.types.js';
 
 // ─────────────────────────────────────────
 //  SMS FULFILMENT REQUESTS (Ticket 14, Round 7b; decided by Levy, 17 Dec)
@@ -22,6 +22,8 @@ import { describeItems, type CreditItem, type PlanItem } from './fulfilment-requ
 //    - every plan subscribe or upgrade (subscription.service.ts's
 //      subscription.create handler, which the sync uses too). Monthly
 //      renewals and downgrades create none.
+//    - every paid once-off plan (Round 8, once-off.service.ts's confirm):
+//      held like a subscribe, for the once-off's own credit period.
 //  No SMS involved: AUTO_APPROVED, everything credited at once. SMS involved:
 //  PROCESSING. Bought SMS is a held lot (MessageCreditLot.held), shown, not
 //  usable; on a subscribe or upgrade, the plan's SMS for that credit period
@@ -194,6 +196,53 @@ export const fulfilmentRequestService = {
     emailAfterCommit(ctx, request.id);
     return request;
   },
+
+  // A paid once-off (Round 8; once-off.service.ts's confirm, in the webhook's
+  // transaction): like a subscribe. SMS involved when the tier has SMS
+  // (switched on, and not 0 a period): PROCESSING, and the plan's SMS of the
+  // credit period starting at `periodStart` (the first 30-day block the
+  // purchase granted) held until it is marked replenished. Once per purchase.
+  createForOnceOff: async (
+    ctx: Pick<WebhookContext, 'tx' | 'after'>,
+    purchase: { id: string; tenantId: string; createdById: string | null; tier: SubscriptionTier; amountCents: number; currency: string; paymentRef: string | null },
+    input: { kind: OnceOffItem['onceOff']['kind']; startsAt: Date; endsAt: Date; smsEnabled: boolean; smsAllowance: number | null }
+  ): Promise<FulfilmentRequest> => {
+    const sourceKey = `once-off:${purchase.id}`;
+    const existing = await fulfilmentRequestRepository.findBySourceKey(ctx.tx, sourceKey);
+    if (existing) return existing;
+    const smsInvolved = input.smsEnabled && input.smsAllowance !== 0;
+    const item: OnceOffItem = {
+      onceOff: {
+        tier: purchase.tier,
+        kind: input.kind,
+        startsAt: input.startsAt.toISOString(),
+        endsAt: input.endsAt.toISOString(),
+        smsAllowance: input.smsAllowance,
+        smsEnabled: input.smsEnabled,
+      },
+    };
+    const request = await fulfilmentRequestRepository.create(ctx.tx, {
+      tenantId: purchase.tenantId,
+      kind: 'ONCE_OFF',
+      status: smsInvolved ? 'PROCESSING' : 'AUTO_APPROVED',
+      sourceKey,
+      onceOffPurchaseId: purchase.id,
+      boughtById: purchase.createdById,
+      items: [item] as unknown as Prisma.InputJsonValue,
+      planTier: purchase.tier,
+      smsInvolved,
+      smsQuantity: smsInvolved ? input.smsAllowance : null,
+      periodStart: input.startsAt,
+      amountCents: purchase.amountCents,
+      currency: purchase.currency,
+      paymentRef: purchase.paymentRef,
+    });
+    emailAfterCommit(ctx, request.id);
+    return request;
+  },
+
+  cancelForOnceOffPurchase: async (tx: Prisma.TransactionClient, onceOffPurchaseId: string, now: Date = new Date()): Promise<number> =>
+    (await fulfilmentRequestRepository.cancelForOnceOffPurchase(tx, onceOffPurchaseId, now)).count,
 
   // A full refund or lost chargeback (payment-adjustment.service.ts, in its
   // transaction): a PROCESSING request becomes CANCELLED. Its pending SMS

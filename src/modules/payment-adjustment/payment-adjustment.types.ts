@@ -35,6 +35,13 @@ export type TakeBackEffect =
   | 'TICKETS_VOIDED'
   // Extra credits (Ticket 14, Round 7): what was left of them removed.
   | 'CREDITS_REMOVED'
+  // A once-off (Ticket 14, Round 8): its days taken away. ENDED: it was the
+  // one in force and has stopped now. SHORTENED: an extension's days were
+  // taken away (the earlier days stay). NOT_CURRENT: already over or
+  // replaced, so nothing in force changed.
+  | 'ONCE_OFF_ENDED'
+  | 'ONCE_OFF_SHORTENED'
+  | 'ONCE_OFF_NOT_CURRENT'
   | 'PARTIAL_RECORDED_ONLY';
 
 export interface TakeBackResult {

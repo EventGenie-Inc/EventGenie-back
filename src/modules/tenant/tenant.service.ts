@@ -5,6 +5,7 @@ import { vendorRepository } from '../vendor/vendor.repository.js';
 import { withEffectiveStatus } from '../event/event-status.util.js';
 import { withMediaRetention } from '../event/event-media-retention.util.js';
 import { withEffectiveTier } from '../subscription/effective-tier.util.js';
+import { currentOnceOffOf } from '../subscription/once-off-state.util.js';
 import { resolveVendorSpaceLimit } from '../vendor/vendor-tier-enforcement.util.js';
 import { resolveActiveEventUsage } from '../subscription-tier-config/event-tier-enforcement.util.js';
 import { fitsWithinSeatLimit, resolveSeatUsage } from '../subscription-tier-config/seat-tier-enforcement.util.js';
@@ -115,6 +116,7 @@ export const tenantService = {
     // enforce (eventRepository.countActive, countSeats). Seats only with the
     // teamMembers feature, as planSettings shows maxSeats.
     const usage = {
+      onceOff: currentOnceOffOf(tenant),
       eventLimit: await resolveActiveEventUsage(tenant),
       ...(isFeatureEnabled('teamMembers') && { seatLimit: await resolveSeatUsage(tenant) }),
     };

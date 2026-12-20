@@ -1,3 +1,4 @@
+import { reopenEventPassSales } from '../helpers/event-pass-sales.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs';
 import path from 'path';
@@ -95,6 +96,8 @@ let t: PaymentsTenant;
 const customTierIds: string[] = [];
 
 beforeEach(async () => {
+  // Checkouts started before Event Passes were retired (Round 8).
+  reopenEventPassSales();
   installAuth();
   usePlanCodes();
   clearSentEmails();

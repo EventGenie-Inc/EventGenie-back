@@ -4,6 +4,9 @@ import prisma from '../../shared/prisma/prisma.client.js';
 type Db = Prisma.TransactionClient | typeof prisma;
 
 const PLAN_KINDS = ['PLAN_SUBSCRIBE', 'PLAN_UPGRADE'] as const;
+// The kinds that hold a period's plan SMS: a subscribe or upgrade, and a
+// once-off (Round 8), each for its own period start.
+const PLAN_HOLD_KINDS = [...PLAN_KINDS, 'ONCE_OFF'] as const;
 
 const WITH_TENANT = { tenant: { select: { id: true, name: true } } } as const;
 
@@ -37,11 +40,17 @@ export const fulfilmentRequestRepository = {
       data: { status: 'CANCELLED', cancelledAt: now },
     }),
 
-  // Whether the plan's SMS for this period is held (a subscribe or upgrade
-  // in it still PROCESSING).
+  // A refunded or charged-back once-off purchase still PROCESSING (Round 8).
+  cancelForOnceOffPurchase: (tx: Prisma.TransactionClient, onceOffPurchaseId: string, now: Date) =>
+    tx.fulfilmentRequest.updateMany({ where: { onceOffPurchaseId, status: 'PROCESSING' }, data: { status: 'CANCELLED', cancelledAt: now } }),
+
+  // Whether the plan's SMS for this period is held (a subscribe, upgrade or
+  // once-off in it still PROCESSING). A once-off's periods start on its own
+  // dates, so its hold never covers the subscription's periods, nor the
+  // other way round.
   isPlanSmsHeld: async (db: Db, tenantId: string, periodStart: Date): Promise<boolean> =>
     (await db.fulfilmentRequest.count({
-      where: { tenantId, kind: { in: [...PLAN_KINDS] }, status: 'PROCESSING', smsInvolved: true, periodStart },
+      where: { tenantId, kind: { in: [...PLAN_HOLD_KINDS] }, status: 'PROCESSING', smsInvolved: true, periodStart },
     })) > 0,
 
   findForTenant: (tenantId: string, status: FulfilmentRequestStatus | null, take: number) =>

@@ -184,7 +184,7 @@ describe('after the end date the tenant is back on Free', () => {
     const tenant = await reload(tenantId);
 
     expect(resolvePlanIdentity(tenant, new Date(endsAt.getTime() - 1))).toEqual({ kind: 'CUSTOM', customTierId: trialId, endsAt });
-    expect(resolvePlanIdentity(tenant, endsAt)).toEqual({ kind: 'STANDARD', tier: 'FREE' });
+    expect(resolvePlanIdentity(tenant, endsAt)).toEqual({ kind: 'STANDARD', tier: 'FREE', onceOff: false });
     expect((await resolveTenantPlan(tenant, new Date(endsAt.getTime() + 1))).values).toEqual((await resolveStandardPlan('FREE')).values);
 
     // The date passes: every check is Free's, and /me says so.

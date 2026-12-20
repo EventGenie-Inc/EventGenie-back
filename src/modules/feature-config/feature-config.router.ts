@@ -30,7 +30,8 @@ router.get('/ticket-commission', async (_req: Request, res: Response, next: Next
   } catch (err) { next(err); }
 });
 
-// GET /api/config/plans -> { currency, plans: [{ tier, pricesCents, offered,
+// GET /api/config/plans -> { currency, onceOffDays, plans: [{ tier,
+// pricesCents, offered, onceOffPriceCents (Round 8; null for FREE),
 // maxSmsPerMonth, emailCredits, reminderRoundsPerPeriod,
 // announcementsPerPeriod, maxSeats, maxEvents }] } for FREE, SPARK,
 // CELEBRATE and ELEVATE (Ticket 14, Round 2b; the limits Round 7c, null

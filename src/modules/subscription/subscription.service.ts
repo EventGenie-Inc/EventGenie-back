@@ -37,7 +37,8 @@ import { resolveLatestSubscriptionPayment, pickLatestSubscriptionPaymentRow } fr
 import { needsSettlingOnFree, subscribeAvailability } from './subscription-state.util.js';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { isCustomTierCurrent, resolveTenantPlan } from '../subscription-tier-config/effective-plan.util.js';
-import { resolveCreditPeriod } from '../subscription-tier-config/credit-period.util.js';
+import { resolveCreditPeriod, withoutOnceOff } from '../subscription-tier-config/credit-period.util.js';
+import { currentOnceOffOf } from './once-off-state.util.js';
 import { fulfilmentRequestService } from '../fulfilment-request/fulfilment-request.service.js';
 import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
 import { seatLockoutService } from '../user/seat-lockout.service.js';
@@ -225,7 +226,9 @@ export const subscriptionService = {
   settleIfEnded: async (tenantId: string, reason: SettleReason, now: Date = new Date(), tx?: Prisma.TransactionClient): Promise<boolean> => {
     if (tx) return settleWithin(tx, tenantId, reason, now);
     const settled = await prisma.$transaction((t) => settleWithin(t, tenantId, reason, now));
-    if (settled) await seatLockoutService.applySeatDropSafely(tenantId);
+    // A paid period ending: nobody triggered it, so the creator is told of
+    // any pause (Round 8).
+    if (settled) await seatLockoutService.applySeatDropSafely(tenantId, { notifyCreator: true });
     return settled;
   },
 
@@ -286,6 +289,7 @@ export const subscriptionService = {
 
     return {
       customTier: plan.customTier,
+      onceOff: currentOnceOffOf(tenant, now),
       tier: effectiveTier,
       storedTier: tenant.subscriptionTier,
       period: onPaidPlan ? tenant.subscriptionPeriod : null,
@@ -1259,7 +1263,10 @@ export const subscriptionService = {
     const fulfilmentKind = startsPaidPlan ? 'PLAN_SUBSCRIBE' : toRank > fromRank ? 'PLAN_UPGRADE' : null;
     if (fulfilmentKind) {
       const now = new Date();
-      const activated = await tx.tenant.findUniqueOrThrow({ where: { id: tenant.id } });
+      // The subscription's own plan and period (Round 8): a once-off running
+      // above it keeps its own hold and periods; this one's hold applies to
+      // the plan's own period, once the once-off no longer outranks it.
+      const activated = withoutOnceOff(await tx.tenant.findUniqueOrThrow({ where: { id: tenant.id } }));
       const plan = await resolveTenantPlan(activated, now);
       const initiated = await tx.paymentLedgerEntry.findFirst({
         where: { tenantId: tenant.id, type: 'SUBSCRIPTION_CHARGE_INITIATED' },
@@ -1349,8 +1356,10 @@ export const subscriptionService = {
     // left of it, so nothing stays saying it "ends".
     await subscriptionService.settleIfEnded(tenant.id, 'SUBSCRIPTION_DISABLED', new Date(), tx);
     // Settled on Free: the drop rule once committed (Ticket 14, Round 4).
+    // Paystack ended it, not anyone here: the creator is told of any pause
+    // (Round 8).
     ctx.after(async () => {
-      await seatLockoutService.applySeatDropSafely(tenant.id);
+      await seatLockoutService.applySeatDropSafely(tenant.id, { notifyCreator: true });
     });
     return { claimed: true };
   },
