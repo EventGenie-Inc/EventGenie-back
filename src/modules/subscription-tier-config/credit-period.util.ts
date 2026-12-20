@@ -2,6 +2,7 @@ import { tenantRepository } from '../tenant/tenant.repository.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { isPaidTier } from '../subscription/subscription-plans.config.js';
 import { resolvePlanIdentity, type TenantPlanState } from './effective-plan.util.js';
+import { ONCE_OFF_MS } from '../subscription/once-off-state.util.js';
 
 // ─────────────────────────────────────────
 //  THE CREDIT PERIOD (Ticket 14, decision 9; Round 1: read-only, nothing
@@ -30,6 +31,18 @@ import { resolvePlanIdentity, type TenantPlanState } from './effective-plan.util
 //  anchor itself, never from the month before.
 //
 //  `end` is exclusive: the next period starts at exactly `end`.
+//
+//  ONCE-OFFS (Ticket 14, Round 8). While an active once-off is the plan in
+//  force (it outranks billing and no custom tier is current), its own
+//  periods apply instead: 30-day blocks from Tenant.onceOffStartsAt, the
+//  day it was bought (or the day a higher one replaced it), each block one
+//  refill. An extension adds blocks without moving the start. The last
+//  block never runs past onceOffEndsAt. Plan usage is counted per period
+//  start (MessageCreditUse.periodStart), so the once-off starts with its
+//  tier's full credits and nothing from the plan's period is spent or
+//  refilled by it; once it ends, the plan's own periods above take over
+//  again, with whatever that period had already used. Bought credits are
+//  period-free and never touched.
 // ─────────────────────────────────────────
 
 export interface CreditPeriod {
@@ -80,16 +93,39 @@ export const creditPeriodFrom = (anchor: Date, at: Date): CreditPeriod => {
   return { start: addCalendarMonths(anchor, k), end: addCalendarMonths(anchor, k + 1), anchor };
 };
 
-// Which date the tenant's periods count from now (see the header).
+// The tenant as its own plan sees it, any once-off left out (Round 8).
+export const withoutOnceOff = <T extends TenantPlanState>(tenant: T): T => ({
+  ...tenant,
+  onceOffTier: null,
+  onceOffStartsAt: null,
+  onceOffEndsAt: null,
+});
+
+// Which date the plan's own periods count from now (see the header). A
+// once-off never moves it: this is what takes over again when one ends.
 export const resolveCreditPeriodAnchor = (tenant: CreditPeriodTenant, now: Date = new Date()): Date => {
-  const identity = resolvePlanIdentity(tenant, now);
+  const identity = resolvePlanIdentity(withoutOnceOff(tenant), now);
   const onPaidPlanOrCustomTier = identity.kind === 'CUSTOM' || isPaidTier(identity.tier);
   return onPaidPlanOrCustomTier ? tenant.creditPeriodAnchorAt ?? tenant.createdAt : tenant.createdAt;
 };
 
+// A once-off's period containing `at`: the 30-day block from its start,
+// cut at its end (Round 8).
+export const onceOffCreditPeriod = (startsAt: Date, endsAt: Date, at: Date): CreditPeriod => {
+  const block = Math.max(0, Math.floor((at.getTime() - startsAt.getTime()) / ONCE_OFF_MS));
+  const start = new Date(startsAt.getTime() + block * ONCE_OFF_MS);
+  const end = new Date(Math.min(start.getTime() + ONCE_OFF_MS, endsAt.getTime()));
+  return { start, end, anchor: startsAt };
+};
+
 // Pure: the tenant's current credit period.
-export const resolveCreditPeriod = (tenant: CreditPeriodTenant, now: Date = new Date()): CreditPeriod =>
-  creditPeriodFrom(resolveCreditPeriodAnchor(tenant, now), now);
+export const resolveCreditPeriod = (tenant: CreditPeriodTenant, now: Date = new Date()): CreditPeriod => {
+  const identity = resolvePlanIdentity(tenant, now);
+  if (identity.kind === 'STANDARD' && identity.onceOff && tenant.onceOffStartsAt && tenant.onceOffEndsAt) {
+    return onceOffCreditPeriod(tenant.onceOffStartsAt, tenant.onceOffEndsAt, now);
+  }
+  return creditPeriodFrom(resolveCreditPeriodAnchor(tenant, now), now);
+};
 
 // The organisation's current credit period, read from the database.
 export const getCreditPeriodForTenant = async (tenantId: string, now: Date = new Date()): Promise<CreditPeriod> => {

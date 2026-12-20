@@ -14,6 +14,10 @@ export type MismatchKind =
   // A second payment for something already paid for: nothing extra
   // granted, to be refunded (payment-mismatch.util.ts's recordDuplicatePayment).
   | 'DUPLICATE_PAYMENT'
+  // Ticket 14, Round 8: a once-off paid that the organisation could no
+  // longer have when it was confirmed (a higher once-off or plan by then, or
+  // a custom tier): nothing granted, to be refunded (recordUngrantedPayment).
+  | 'NOT_GRANTED'
   // Ticket sales Round B: a ticket payment whose subaccount or split wasn't
   // its order's (the order is UNDER_REVIEW, no tickets issued).
   | 'SPLIT_MISMATCH'

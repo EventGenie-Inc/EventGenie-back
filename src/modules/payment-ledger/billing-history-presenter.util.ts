@@ -43,7 +43,7 @@ export type BillingHistoryOutcome = 'SUCCESS' | 'FAILED' | 'INFO' | 'UNDER_REVIE
 //   CANCELLATION the subscription set to end at its period end
 //   OTHER        anything else (never expected in billing history)
 export type BillingHistoryKind = 'CHARGE' | 'REFUND' | 'REVERSAL' | 'PLAN_CHANGE' | 'CANCELLATION' | 'OTHER';
-export type BillingHistoryProduct = 'SUBSCRIPTION' | 'EVENT_PASS' | 'SMS_BUNDLE' | 'CREDITS';
+export type BillingHistoryProduct = 'SUBSCRIPTION' | 'EVENT_PASS' | 'SMS_BUNDLE' | 'CREDITS' | 'ONCE_OFF';
 
 export interface BillingHistoryDescription {
   description: string;
@@ -59,8 +59,9 @@ const PRODUCT_BY_RELATED_TYPE: Record<string, BillingHistoryProduct> = {
   EventPassPurchase: 'EVENT_PASS',
   EventSmsBundlePurchase: 'SMS_BUNDLE',
   CreditPurchase: 'CREDITS',
+  OnceOffPurchase: 'ONCE_OFF',
 };
-const PRODUCT_LABEL: Record<BillingHistoryProduct, string> = { SUBSCRIPTION: 'Subscription', EVENT_PASS: 'Event Pass', SMS_BUNDLE: 'SMS bundle', CREDITS: 'Credits' };
+const PRODUCT_LABEL: Record<BillingHistoryProduct, string> = { SUBSCRIPTION: 'Subscription', EVENT_PASS: 'Event Pass', SMS_BUNDLE: 'SMS bundle', CREDITS: 'Credits', ONCE_OFF: 'Once-off plan' };
 const isProduct = (value: unknown): value is BillingHistoryProduct => typeof value === 'string' && value in PRODUCT_LABEL;
 
 const productOf = (type: LedgerEntryType, payload: Record<string, unknown>, relatedType: string | null): BillingHistoryProduct | null => {
@@ -68,6 +69,7 @@ const productOf = (type: LedgerEntryType, payload: Record<string, unknown>, rela
   if (type.startsWith('EVENT_PASS_')) return 'EVENT_PASS';
   if (type.startsWith('SMS_BUNDLE_')) return 'SMS_BUNDLE';
   if (type.startsWith('CREDIT_PURCHASE_')) return 'CREDITS';
+  if (type.startsWith('ONCE_OFF_PURCHASE_')) return 'ONCE_OFF';
   const byRelated = relatedType ? PRODUCT_BY_RELATED_TYPE[relatedType] : undefined;
   if (byRelated) return byRelated;
   return isProduct(payload['product']) ? payload['product'] : null;
@@ -82,6 +84,8 @@ const KIND_BY_TYPE: Partial<Record<LedgerEntryType, BillingHistoryKind>> = {
   SMS_BUNDLE_PURCHASE_FAILED: 'CHARGE',
   CREDIT_PURCHASE_SUCCEEDED: 'CHARGE',
   CREDIT_PURCHASE_FAILED: 'CHARGE',
+  ONCE_OFF_PURCHASE_SUCCEEDED: 'CHARGE',
+  ONCE_OFF_PURCHASE_FAILED: 'CHARGE',
   PAYMENT_DUPLICATE: 'CHARGE',
   PAYMENT_AMOUNT_MISMATCH: 'CHARGE',
   REFUND_ISSUED: 'REFUND',
@@ -189,6 +193,16 @@ const describeText = (
 
     case 'CREDIT_PURCHASE_FAILED':
       return { description: 'Credits purchase failed', outcome: 'FAILED' };
+
+    // Ticket 14, Round 8: payload.tier and payload.kind (NEW, EXTEND, REPLACE).
+    case 'ONCE_OFF_PURCHASE_SUCCEEDED': {
+      const tier = isTier(payload['tier']) ? TIER_LABEL[payload['tier']] : null;
+      const what = payload['kind'] === 'EXTEND' ? 'extended' : 'purchased';
+      return { description: tier ? `Once-off plan ${what}: ${tier}` : 'Once-off plan purchased', outcome: 'SUCCESS' };
+    }
+
+    case 'ONCE_OFF_PURCHASE_FAILED':
+      return { description: 'Once-off plan purchase failed', outcome: 'FAILED' };
 
     default:
       return { description: type, outcome: 'INFO' };

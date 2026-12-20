@@ -3,6 +3,7 @@ import { type PaidSubscriptionTier } from './subscription-plans.config.js';
 import { type TenantCustomTierView } from '../custom-tier/custom-tier.types.js';
 import { type LatestSubscriptionPaymentDto } from './latest-subscription-payment.util.js';
 import { type CannotSubscribeReason } from './subscription-state.util.js';
+import { type OnceOffCurrent } from './once-off-state.util.js';
 
 // The single source of truth for what each tier+period costs, exposed
 // read-only — see subscription.service.ts's getPricing for why this
@@ -35,6 +36,11 @@ export interface SubscriptionStatusDto {
   // plan (tier below is what the tenant falls back to), invoiced outside
   // the app: nothing here asks for payment.
   customTier: TenantCustomTierView | null;
+  // Ticket 14, Round 8: the active once-off (tier, startsAt, endsAt,
+  // inForce: its limits are the ones that apply), else null. `tier` below
+  // stays the subscription's own; with inForce the once-off's tier is the
+  // plan.
+  onceOff: OnceOffCurrent | null;
   // The tenant's CURRENT, EFFECTIVE tier — already resolved through
   // effective-tier.util.ts, never the raw stored value.
   tier: SubscriptionTier;

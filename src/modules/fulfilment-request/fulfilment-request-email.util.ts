@@ -16,7 +16,13 @@ import { describeItems } from './fulfilment-request.types.js';
 //  Button: "Open organisation" → <FRONTEND_BASE_URL>/admin/tenants/:id.
 // ─────────────────────────────────────────
 
-const KIND_LABEL = { CREDIT_PURCHASE: 'Credits purchase', PLAN_SUBSCRIBE: 'Plan subscribe', PLAN_UPGRADE: 'Plan upgrade' } as const;
+const KIND_LABEL = {
+  CREDIT_PURCHASE: 'Credits purchase',
+  PLAN_SUBSCRIBE: 'Plan subscribe',
+  PLAN_UPGRADE: 'Plan upgrade',
+  // Ticket 14, Round 8.
+  ONCE_OFF: 'Once-off plan',
+} as const;
 
 export const buildFulfilmentRequestEmail = (input: {
   tenantId: string;

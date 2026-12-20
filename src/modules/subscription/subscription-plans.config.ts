@@ -47,6 +47,17 @@ export const SUBSCRIPTION_PRICES_CENTS: Record<SubscriptionTier, Record<Subscrip
   ELEVATE: { MONTHLY: 99_900, ANNUAL: 999_000 },
 };
 
+// Ticket 14, Round 8 (Part D): once-off plans, a one-time payment for a
+// tier's full limits for ONCE_OFF_DAYS days (once-off.service.ts). In code
+// like the subscription prices above (decision 14). Not Paystack plans: a
+// plain one-time checkout, so no plan code is needed to sell one.
+export const ONCE_OFF_PRICES_CENTS: Record<'SPARK' | 'CELEBRATE' | 'ELEVATE', number> = {
+  SPARK: 29_900,
+  CELEBRATE: 59_900,
+  ELEVATE: 109_900,
+};
+export const ONCE_OFF_DAYS = 30;
+
 export const PAID_TIERS = ['SPARK', 'CELEBRATE', 'ELEVATE'] as const;
 export type PaidSubscriptionTier = (typeof PAID_TIERS)[number];
 

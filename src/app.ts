@@ -78,6 +78,7 @@ import { customTierRouter, tenantCustomTierRouter } from './modules/custom-tier/
 import eventPassTierConfigRouter from './modules/event-pass/event-pass-tier-config.router.js';
 import creditPurchaseRouter from './modules/credit-purchase/credit-purchase.router.js';
 import creditPriceSettingsRouter from './modules/credit-purchase/credit-price-settings.router.js';
+import onceOffRouter from './modules/once-off/once-off.router.js';
 import { customTierRequestRouter, adminCustomTierRequestRouter } from './modules/custom-tier/custom-tier-request.router.js';
 import { eventTemplateRouter, eventGrantRouter } from './modules/event-grant/event-grant.router.js';
 import { assertSmsProviderConfigValid } from './shared/messaging/sms-provider.js';
@@ -386,6 +387,8 @@ app.use('/api/event-passes', eventPassSignalRouter);
 app.use('/api/credits/purchase', creditPurchaseRouter);
 // Ticket 14, Round 5: the organisation's invitation credits.
 app.use('/api/credits', messageCreditRouter);
+// Ticket 14, Round 8: once-off plans (they replace Event Passes).
+app.use('/api/once-offs', onceOffRouter);
 
 // ─────────────────────────────────────────
 //  PUBLIC CONFIG

@@ -20,12 +20,15 @@ const BILLING_HISTORY_TYPES = [
   // Ticket 14, Round 7: extra credits.
   'CREDIT_PURCHASE_SUCCEEDED',
   'CREDIT_PURCHASE_FAILED',
+  // Ticket 14, Round 8: once-off plans.
+  'ONCE_OFF_PURCHASE_SUCCEEDED',
+  'ONCE_OFF_PURCHASE_FAILED',
 ] as const;
 // Refunds (REFUND_ISSUED), reversals (DISPUTE_LOST, a chargeback lost) and
 // payments that granted nothing (PAYMENT_DUPLICATE, PAYMENT_AMOUNT_MISMATCH)
 // of what the tenant itself paid for; a guest's ticket payment or refund is
 // not the organiser's billing.
-const TENANT_REFUND_RELATED_TYPES = ['Tenant', 'EventPassPurchase', 'EventSmsBundlePurchase', 'CreditPurchase'];
+const TENANT_REFUND_RELATED_TYPES = ['Tenant', 'EventPassPurchase', 'EventSmsBundlePurchase', 'CreditPurchase', 'OnceOffPurchase'];
 
 // What reconciliation counts as "money arrived": one row per successful
 // payment of any kind.
@@ -35,6 +38,7 @@ export const LEDGER_SUCCESS_TYPES: LedgerEntryType[] = [
   'EVENT_PASS_PURCHASE_SUCCEEDED',
   'SMS_BUNDLE_PURCHASE_SUCCEEDED',
   'CREDIT_PURCHASE_SUCCEEDED',
+  'ONCE_OFF_PURCHASE_SUCCEEDED',
 ];
 
 export interface LedgerListFilter {

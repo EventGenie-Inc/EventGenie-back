@@ -2,6 +2,7 @@ import { type SubscriptionTier } from '@prisma/client';
 import { subscriptionTierConfigRepository, type TierConfigRow } from './subscription-tier-config.repository.js';
 import { resolveTierCapability, tiersWithCapability, type TierCapability } from './tier-capabilities.util.js';
 import { resolveEffectiveTier, type TenantSubscriptionState } from '../subscription/effective-tier.util.js';
+import { resolveStandardTier, type OnceOffState } from '../subscription/once-off-state.util.js';
 import {
   isEventPassActive,
   resolveEventEntitlement,
@@ -26,6 +27,11 @@ import { DEFAULT_TICKET_COMMISSION_BPS } from '../../shared/payments/ticket-comm
 //    gives (resolveEffectiveTier: grace, cancel-at-period-end), which is
 //    Free for a tenant whose custom tier has ended, since an active Paystack
 //    subscription blocks the assignment.
+//    Ticket 14, Round 8: an active once-off plan (subscription/
+//    once-off-state.util.ts) raises the standard tier: the higher of billing
+//    and the once-off wins, a tie going to billing (identity.onceOff says
+//    the once-off is in force). A current custom tier still comes first,
+//    whatever once-off is running underneath it.
 //  - resolveTenantPlan: that plan's settings. Tenant-scoped checks (the
 //    event limit, the vendor marketplace, /me's planSettings).
 //  - resolveEventPlan: one event's settings. Event-scoped checks (guests,
@@ -108,7 +114,7 @@ export type PlanSwitchKey = (typeof PLAN_SWITCH_KEYS)[number];
 // upload route's ceiling).
 export type PlanValues = Record<PlanLimitKey, number | null> & Record<PlanSwitchKey, boolean>;
 
-export interface TenantPlanState extends TenantSubscriptionState {
+export interface TenantPlanState extends TenantSubscriptionState, OnceOffState {
   customTierId: string | null;
   customTierEndsAt: Date | null;
   // The internal e-velope organisation (templates): its events may always
@@ -118,7 +124,8 @@ export interface TenantPlanState extends TenantSubscriptionState {
 }
 
 export type PlanIdentity =
-  | { kind: 'STANDARD'; tier: SubscriptionTier }
+  // onceOff: the tier is an active once-off's (Round 8), not billing's.
+  | { kind: 'STANDARD'; tier: SubscriptionTier; onceOff: boolean }
   | { kind: 'CUSTOM'; customTierId: string; endsAt: Date | null };
 
 export interface ResolvedPlan {
@@ -148,7 +155,7 @@ export const isCustomTierCurrent = (tenant: Pick<TenantPlanState, 'customTierId'
 export const resolvePlanIdentity = (tenant: TenantPlanState, now: Date = new Date()): PlanIdentity =>
   isCustomTierCurrent(tenant, now)
     ? { kind: 'CUSTOM', customTierId: tenant.customTierId!, endsAt: tenant.customTierEndsAt }
-    : { kind: 'STANDARD', tier: resolveEffectiveTier(tenant, now) };
+    : { kind: 'STANDARD', ...resolveStandardTier(tenant, now) };
 
 // A standard tier's settings, with the no-row fallback every enforcement
 // point used before (config?.x ?? null, !!config?.x, resolveTierCapability).
@@ -316,5 +323,5 @@ export const resolveEventPlanName = (
   if (identity.kind === 'CUSTOM' && customTierName !== null) return customTierName;
   const granted = event.grantedTier !== null || event.grantedCustomTierId !== null;
   if (!granted && isEventPassActive(event, now)) return resolveEventEntitlement(tenant, event, now);
-  return resolveEffectiveTier(tenant, now);
+  return resolveStandardTier(tenant, now).tier;
 };

@@ -18,6 +18,7 @@ import { ticketOrderEmails } from '../ticket-order/ticket-order-emails.js';
 import { type OriginalPayment, type TakeBackResult } from './payment-adjustment.types.js';
 import { seatLockoutService } from '../user/seat-lockout.service.js';
 import { creditPurchaseService } from '../credit-purchase/credit-purchase.service.js';
+import { onceOffService } from '../once-off/once-off.service.js';
 import { fulfilmentRequestService } from '../fulfilment-request/fulfilment-request.service.js';
 
 // ─────────────────────────────────────────
@@ -153,6 +154,11 @@ const takeBack = async (
 
   if (original.product === 'CREDITS') {
     return creditPurchaseService.takeBackWithinTransaction(ctx, original.relatedId, status);
+  }
+
+  // Ticket 14, Round 8: a once-off's remaining days taken away.
+  if (original.product === 'ONCE_OFF') {
+    return onceOffService.takeBackWithinTransaction(ctx, original.relatedId, status);
   }
 
   if (original.product === 'SUBSCRIPTION') {

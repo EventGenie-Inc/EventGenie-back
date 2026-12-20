@@ -10,6 +10,8 @@ import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
 import { resolvePlanIdentity, resolveTenantPlan } from '../subscription-tier-config/effective-plan.util.js';
 import { SEAT_ROLES, countSeats, resolveCreatorUserId } from '../subscription-tier-config/seat-tier-enforcement.util.js';
 import { userRepository } from './user.repository.js';
+import { sendEmail } from '../../shared/messaging/email.engine.js';
+import { buildSeatDropEmail } from './seat-drop-email.util.js';
 
 // ─────────────────────────────────────────
 //  LOCKOUT ON A SEAT DROP (Ticket 14, Round 4, Part B; decisions 4 to 7)
@@ -43,6 +45,13 @@ import { userRepository } from './user.repository.js';
 //  refunds, custom tier assign / unassign / edit, the standard tier edit)
 //  and by the hourly maintenance job as a safety net for changes nobody
 //  triggered (a period or a custom tier ending, a grace period lapsing).
+//
+//  Round 8: when nobody triggered it (notifyCreator: a once-off ending, a
+//  paid period ending or settling, a custom tier expiring, the hourly
+//  safety net) and anyone was paused, the account's creator is emailed
+//  once, after the commit: the plan they are now on, how many were paused,
+//  and a link to Team > Users (seat-drop-email.util.ts). Once per drop: a
+//  second run finds no drop. Never thrown: a failed send is logged.
 //
 //  With the teamMembers feature off nothing is locked: no one could
 //  reinstate anyone (the team routes are behind it), and seats are only
@@ -87,10 +96,35 @@ const noDrop = (limit: number | null, seatsBefore = 0): SeatDropResult => ({
 const seatLimitOf = async (tenant: Tenant, now: Date): Promise<number | null> =>
   (await resolveTenantPlan(tenant, now)).values.maxSeats;
 
+export interface SeatDropOptions {
+  // The super admin whose change caused it (audited).
+  actorUserId?: string;
+  // Nobody triggered it: email the creator when anyone was paused (Round 8).
+  notifyCreator?: boolean;
+}
+
+interface SeatDropNotice {
+  to: string;
+  organisationName: string;
+  planName: string;
+  paused: number;
+  seatLimit: number;
+}
+
+const emailCreator = async (notice: SeatDropNotice, tenantId: string): Promise<void> => {
+  try {
+    const result = await sendEmail(buildSeatDropEmail(notice));
+    if (!result.ok) console.error(`[seats] the team-paused email to tenant ${tenantId}'s creator failed: ${result.reason}`);
+  } catch (err) {
+    console.error(`[seats] the team-paused email to tenant ${tenantId}'s creator failed:`, err);
+    reportError(err);
+  }
+};
+
 export const seatLockoutService = {
   // THE DROP RULE for one organisation (see above). actorUserId: the super
   // admin whose change caused it, for the audit log (TEAM_LOCKED_SEAT_DROP).
-  applySeatDrop: async (tenantId: string, opts: { actorUserId?: string; now?: Date } = {}): Promise<SeatDropResult> => {
+  applySeatDrop: async (tenantId: string, opts: SeatDropOptions & { now?: Date } = {}): Promise<SeatDropResult> => {
     if (!isFeatureEnabled('teamMembers')) return noDrop(null);
     const now = opts.now ?? new Date();
 
@@ -98,12 +132,14 @@ export const seatLockoutService = {
       // The plan is read once the lock is held, so a change committed just
       // before is seen.
       const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
-      if (!tenant || tenant.isInternal) return { result: noDrop(null), firebaseUids: [] as string[] };
-      const limit = await seatLimitOf(tenant, now);
-      if (limit == null) return { result: noDrop(null), firebaseUids: [] };
+      const none = { firebaseUids: [] as string[], notice: null as SeatDropNotice | null };
+      if (!tenant || tenant.isInternal) return { result: noDrop(null), ...none };
+      const plan = await resolveTenantPlan(tenant, now);
+      const limit = plan.values.maxSeats;
+      if (limit == null) return { result: noDrop(null), ...none };
 
       const seatsBefore = await countSeats(tenantId, tx, now);
-      if (seatsBefore <= limit) return { result: noDrop(limit, seatsBefore), firebaseUids: [] };
+      if (seatsBefore <= limit) return { result: noDrop(limit, seatsBefore), ...none };
 
       const creatorId = await resolveCreatorUserId(tenantId, tx);
       const members = await tx.user.findMany({
@@ -144,7 +180,15 @@ export const seatLockoutService = {
           tx
         );
       }
-      return { result: dropResult, firebaseUids: members.map((m) => m.firebaseUid) };
+      // Round 8: the creator's address, read under the same lock.
+      const creator =
+        opts.notifyCreator && !opts.actorUserId && creatorId && members.length
+          ? await tx.user.findUnique({ where: { id: creatorId }, select: { email: true } })
+          : null;
+      const notice: SeatDropNotice | null = creator?.email
+        ? { to: creator.email, organisationName: tenant.name, planName: plan.name, paused: members.length, seatLimit: limit }
+        : null;
+      return { result: dropResult, firebaseUids: members.map((m) => m.firebaseUid), notice };
     });
 
     // After the commit: their sessions end. The API already refuses them on
@@ -154,6 +198,7 @@ export const seatLockoutService = {
       await revokeFirebaseSessions(result.firebaseUids[i] as string);
       await revokeAllDeviceTokensForUser(userId, REVOKE_REASON.SEAT_LOCKED);
     }
+    if (result.notice) await emailCreator(result.notice, tenantId);
     return result.result;
   },
 
@@ -161,7 +206,7 @@ export const seatLockoutService = {
   // refund, a custom tier change): the plan change has already committed and
   // must stand, so a failure here is logged and reported, never thrown. The
   // hourly job applies the rule again.
-  applySeatDropSafely: async (tenantId: string, opts: { actorUserId?: string } = {}): Promise<SeatDropResult | null> => {
+  applySeatDropSafely: async (tenantId: string, opts: SeatDropOptions = {}): Promise<SeatDropResult | null> => {
     try {
       return await seatLockoutService.applySeatDrop(tenantId, opts);
     } catch (err) {
@@ -242,7 +287,8 @@ export const seatLockoutService = {
     for (const tenant of tenants) {
       const limit = await seatLimitOf(tenant, now);
       if (limit == null || (await countSeats(tenant.id, prisma, now)) <= limit) continue;
-      const result = await seatLockoutService.applySeatDropSafely(tenant.id);
+      // Nobody triggered these: the creator is told (Round 8).
+      const result = await seatLockoutService.applySeatDropSafely(tenant.id, { notifyCreator: true });
       if (result?.dropped) {
         organisationsLocked++;
         membersLocked += result.lockedUserIds.length;

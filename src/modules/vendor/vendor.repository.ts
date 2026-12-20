@@ -150,6 +150,10 @@ const publicListingSelect = {
       subscriptionGraceStartedAt: true,
       customTierId: true,
       customTierEndsAt: true,
+      // Ticket 14, Round 8: an active once-off is part of the plan.
+      onceOffTier: true,
+      onceOffStartsAt: true,
+      onceOffEndsAt: true,
     },
   },
   vendorServices: {

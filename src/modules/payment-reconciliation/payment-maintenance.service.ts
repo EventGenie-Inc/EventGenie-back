@@ -13,6 +13,7 @@ import { withPaymentContext } from '../payment-webhook/payment-context.util.js';
 import { paymentReconciliationService, utcDay } from './payment-reconciliation.service.js';
 import { seatLockoutService } from '../user/seat-lockout.service.js';
 import { creditPurchaseService } from '../credit-purchase/credit-purchase.service.js';
+import { onceOffService } from '../once-off/once-off.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const PAYMENT_MAINTENANCE_INTERVAL_MS = 60 * 60 * 1000;
@@ -124,6 +125,21 @@ export const paymentMaintenanceService = {
       }
     }
 
+    // Once-off plans (Ticket 14, Round 8): the same.
+    for (const purchase of await onceOffService.findStalePending(before, options.tenantIds)) {
+      if (!purchase.paymentRef) continue;
+      const { verdict, raw, status } = await verdictFor(purchase.paymentRef);
+      if (verdict === 'paid' && raw) {
+        await withPaymentContext('sweep', raw, (ctx) => onceOffService.confirmWithinTransaction(ctx, purchase.paymentRef!));
+        confirmed++;
+      } else if (verdict === 'not_paid') {
+        await onceOffService.markStaleFailed(purchase, status ?? null);
+        failed++;
+      } else {
+        skipped++;
+      }
+    }
+
     // A subscribe attempt has no row of its own: a paid one is recorded and
     // its subscription adopted; anything else is simply cleared (it would
     // only read as a failure in the tenant's history). A plan change's marker
@@ -154,6 +170,16 @@ export const paymentMaintenanceService = {
     // Cancelled plans that have reached their end (nothing else says so),
     // and any other tenant left on Free over stale billing fields.
     const settle = await subscriptionService.settleEnded(options);
+    // Ticket 14, Round 8: once-offs that have ended: cleared, the seat drop
+    // rule applied, the creator emailed if anyone was paused. Before the
+    // seat sweep, so the end is what triggers the email. Never stops the run.
+    let onceOffs: Awaited<ReturnType<typeof onceOffService.endExpired>> | null = null;
+    try {
+      onceOffs = await onceOffService.endExpired(options);
+    } catch (err) {
+      console.error('[once-off] the hourly end failed:', err);
+      reportError(err);
+    }
     // Ticket 14, Round 4: the seat drop rule for any organisation now over
     // its seat limit, the safety net for a plan that changed with nothing to
     // say so (a period or a custom tier ending, a grace period lapsing) or a
@@ -165,7 +191,7 @@ export const paymentMaintenanceService = {
       console.error('[seats] the hourly seat drop sweep failed:', err);
       reportError(err);
     }
-    return { sweep, sync, settle, seats };
+    return { sweep, sync, settle, onceOffs, seats };
   },
 
   // Yesterday (UTC), once: runForDate's claim makes every later call that

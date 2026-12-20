@@ -334,6 +334,11 @@ enum LedgerEntryType {
   CREDIT_PURCHASE_INITIATED
   CREDIT_PURCHASE_SUCCEEDED
   CREDIT_PURCHASE_FAILED
+  // Ticket 14, Round 8: a once-off plan (OnceOffPurchase), the
+  // organisation's own, one Paystack one-time checkout.
+  ONCE_OFF_PURCHASE_INITIATED
+  ONCE_OFF_PURCHASE_SUCCEEDED
+  ONCE_OFF_PURCHASE_FAILED
 }
 
 // ─────────────────────────────────────────
@@ -493,6 +498,17 @@ model Tenant {
   // Read only through credit-period.util.ts; nothing sends against it yet.
   creditPeriodAnchorAt         DateTime?
 
+  // ── Ticket 14, Round 8: the current once-off plan ──
+  // A standard tier's full limits for a stretch of 30-day blocks, bought as a
+  // one-time payment (OnceOffPurchase). While onceOffStartsAt <= now <
+  // onceOffEndsAt it counts as the plan when it ranks above the tier billing
+  // gives (effective-plan.util.ts); a current custom tier still wins. Its
+  // credit periods are 30-day blocks from onceOffStartsAt
+  // (credit-period.util.ts). Cleared by the hourly job once ended.
+  onceOffTier                  SubscriptionTier?
+  onceOffStartsAt              DateTime?
+  onceOffEndsAt                DateTime?
+
   users                   User[]              @relation("TenantUsers")
   events                  Event[]
   vendorSpaces            VendorSpace[]
@@ -510,6 +526,8 @@ model Tenant {
   // Round 7: bought credits.
   creditPurchases         CreditPurchase[]
   messageCreditLots       MessageCreditLot[]
+  // Round 8: once-off plans.
+  onceOffPurchases        OnceOffPurchase[]
   fulfilmentRequests      FulfilmentRequest[]
   eventAssignments        EventAssignment[]
   teamInvites             TeamInvite[]
@@ -1929,6 +1947,44 @@ model CreditPurchase {
   @@index([tenantId, status, purchasedAt])
 }
 
+// Ticket 14, Round 8: how a paid once-off changed the organisation's once-off.
+// NEW: none was running. EXTEND: the same tier was running, 30 days added to
+// its end. REPLACE: a lower tier was running, this one starts now (the old
+// one's unused days are not refunded).
+enum OnceOffPurchaseKind {
+  NEW
+  EXTEND
+  REPLACE
+}
+
+// Ticket 14, Round 8: one checkout for a once-off plan (a tier's full limits
+// for 30 days), the organisation's own. See once-off.service.ts.
+model OnceOffPurchase {
+  id                    String               @id @default(cuid())
+  tenantId              String
+  // Who started it (a tenant admin or the account's creator).
+  createdById           String?
+  tier                  SubscriptionTier
+  amountCents           Int
+  currency              String               @default("ZAR")
+  paymentRef            String?              @unique
+  paystackTransactionId String?
+  authorizationUrl      String?
+  status                PaymentAttemptStatus @default(PENDING)
+  purchasedAt           DateTime             @default(now())
+  confirmedAt           DateTime?
+  // Set when paid: what it did, and the 30 days it granted.
+  kind                  OnceOffPurchaseKind?
+  startsAt              DateTime?
+  endsAt                DateTime?
+  // A higher tier bought later replaced it: its days after this stopped.
+  supersededAt          DateTime?
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, status, purchasedAt])
+}
+
 model MessageCreditLot {
   id              String            @id @default(cuid())
   tenantId        String
@@ -1973,6 +2029,8 @@ enum FulfilmentRequestKind {
   CREDIT_PURCHASE
   PLAN_SUBSCRIBE
   PLAN_UPGRADE
+  // Round 8: a once-off plan bought (new, extended or replaced).
+  ONCE_OFF
 }
 
 // Ticket 14, Round 7b: a record, kept for good, of every credit purchase and
@@ -1987,6 +2045,8 @@ model FulfilmentRequest {
   // `subscription:<subscriptionCode>`.
   sourceKey        String                  @unique
   creditPurchaseId String?                 @unique
+  // Round 8: a once-off's (`once-off:<purchaseId>`).
+  onceOffPurchaseId String?                @unique
   // Who bought (a credit purchase's buyer; who started the subscribe or
   // upgrade, when known).
   boughtById       String?
