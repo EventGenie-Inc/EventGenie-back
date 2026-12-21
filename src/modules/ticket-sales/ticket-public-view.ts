@@ -4,6 +4,11 @@ import { effectiveRemaining, placesLeftByDay } from '../ticket/ticket-day-capaci
 import { lastDayEndsAt } from '../ticket/ticket-validation.util.js';
 import { formatSaLocal } from '../reminder-schedule/reminder-schedule-time.util.js';
 import { calculateTicketOrderFees } from './ticket-fee-calculator.js';
+import { getTicketFeeConfig } from '../../shared/payments/payments.config.js';
+import { type EntitlementDerivableEvent } from '../event-pass/event-entitlement.util.js';
+import { resolveEventTicketCommissionBps } from './ticket-commission-rate.util.js';
+import { ticketingControlsFor } from '../ticketing-control/ticketing-control.service.js';
+import { FEES_REFUNDABLE } from '../ticketing-terms/ticketing-terms.config.js';
 
 // ─────────────────────────────────────────
 //  TICKET TYPES ON THE PUBLIC EVENT PAGE (ticket sales Round A)
@@ -18,7 +23,8 @@ import { calculateTicketOrderFees } from './ticket-fee-calculator.js';
 //  (`allInPriceCents`, what one ticket alone costs the guest), and the
 //  fees for one ticket, split (commission, e-velope's fixed fee, processing).
 //  Both are returned: the page's wording waits for legal advice. All from
-//  the one fee calculator. A bigger order costs a little less than n × the
+//  the one fee calculator, at the event's plan's commission now (Round A2;
+//  checkout stores the rate it used). A bigger order costs a little less than n × the
 //  all-in price (Paystack's flat fee is charged once per payment); Round B's
 //  checkout prices the order itself.
 //
@@ -32,7 +38,14 @@ import { calculateTicketOrderFees } from './ticket-fee-calculator.js';
 //  that has a venue capacity (ticket-day-capacity.util.ts). SOLD_OUT and
 //  "only N left" both use it. A day's capacity is never shown, only the
 //  type's availability.
-//  Pausing sales doesn't change a type's availability: `paused` says so.
+//  Pausing sales doesn't change a type's availability: `paused` says so
+//  (the organiser's pause, or the super admin's on the organisation).
+//
+//  Ticket 9, Round B (what the buyer must see before paying): `sellerName`
+//  (the organisation, the seller of record), the event's refund and
+//  cancellation policy, and `feesRefundable` false. allInPriceCents is
+//  exactly what an order of that one ticket is charged; POST
+//  /api/ticket-orders/quote gives a cart's exact total.
 // ─────────────────────────────────────────
 
 export const ONLY_N_LEFT_THRESHOLD = 10;
@@ -66,17 +79,28 @@ export interface PublicTicketType {
 }
 
 export interface PublicTicketSales {
-  // Sales paused by the organiser: nothing can be bought for now.
+  // Sales paused (by the organiser, or e-velope): nothing can be bought for now.
   paused: boolean;
+  // The seller of record: the organisation's name.
+  sellerName: string;
+  refundPolicy: string | null;
+  feesRefundable: false;
   ticketTypes: PublicTicketType[];
 }
 
 export const buildPublicTicketSales = async (
-  event: { id: string; salesPaused: boolean; eventDays: { id: string; label: string; date: Date; endTime: Date | null }[] },
+  event: Omit<EntitlementDerivableEvent, 'eventDays'> & {
+    id: string;
+    salesPaused: boolean;
+    ticketRefundPolicy: string | null;
+    eventDays: { id: string; label: string; date: Date; endTime: Date | null }[];
+  },
   now: Date = new Date()
 ): Promise<PublicTicketSales> => {
+  // A type with no quantity isn't sold (checkout refuses it; Ticket 9 Round
+  // A, D7), so the public page doesn't offer it.
   const rows = await prisma.ticket.findMany({
-    where: { eventId: event.id, isArchived: false, status: 'ACTIVE' },
+    where: { eventId: event.id, isArchived: false, status: 'ACTIVE', totalQuantity: { not: null } },
     include: { admittedDays: { select: { eventDayId: true } } },
     orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
   });
@@ -84,9 +108,10 @@ export const buildPublicTicketSales = async (
   const liveDayIds = event.eventDays.map((d) => d.id);
   const placesLeft = await placesLeftByDay(liveDayIds, prisma, now);
   const eventEnds = lastDayEndsAt(event.eventDays);
+  const feeConfig = getTicketFeeConfig(await resolveEventTicketCommissionBps(event, now));
 
   const ticketTypes = rows.map((row): PublicTicketType => {
-    const fees = calculateTicketOrderFees({ unitPriceCents: row.priceCents, quantity: 1 });
+    const fees = calculateTicketOrderFees({ unitPriceCents: row.priceCents, quantity: 1 }, feeConfig);
     const count = counts.get(row.id) ?? { sold: 0, held: 0 };
     const own = row.totalQuantity === null ? null : Math.max(0, row.totalQuantity - count.sold - count.held);
     const left = effectiveRemaining(own, { admitsAllDays: row.admitsAllDays, admittedDayIds: row.admittedDays.map((d) => d.eventDayId) }, liveDayIds, placesLeft);
@@ -123,5 +148,15 @@ export const buildPublicTicketSales = async (
       maxPerOrder: row.maxPerOrder,
     };
   });
-  return { paused: event.salesPaused, ticketTypes };
+  const [controls, tenant] = await Promise.all([
+    ticketingControlsFor(event.tenantId),
+    prisma.tenant.findUniqueOrThrow({ where: { id: event.tenantId }, select: { name: true } }),
+  ]);
+  return {
+    paused: event.salesPaused || controls.effective.salesPaused,
+    sellerName: tenant.name,
+    refundPolicy: event.ticketRefundPolicy,
+    feesRefundable: FEES_REFUNDABLE,
+    ticketTypes,
+  };
 };

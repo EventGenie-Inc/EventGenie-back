@@ -1,3 +1,4 @@
+import { reopenEventPassSales } from '../helpers/event-pass-sales.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import app from '../../src/app.js';
@@ -33,6 +34,8 @@ const referenceOf = (url: string) => url.split('/').pop() as string;
 let t: PaymentsTenant;
 
 beforeEach(async () => {
+  // Checkouts started before Event Passes were retired (Round 8).
+  reopenEventPassSales();
   installAuth();
   clearSentEmails();
   t = await createPaymentsTenant();

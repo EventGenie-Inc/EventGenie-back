@@ -16,7 +16,8 @@ import { type SubscriptionTier } from '@prisma/client';
 //      subscriptionCurrentPeriodEnd.
 //   2. subscriptionGraceStartedAt — a renewal charge failed; the tenant
 //      keeps full access for a 5-day grace window from that moment,
-//      per the task's explicit rule, before falling to SPARK.
+//      per the task's explicit rule, before falling to FREE (the free
+//      plan; SPARK, renamed in Ticket 14 Round 2).
 //
 //  Custom tiers: this is the BILLING derivation only — which standard
 //  tier Paystack's state gives. A tier check goes through the effective
@@ -50,10 +51,10 @@ const GRACE_PERIOD_MS = GRACE_PERIOD_DAYS * 24 * 60 * 60 * 1000;
 // tenant's own effective tier. Exported here (rather than left as the
 // private const subscription.service.ts already declares for its own
 // tier+period comparison) purely so a second module doesn't have to
-// redeclare the same SPARK<CELEBRATE<ELEVATE ordering — subscription.
+// redeclare the same FREE<SPARK<CELEBRATE<ELEVATE ordering — subscription.
 // service.ts's own local copy is untouched, since its concern (tier AND
 // period together) isn't quite the same shape as this one.
-export const TIER_RANK: Record<SubscriptionTier, number> = { SPARK: 0, CELEBRATE: 1, ELEVATE: 2 };
+export const TIER_RANK: Record<SubscriptionTier, number> = { FREE: 0, SPARK: 1, CELEBRATE: 2, ELEVATE: 3 };
 
 export interface TenantSubscriptionState {
   subscriptionTier: SubscriptionTier;
@@ -68,9 +69,9 @@ export interface TenantSubscriptionState {
 }
 
 export const resolveEffectiveTier = (tenant: TenantSubscriptionState, now: Date = new Date()): SubscriptionTier => {
-  // Nothing to derive — SPARK has no lower fallback and no billing
+  // Nothing to derive — FREE has no lower fallback and no billing
   // state that could lapse.
-  if (tenant.subscriptionTier === 'SPARK') return 'SPARK';
+  if (tenant.subscriptionTier === 'FREE') return 'FREE';
 
   // Cancellation / downgrade-to-a-different-paid-tier: access continues
   // only through the period already paid for. subscriptionPendingTierAfterPeriodEnd
@@ -82,15 +83,15 @@ export const resolveEffectiveTier = (tenant: TenantSubscriptionState, now: Date 
     if (tenant.subscriptionCurrentPeriodEnd && now < tenant.subscriptionCurrentPeriodEnd) {
       return tenant.subscriptionTier;
     }
-    return 'SPARK';
+    return 'FREE';
   }
 
   // Failed-renewal grace — five full days of unchanged access from the
-  // moment the failure was recorded, then SPARK.
+  // moment the failure was recorded, then FREE.
   if (tenant.subscriptionGraceStartedAt) {
     const graceDeadline = tenant.subscriptionGraceStartedAt.getTime() + GRACE_PERIOD_MS;
     if (now.getTime() < graceDeadline) return tenant.subscriptionTier;
-    return 'SPARK';
+    return 'FREE';
   }
 
   // Payments release 1 — THE HARD STOP. A paid period that ended more than
@@ -107,7 +108,7 @@ export const resolveEffectiveTier = (tenant: TenantSubscriptionState, now: Date 
     !tenant.subscriptionNeedsSync &&
     now.getTime() >= tenant.subscriptionCurrentPeriodEnd.getTime() + GRACE_PERIOD_MS
   ) {
-    return 'SPARK';
+    return 'FREE';
   }
 
   return tenant.subscriptionTier;
@@ -119,7 +120,7 @@ export const resolveEffectiveTier = (tenant: TenantSubscriptionState, now: Date 
 // even though effective tier has fallen, e.g. to decide whether a
 // generous fallback quota is reasonable.
 export const isWithinGraceOrPaidPeriod = (tenant: TenantSubscriptionState, now: Date = new Date()): boolean =>
-  resolveEffectiveTier(tenant, now) !== 'SPARK';
+  resolveEffectiveTier(tenant, now) !== 'FREE';
 
 // Presenter — same shape as event-status.util.ts's withEffectiveStatus:
 // swaps the stored field for its effective value before a Tenant object

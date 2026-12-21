@@ -112,20 +112,20 @@ describe("a public event's share link from the API", () => {
 });
 
 describe('a text message from the queue', () => {
-  let savedSpark: SubscriptionTierConfig | null = null;
+  let savedFree: SubscriptionTierConfig | null = null;
   beforeAll(async () => {
-    savedSpark = await prisma.subscriptionTierConfig.findUnique({ where: { tier: 'SPARK' } });
+    savedFree = await prisma.subscriptionTierConfig.findUnique({ where: { tier: 'FREE' } });
     await prisma.subscriptionTierConfig.upsert({
-      where: { tier: 'SPARK' },
-      create: { tier: 'SPARK', maxEvents: null, maxGuestsPerEvent: null, maxSmsPerMonth: null, maxVendorSpaces: null, smsEnabled: true },
+      where: { tier: 'FREE' },
+      create: { tier: 'FREE', maxEvents: null, maxGuestsPerEvent: null, maxSmsPerMonth: null, maxVendorSpaces: null, smsEnabled: true },
       update: { smsEnabled: true, maxSmsPerMonth: null },
     });
   });
   afterAll(async () => {
-    if (savedSpark) {
-      await prisma.subscriptionTierConfig.update({ where: { tier: 'SPARK' }, data: { smsEnabled: savedSpark.smsEnabled, maxSmsPerMonth: savedSpark.maxSmsPerMonth } });
+    if (savedFree) {
+      await prisma.subscriptionTierConfig.update({ where: { tier: 'FREE' }, data: { smsEnabled: savedFree.smsEnabled, maxSmsPerMonth: savedFree.maxSmsPerMonth } });
     } else {
-      await prisma.subscriptionTierConfig.deleteMany({ where: { tier: 'SPARK' } });
+      await prisma.subscriptionTierConfig.deleteMany({ where: { tier: 'FREE' } });
     }
   });
 

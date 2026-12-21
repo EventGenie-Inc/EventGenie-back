@@ -1,6 +1,6 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { authenticate } from '../../shared/middleware/auth.middleware.js';
-import { requireEventAdmin } from '../../shared/middleware/role.middleware.js';
+import { requireEventAdminOrVendor } from '../../shared/middleware/role.middleware.js';
 import { memoryHubGuestUploadIpLimiter, memoryHubGuestUploadLimiter, storageReleaseLimiter } from '../../shared/middleware/rate-limit.middleware.js';
 import { type AuthenticatedRequest } from '../../shared/types/common.types.js';
 import { HttpError } from '../../shared/errors/http-error.js';
@@ -20,9 +20,10 @@ const router = Router();
 //  own, only while unsaved; anything else is 404 UPLOAD_NOT_FOUND. The
 //  file is deleted at once (a failure is retried by the worker).
 //  200 { status: 'ok', data: { released: true } }; releasing again is the
-//  same 200.
+//  same 200. A vendor too (a listing image they picked and dropped): only
+//  ever their own uploads, and a vendor can only be signed vendor images.
 // ─────────────────────────────────────────
-router.post('/files/release', authenticate, requireEventAdmin, storageReleaseLimiter, async (req: Request, res: Response, next: NextFunction) => {
+router.post('/files/release', authenticate, requireEventAdminOrVendor, storageReleaseLimiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;
     const fileId = await storedFileService.release({ userId: auth.user.id }, (req.body as { publicId?: unknown })?.publicId);

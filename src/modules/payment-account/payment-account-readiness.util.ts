@@ -20,7 +20,7 @@ type Db = Prisma.TransactionClient | typeof prisma;
 //  A payout account no longer regresses to FAILED on a refused change (a
 //  change makes a new subaccount and leaves the current one alone,
 //  payment-account.service.ts); a tenant's effective tier can still lapse to
-//  SPARK after a paid event exists, which is why publish re-checks
+//  FREE after a paid event exists, which is why publish re-checks
 //  (assertEventReadyToSellTickets, below).
 //
 //  Deliberately NOT used to gate an actual ticket PURCHASE on an
@@ -92,10 +92,10 @@ export const assertEventReadyToSellTickets = async (event: EntitlementDerivableE
 //  a physical requirement for the Paystack call to succeed, not a
 //  billing-tier capability. Subscription Billing batch: without this
 //  split, a tenant who created a PAID event while on CELEBRATE, then
-//  lapsed to SPARK, would have every in-flight and future ticket sale
+//  lapsed to FREE, would have every in-flight and future ticket sale
 //  on that ALREADY-LIVE event rejected — guests mid-transaction on an
 //  event they did nothing wrong to be part of. "A public event with
-//  tickets sold, on a tenant that drops to Spark, keeps functioning" is
+//  tickets sold, on a tenant that drops to Free, keeps functioning" is
 //  explicit in this batch's brief; this function is what makes that
 //  true. The tenant cannot create OR PUBLISH a new PAID event while
 //  lapsed (assertTenantReadyToSellTickets above still blocks that), but

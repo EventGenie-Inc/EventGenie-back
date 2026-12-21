@@ -10,12 +10,34 @@ export const ADMIN_AUDIT_ACTIONS = {
   // Tenants
   TENANT_SUSPENDED: 'TENANT_SUSPENDED',
   TENANT_REACTIVATED: 'TENANT_REACTIVATED',
+  // Ticket 14, Round 4: a super admin's change (a tier's seat limit lowered,
+  // a custom tier assigned or taken off) put an organisation over its seat
+  // limit, and its team was locked out (seat-lockout.service.ts). A drop
+  // nobody triggered (the hourly job, a webhook) has no actor and isn't
+  // recorded here; the members' lockedAt and lockedReason record it.
+  TEAM_LOCKED_SEAT_DROP: 'TEAM_LOCKED_SEAT_DROP',
+  // Ticket 14, Round 9: the release script (prisma/release-ticket-14.ts)
+  // moved an organisation to Free, by the super admin named with --actor.
+  // Details: { release, before: the billing state, after, planBefore,
+  // planAfter }; never a Paystack code or token.
+  RELEASE_MOVED_TO_FREE: 'RELEASE_MOVED_TO_FREE',
+  // Ticket 14, Round 9b: the release script's --end-now ended an
+  // organisation's subscription at once on our side (no refund, no Paystack
+  // call) and settled it on Free. Details: { release, before: the billing
+  // state, after, planBefore, planAfter, paystackStillActive }; never a
+  // Paystack code or token.
+  RELEASE_SUBSCRIPTION_ENDED: 'RELEASE_SUBSCRIPTION_ENDED',
   // Custom tiers on a tenant
   CUSTOM_TIER_ASSIGNED: 'CUSTOM_TIER_ASSIGNED',
   CUSTOM_TIER_REMOVED: 'CUSTOM_TIER_REMOVED',
   // Events
   EVENT_RESTORED: 'EVENT_RESTORED',
   EVENT_MEDIA_PURGED: 'EVENT_MEDIA_PURGED',
+  // A super admin's decisions on vendor spaces only: a tenant's own restore
+  // requests, image edits and refusals are never logged here (Levy, 2026-12-13).
+  VENDOR_RESTORE_REQUEST_APPROVED: 'VENDOR_RESTORE_REQUEST_APPROVED',
+  VENDOR_RESTORE_REQUEST_REJECTED: 'VENDOR_RESTORE_REQUEST_REJECTED',
+  VENDOR_SPACE_RESTORED: 'VENDOR_SPACE_RESTORED',
   EVENT_GRANTED: 'EVENT_GRANTED',
   // A grant made (platform-wide; each tenant's copy is its own EVENT_GRANTED).
   EVENT_GRANT_CREATED: 'EVENT_GRANT_CREATED',
@@ -33,6 +55,19 @@ export const ADMIN_AUDIT_ACTIONS = {
   TIER_CONFIG_CREATED: 'TIER_CONFIG_CREATED',
   TIER_CONFIG_UPDATED: 'TIER_CONFIG_UPDATED',
   TIER_AVAILABILITY_CHANGED: 'TIER_AVAILABILITY_CHANGED',
+  // A plan's ticket commission changed (Ticket 9, Round A2), platform-wide.
+  // Details: { plan: { kind: STANDARD | CUSTOM | EVENT_PASS, id }, from, to }
+  // in basis points (a custom tier's null: its base plan's rate). Written
+  // beside the tier's own update entry, if it has one.
+  TICKET_COMMISSION_CHANGED: 'TICKET_COMMISSION_CHANGED',
+  // Ticket 14, Round 7: the prices and minimums of extra credits
+  // (credit-price-settings.service.ts), platform-wide. Details: { changed:
+  // field names, before, after } in cents (quantities for the minimums).
+  CREDIT_PRICES_CHANGED: 'CREDIT_PRICES_CHANGED',
+  // Ticket 14, Round 7b: a super admin marked an SMS fulfilment request
+  // replenished (fulfilment-request.service.ts), releasing its held SMS.
+  // Details: { requestId, kind, smsQuantity, note }.
+  FULFILMENT_REQUEST_FULFILLED: 'FULFILMENT_REQUEST_FULFILLED',
   // Starter designs (invitation-starter.service.ts), platform-wide. Details:
   // the starter's id and name, and what changed (field names, statuses,
   // files released); never the document itself.
@@ -66,6 +101,18 @@ export const ADMIN_AUDIT_ACTIONS = {
   // event, the order, each ticket and whether it had been checked in, the
   // reason). No money moved.
   TICKETS_CANCELLED: 'TICKETS_CANCELLED',
+  // Ticket 9, Round B (docs/changelog/2026-12-06-1529-ticket-9-round-b.md).
+  // A Tenant Admin accepted a version of the Ticketing Terms (details: the
+  // version, the four declarations, the IP).
+  TICKETING_TERMS_ACCEPTED: 'TICKETING_TERMS_ACCEPTED',
+  // An event's hosting confirmation (details: event, version, IP).
+  EVENT_HOSTING_CONFIRMED: 'EVENT_HOSTING_CONFIRMED',
+  // An event's refund and cancellation policy set or changed (details: the
+  // event, the old and new text, whether sales were on).
+  TICKET_REFUND_POLICY_CHANGED: 'TICKET_REFUND_POLICY_CHANGED',
+  // The super admin's ticketing controls on an organisation (details: the
+  // control, on or off, the reason, the state after).
+  TICKETING_CONTROL_CHANGED: 'TICKETING_CONTROL_CHANGED',
   // Any other super admin write, recorded by admin-audit.middleware.ts from
   // the request itself (method, path, which fields were sent).
   API_WRITE: 'API_WRITE',

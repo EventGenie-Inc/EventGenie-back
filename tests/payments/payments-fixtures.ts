@@ -98,7 +98,7 @@ export const createPaymentsTenant = async (): Promise<PaymentsTenant> => {
   const suffix = randomUUID();
   const email = `billing-${suffix}@payments.test`;
   const tenant = await prisma.tenant.create({
-    data: { name: `Payments Tenant ${suffix}`, slug: `payments-${suffix}`, email, subscriptionTier: 'SPARK', subscriptionStatus: 'ACTIVE', isArchived: false },
+    data: { name: `Payments Tenant ${suffix}`, slug: `payments-${suffix}`, email, subscriptionTier: 'FREE', subscriptionStatus: 'ACTIVE', isArchived: false },
   });
   const admin = await createUser('TENANT_ADMIN', tenant.id);
   const event = await createTestEvent(tenant.id, admin.id);

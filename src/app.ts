@@ -15,6 +15,7 @@ import tenantRouter from './modules/tenant/tenant.router.js';
 import userRouter from './modules/user/user.router.js';
 import userInvitePublicRouter from './modules/user/user-invite-public.router.js';
 import eventRouter from './modules/event/event.router.js';
+import eventCalendarRouter from './modules/event-calendar/event-calendar.router.js';
 import eventDayRouter from './modules/event-day/event-day.router.js';
 import eventFullUpdateRouter from './modules/event-full-update/event-full-update.router.js';
 import eventDraftRouter from './modules/event-draft/event-draft.router.js';
@@ -29,6 +30,7 @@ import memoryHubRouter from './modules/memory-hub/memory-hub.router.js';
 import memoryHubDownloadRouter from './modules/memory-hub/memory-hub-download.router.js';
 import memoryHubPublicRouter from './modules/memory-hub/memory-hub-public.router.js';
 import vendorRouter from './modules/vendor/vendor.router.js';
+import vendorAdminRouter from './modules/vendor/vendor-admin.router.js';
 import subscriptionTierConfigRouter from './modules/subscription-tier-config/subscription-tier-config.router.js';
 import rsvpFieldRouter from './modules/rsvp-field/rsvp-field.router.js';
 import rsvpResponseRouter from './modules/rsvp-response/rsvp-response.router.js';
@@ -37,11 +39,14 @@ import programItemRouter from './modules/program-item/program-item.router.js';
 import ticketRouter from './modules/ticket/ticket.router.js';
 import ticketSalesRouter from './modules/ticket-sales/ticket-sales.router.js';
 import ticketOrderRouter from './modules/ticket-order/ticket-order.router.js';
+import ticketingTermsRouter from './modules/ticketing-terms/ticketing-terms.router.js';
+import ticketingControlRouter from './modules/ticketing-control/ticketing-control.router.js';
 import ticketPurchaseRouter from './modules/ticket-purchase/ticket-purchase.router.js';
 import rsvpRouter from './modules/rsvp/rsvp.router.js';
 import eventPublicRouter from './modules/event-public/event-public.router.js';
 import registrationSettingsRouter from './modules/registration-settings/registration-settings.router.js';
 import registrationApprovalRouter from './modules/registration-approval/registration-approval.router.js';
+import registrationEmailRouter from './modules/registration-email/registration-email.router.js';
 import announcementRouter from './modules/announcement/announcement.router.js';
 import geocodingRouter from './modules/geocoding/geocoding.router.js';
 import uploadRouter from './modules/upload/upload.router.js';
@@ -52,6 +57,7 @@ import subscriptionRouter from './modules/subscription/subscription.router.js';
 import paymentLedgerRouter from './modules/payment-ledger/payment-ledger.router.js';
 import eventPassRouter from './modules/event-pass/event-pass.router.js';
 import eventPassSignalRouter from './modules/event-pass/event-pass-signal.router.js';
+import messageCreditRouter from './modules/message-credit/message-credit.router.js';
 import invitationDesignRouter from './modules/invitation-design/invitation-design.router.js';
 import { adminInvitationStarterRouter, invitationStarterRouter } from './modules/invitation-starter/invitation-starter.router.js';
 import featureConfigRouter from './modules/feature-config/feature-config.router.js';
@@ -66,8 +72,13 @@ import guestDocumentRouter from './modules/guest-document/guest-document.router.
 import smsDeliveryRouter from './modules/sms-delivery/sms-delivery.router.js';
 import { recordSuperAdminWrites } from './modules/admin-audit/admin-audit.middleware.js';
 import adminConsoleRouter from './modules/admin-console/admin-console.router.js';
+import fulfilmentRequestRouter from './modules/fulfilment-request/fulfilment-request.router.js';
 import { auditLogRouter, tenantAuditLogRouter } from './modules/admin-audit/admin-audit.router.js';
 import { customTierRouter, tenantCustomTierRouter } from './modules/custom-tier/custom-tier.router.js';
+import eventPassTierConfigRouter from './modules/event-pass/event-pass-tier-config.router.js';
+import creditPurchaseRouter from './modules/credit-purchase/credit-purchase.router.js';
+import creditPriceSettingsRouter from './modules/credit-purchase/credit-price-settings.router.js';
+import onceOffRouter from './modules/once-off/once-off.router.js';
 import { customTierRequestRouter, adminCustomTierRequestRouter } from './modules/custom-tier/custom-tier-request.router.js';
 import { eventTemplateRouter, eventGrantRouter } from './modules/event-grant/event-grant.router.js';
 import { assertSmsProviderConfigValid } from './shared/messaging/sms-provider.js';
@@ -235,12 +246,16 @@ app.get('/health', (_req: Request, res: Response) => {
 //  /api/rsvp (public — validate/:token, submit)
 //  /api/public-events (public — view + register by shareToken)
 //  /api/guests
+//  /api/events/calendar (the organisation's events by date, eventCalendar)
 //  /api/attendance
 //  /api/vendors
 //  /api/geocoding (address search — HERE proxy)
 //  /api/payments/subaccount (tenant admin — Paystack subaccount onboarding)
 //  /api/payments/webhook (public — Paystack calls this)
 //  /api/config/features (public — which optional features are on)
+//  /api/config/ticket-commission (public — the public plans' ticket commission)
+//  /api/config/plans (public — the standard plans' prices and which are sold)
+//  /api/config/credit-prices (public — the prices of extra credits)
 //
 //  A switched-off feature's routes 404 through requireFeature
 //  (shared/middleware/feature.middleware.ts), applied inside each
@@ -254,6 +269,8 @@ app.use('/api/guests', guestRouter);
 app.use('/api/attendance', attendanceRouter);
 
 // Event router with nested children
+// The events calendar, before the event router so /:id never takes "calendar".
+app.use('/api/events/calendar', eventCalendarRouter);
 app.use('/api/events', eventRouter);
 app.use('/api/events/:eventId/full', eventFullUpdateRouter);
 app.use('/api/events/:eventId/days', eventDayRouter);
@@ -273,6 +290,7 @@ app.use('/api/events/:eventId/invitation-design', invitationDesignRouter);
 app.use('/api/invitation-starters', invitationStarterRouter);
 app.use('/api/events/:eventId/registration-settings', registrationSettingsRouter);
 app.use('/api/events/:eventId/registrations', registrationApprovalRouter);
+app.use('/api/events/:eventId/registration-emails', registrationEmailRouter);
 app.use('/api/events/:eventId/announcements', announcementRouter);
 app.use('/api/events/:eventId/feedback', feedbackRouter);
 app.use('/api/events/:eventId/documents', guestDocumentRouter);
@@ -281,6 +299,8 @@ app.use('/api/invites/:inviteId/rsvp-responses', rsvpResponseRouter);
 app.use('/api/ticket-purchases', ticketPurchaseRouter);
 // Ticket sales Round B: public checkout and orders (no sign-in).
 app.use('/api/ticket-orders', ticketOrderRouter);
+// Ticket 9, Round B: the organisation's Ticketing Terms.
+app.use('/api/ticketing-terms', ticketingTermsRouter);
 
 // ─────────────────────────────────────────
 //  AUTH ROUTES
@@ -361,6 +381,14 @@ app.use('/api/sms/delivery-reports', smsDeliveryRouter);
 app.use('/api/subscriptions', subscriptionRouter);
 app.use('/api/billing-history', paymentLedgerRouter);
 app.use('/api/event-passes', eventPassSignalRouter);
+// Ticket 14, Round 7: buying extra credits (tenant admins and the creator).
+// Mounted before /api/credits, whose event-admin gate would let event
+// admins this far; the purchase routes check the buyer themselves.
+app.use('/api/credits/purchase', creditPurchaseRouter);
+// Ticket 14, Round 5: the organisation's invitation credits.
+app.use('/api/credits', messageCreditRouter);
+// Ticket 14, Round 8: once-off plans (they replace Event Passes).
+app.use('/api/once-offs', onceOffRouter);
 
 // ─────────────────────────────────────────
 //  PUBLIC CONFIG
@@ -388,6 +416,11 @@ app.use('/api/admin/feedback', feedbackAdminRouter);
 //  Guards are per route, so other /api/admin/* paths pass through.
 // ─────────────────────────────────────────
 app.use('/api/admin', adminConsoleRouter);
+app.use('/api/admin', vendorAdminRouter);
+// SMS fulfilment requests (Ticket 14, Round 7b): /api/admin/fulfilment-requests/processing,
+// /api/admin/fulfilment-requests/:id/mark-replenished,
+// /api/admin/tenants/:tenantId/fulfilment-requests. Per-route guards.
+app.use('/api/admin', fulfilmentRequestRouter);
 
 // ─────────────────────────────────────────
 //  ARCHIVED-EVENT MEDIA (super admin only; anyone else gets the global 404)
@@ -417,8 +450,14 @@ app.use('/api/admin/storage', storageAdminRouter);
 //  Super admin routes give anyone else the global 404.
 // ─────────────────────────────────────────
 app.use('/api/admin/custom-tiers', customTierRouter);
+// Event Pass tiers' own settings (Ticket 9, Round A2): the ticket commission.
+app.use('/api/admin/event-pass-tiers', eventPassTierConfigRouter);
+// Ticket 14, Round 7: the prices and minimums of extra credits.
+app.use('/api/admin/credit-prices', creditPriceSettingsRouter);
 app.use('/api/admin/tenants/:tenantId/custom-tier', tenantCustomTierRouter);
 app.use('/api/admin/tenants/:tenantId/audit-log', tenantAuditLogRouter);
+// Ticket 9, Round B: pause sales, block paid events, restrict.
+app.use('/api/admin/tenants/:tenantId/ticketing-controls', ticketingControlRouter);
 app.use('/api/admin/audit-log', auditLogRouter);
 app.use('/api/custom-tier-requests', customTierRequestRouter);
 app.use('/api/admin/custom-tier-requests', adminCustomTierRequestRouter);

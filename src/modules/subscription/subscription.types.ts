@@ -3,6 +3,7 @@ import { type PaidSubscriptionTier } from './subscription-plans.config.js';
 import { type TenantCustomTierView } from '../custom-tier/custom-tier.types.js';
 import { type LatestSubscriptionPaymentDto } from './latest-subscription-payment.util.js';
 import { type CannotSubscribeReason } from './subscription-state.util.js';
+import { type OnceOffCurrent } from './once-off-state.util.js';
 
 // The single source of truth for what each tier+period costs, exposed
 // read-only — see subscription.service.ts's getPricing for why this
@@ -11,7 +12,12 @@ import { type CannotSubscribeReason } from './subscription-state.util.js';
 // drift silently).
 export interface SubscriptionPricingDto {
   currency: string;
+  // FREE is 0. Every plan has a price (Ticket 14 Round 2b); whether it can
+  // be bought is `offered`.
   prices: Record<SubscriptionTier, Record<SubscriptionPeriod, number>>;
+  // Which paid plans can be bought now. Celebrate and Elevate always; Spark
+  // once its Paystack plan code is set (isPlanOffered).
+  offered: Record<PaidSubscriptionTier, Record<SubscriptionPeriod, boolean>>;
 }
 
 export interface SubscribeDto {
@@ -30,15 +36,20 @@ export interface SubscriptionStatusDto {
   // plan (tier below is what the tenant falls back to), invoiced outside
   // the app: nothing here asks for payment.
   customTier: TenantCustomTierView | null;
+  // Ticket 14, Round 8: the active once-off (tier, startsAt, endsAt,
+  // inForce: its limits are the ones that apply), else null. `tier` below
+  // stays the subscription's own; with inForce the once-off's tier is the
+  // plan.
+  onceOff: OnceOffCurrent | null;
   // The tenant's CURRENT, EFFECTIVE tier — already resolved through
   // effective-tier.util.ts, never the raw stored value.
   tier: SubscriptionTier;
   storedTier: SubscriptionTier;
-  // The paid plan's period and when it ends or renews: null on Spark.
+  // The paid plan's period and when it ends or renews: null on Free.
   period: SubscriptionPeriod | null;
   currentPeriodEnd: Date | null;
   // True only while the tenant is on a paid tier that ends at
-  // currentPeriodEnd, a date still ahead (never on Spark, never without a
+  // currentPeriodEnd, a date still ahead (never on Free, never without a
   // date); pendingTierAfterPeriodEnd only then.
   cancelAtPeriodEnd: boolean;
   pendingTierAfterPeriodEnd: SubscriptionTier | null;
@@ -85,6 +96,10 @@ export interface ActivateSubscriptionInput {
   cardLast4?: string;
   cardExpMonth?: string;
   cardExpYear?: string;
+  // Ticket 14: set when this subscription STARTS a paid plan (from Free or a
+  // custom tier), the credit periods' anchor (credit-period.util.ts). Left out
+  // for a plan change between paid tiers: the period date stays.
+  creditPeriodAnchorAt?: Date;
 }
 
 // A failed checkout initialization is no longer a value in this union —

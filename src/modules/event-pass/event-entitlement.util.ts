@@ -1,5 +1,6 @@
 import { type EventPassTier, type SubscriptionTier } from '@prisma/client';
-import { resolveEffectiveTier, TIER_RANK, type TenantSubscriptionState } from '../subscription/effective-tier.util.js';
+import { TIER_RANK, type TenantSubscriptionState } from '../subscription/effective-tier.util.js';
+import { resolveStandardTier, type OnceOffState } from '../subscription/once-off-state.util.js';
 import { type EventDayLike, endOfDayUtc } from '../event/event-status.util.js';
 import { EVENT_PASS_GRANTED_TIER } from './event-pass-plans.config.js';
 
@@ -81,12 +82,16 @@ export const isEventPassActive = (event: EntitlementDerivableEvent, now: Date = 
 // once inactive, this simply falls back to whatever
 // resolveEffectiveTier already says, exactly as if the pass had never
 // existed — the event keeps working, just without the pass's boost.
+//
+// Ticket 14, Round 8: the tenant's own tier is its standard tier with an
+// active once-off counted (resolveStandardTier, the higher of the two), so a
+// pass only lifts an event above whatever the organisation is on.
 export const resolveEventEntitlement = (
-  tenant: TenantSubscriptionState,
+  tenant: TenantSubscriptionState & OnceOffState,
   event: EntitlementDerivableEvent,
   now: Date = new Date()
 ): SubscriptionTier => {
-  const tenantTier = resolveEffectiveTier(tenant, now);
+  const tenantTier = resolveStandardTier(tenant, now).tier;
   if (!isEventPassActive(event, now)) return tenantTier;
 
   const passTier = EVENT_PASS_GRANTED_TIER[event.eventPass!.passTier];

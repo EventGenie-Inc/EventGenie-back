@@ -6,6 +6,7 @@ import { prisma } from '../prisma/prisma.client.js';
 import { type SessionTokenPayload } from '../../modules/auth/auth.types.js';
 import { runAsRequestViewer } from '../context/request-viewer.context.js';
 import { TERMS_VERSION, TERMS_NOT_ACCEPTED, TERMS_NOT_ACCEPTED_MESSAGE } from '../../modules/terms/terms.service.js';
+import { SEAT_LOCKED, SEAT_LOCKED_MESSAGE, isSeatLocked } from '../../modules/user/seat-locked.util.js';
 
 // ─────────────────────────────────────────
 //  Extend Express Request to carry the
@@ -58,8 +59,8 @@ declare global {
 //  person needs in order to accept use
 //  authenticateAllowingPendingTerms instead:
 //  /api/terms/* and GET /api/tenants/me.
-//  (/api/auth/* and /api/config/features
-//  never use either.) Fails closed: a new
+//  (/api/auth/* and /api/config/* never
+//  use either.) Fails closed: a new
 //  route gets the check unless it opts out.
 // ─────────────────────────────────────────
 const authenticateWith = (opts: { requireTerms: boolean }) => async (
@@ -154,6 +155,7 @@ const authenticateWith = (opts: { requireTerms: boolean }) => async (
         tenantId: true,
         isActive: true,
         isArchived: true,
+        lockedAt: true,
         // In the same query: no extra round trip on every request.
         termsAcceptances: { where: { version: TERMS_VERSION }, select: { id: true }, take: 1 },
       },
@@ -172,6 +174,14 @@ const authenticateWith = (opts: { requireTerms: boolean }) => async (
         status: 'error',
         message: 'Account is inactive or has been archived',
       });
+      return;
+    }
+
+    // Locked out by a drop in the organisation's seat limit (Ticket 14,
+    // Round 4): refused on every request, so a session already open stops
+    // at once, before its tokens run out.
+    if (isSeatLocked(user)) {
+      res.status(403).json({ status: 'error', message: SEAT_LOCKED_MESSAGE, code: SEAT_LOCKED });
       return;
     }
 

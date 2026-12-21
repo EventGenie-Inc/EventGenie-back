@@ -1,6 +1,7 @@
 import { Prisma, type InviteStatus, type PlatformRole } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { type ConsoleEventStatus } from './admin-console.types.js';
+import { GUEST_TICKET_ORDERS_INCLUDE } from '../guest/guest-export.util.js';
 
 // ─────────────────────────────────────────
 //  THE SUPER ADMIN CONSOLE's reads (STEERING "Super admin console"). Read
@@ -97,6 +98,10 @@ const EVENT_SELECT = {
       subscriptionNeedsSync: true,
       customTierId: true,
       customTierEndsAt: true,
+      // Ticket 14, Round 8: an active once-off raises the plan's name.
+      onceOffTier: true,
+      onceOffStartsAt: true,
+      onceOffEndsAt: true,
       customTier: { select: { name: true } },
     },
   },
@@ -272,6 +277,9 @@ export const adminConsoleRepository = {
             take: 1,
             select: { status: true, checkIns: { orderBy: { checkedInAt: 'asc' }, select: { eventDayId: true, checkedInAt: true } } },
           },
+          // A buyer-guest's tickets, for their labels (Ticket 9, Round B, D12).
+          source: true,
+          ticketOrders: GUEST_TICKET_ORDERS_INCLUDE,
         },
       }),
       prisma.guest.count({ where }),

@@ -17,6 +17,7 @@ import { startEventGrantSweeps } from './modules/event-grant/event-grant.service
 import { assertStorageEnvValid } from './modules/upload/upload-folders.js';
 import { assertPaystackKeyMode } from './shared/payments/paystack.client.js';
 import { assertCheckInQrSecretConfigured } from './modules/check-in-pass/check-in-pass-token.util.js';
+import { logAdminEmailConfig } from './shared/messaging/admin-recipients.util.js';
 import { startPaymentMaintenance } from './modules/payment-reconciliation/payment-maintenance.service.js';
 import { startPayoutAccountWorker } from './modules/payment-account/payment-account.worker.js';
 import { startTicketOrderWorker } from './modules/ticket-order/ticket-order.worker.js';
@@ -53,6 +54,9 @@ const start = async (): Promise<void> => {
     // The key that signs check-in QR codes: required on a deployed server
     // (check-in-pass-token.util.ts).
     assertCheckInQrSecretConfigured();
+    // The admin addresses (ADMIN_EMAIL, ADMIN_CC_EMAILS): a malformed or
+    // missing one is logged, never fatal (admin-recipients.util.ts).
+    logAdminEmailConfig();
 
     // Verify Prisma can reach the database
     // before accepting any traffic.

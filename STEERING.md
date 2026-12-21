@@ -32,6 +32,97 @@ silently picking one.
 
 ---
 
+## Changelog index
+
+Every task (a ticket and its round) has one file in `docs/changelog/`,
+named `YYYY-MM-DD-HHMM-<ticket>-<round>.md` by its start time in South
+African time, with these sections: Ticket and round, Branch, Status
+(Planned / In progress / Blocked / Done / Shipped), Brief (the spec as
+given), Audit summary, Decisions (dated, with who decided; only ever added
+to: a changed decision is a new dated line naming the one it replaces),
+Changes, Tests (with revert-and-fail results), Open items / next.
+
+**Task-level decisions go in the changelog, not here.** This file keeps
+only rules that stay true for the whole project; since 2026-12-06 each new
+one is a single line in "Project rules" below, ending with the changelog it
+came from. (Older sections below predate this and are to be moved out in a
+separate clean-up.)
+
+Newest first:
+
+- 2026-12-21 · `2026-12-21-1439-credits-ui-polish.md` · Credits UI polish after Ticket 14 (frontend, `fix/credits-ui-polish`, from Levy's testing on dev): the "Credits: …" pill gone from the menu and the top bar on every screen size (the component and its specs deleted; the balance stays on Subscriptions & Billing); fulfilment statuses are the number followed by a small dot instead of a "300 PROCESSING" tag, via a new shared `app-status-dot` (no tooltip component existed: hover, keyboard focus and tap show its word, which is also its accessible name; 44px tap area, focus outline; the dot goes under a word only in a cell too narrow for both): yellow Processing on Subscriptions, the calculator's "Your credits" and "After this purchase", the credits callback ("75 SMS credits (1 000 ●)"), refusals and the send-blocked modal; the super admin's request lists show the dot after the SMS figure, "Fulfilled" renamed "Replenished" (green), Auto-approved neutral and Cancelled muted dots, the dashboard's "3 ●" beside its link; the "being set up" sentence kept; Processing and Next refill no longer collide; checked at 360, 390 and 1280px (no sideways scrolling, no console errors); 12 new tests, 15 revert-and-fail mutations all caught; full suite 3,416 passed, 0 failed · Done, decisions confirmed by Levy (21 Dec), merged into dev
+- 2026-12-21 · `2026-12-21-1340-ticket-14-terms-wording.md` · Ticket 14, Plans and subscriptions, Terms of Service pricing wording (frontend, `fix/terms-pricing-wording`): only what ticket 14 made wrong; §3 Paystack takes plans, once-offs and extra credits, a sentence each on extra credits (SMS, email, reminder rounds, announcements) and once-offs (a paid plan's limits for 30 days, one payment); §4 Event Passes no longer sold, one already bought still lasting until 30 days after its event (as `resolveEventPassExpiry` does; the brief said until the event ends, flagged), the per-pass guest numbers removed; §5 plan SMS and other credits refill monthly from the subscription's start, yearly plans too, unused plan credits not carried over, bought credits carried over until used; ticket sales, ticket refunds and POPIA untouched; "Last updated" 21 December 2026 with `TERMS_VERSION` kept at 2026-12-01, no re-acceptance (Levy); 1 new test, 4 updated, revert-and-fail caught by 5; full suite 3,413 passed, 0 failed · Done, decisions confirmed by Levy (21 Dec), merged into dev
+- 2026-12-21 · `2026-12-21-1034-ticket-14-round-9b-end-now.md` · Ticket 14, Plans and subscriptions, Round 9b (`feat/ticket-14-round-9b-end-now`): `prisma/release-ticket-14.ts --end-now <ids|all-subscribed>` ends subscriptions at once on our side through the refund's shared end-now path (`end-subscription-now.ts`: Free, PROCESSING plan holds cancelled, a `SUBSCRIPTION_TIER_CHANGED` ledger row with reason `RELEASE_ENDED`), with no refund and no Paystack call, then `settleOnFree` and the seat rule, audited `RELEASE_SUBSCRIPTION_ENDED` with the billing state before; Levy's rule (21 Dec): organisations on a current custom tier and the internal organisation are never touched (not ended even if named, not moved to Free, never paused; the dry run says "custom tier, unchanged"), everyone else the same, Ndofire's special case removed; a named excluded or unsubscribed id is skipped with its reason, an unknown id refused; a WARNING to disable it in the Paystack dashboard first where our records show it still active; dry run unless `--apply --actor`, refuses pauses unless `--allow-pause`; `docs/release/ticket-14.md` (disable in Paystack, dry run, `--end-now` plus `--apply`; custom tiers first); no migration; 9 script tests (replacing 5) plus the refund's ledger row, 26 revert-and-fail mutations all caught; db:check-drift passes; full suite 2,271 passed, only the 2 known db-guard failures · Done, merged into dev
+- 2026-12-20 · `2026-12-20-1335-ticket-14-round-8-frontend.md` · Ticket 14, Plans and subscriptions, Round 8 (frontend, `feat/ticket-14-round-8-frontend`): once-offs replace Event Passes and SMS bundles; Subscriptions' "Once-off" section from `GET /api/once-offs` (each tier's price, "30 days of [tier]", the backend's refusal with Buy off; Buy asks `POST /api/once-offs/quote` first and shows the dates, new/extend/replace and the quote's notice as sent, then the checkout and Paystack; 409 pending names the once-off, 409 not an upgrade or custom tier read the options again; only `canBuy` sees Buy, others "Ask your account admin"; shown only with payments on); `/billing/once-off/callback` (reconcile, the plan read again, "You're on Elevate until …", the Round 7b SMS sentence); "[Tier] once-off until [date]" in the Current plan card while `onceOff.inForce` (from `/api/subscriptions`, else `/api/tenants/me`); tier gating already followed `planSettings` (now tested with a once-off); every place selling passes or bundles removed (the pass purchase page and SMS bundle modal, EventPassGate in Manage Event and the wizard, now the shell's prompt mentioning once-offs; the pass panel read-only; `/events/:id/pass/purchase` redirects to `/subscription#once-off`; the old callbacks kept, their cancelled action "See once-offs"); 410 `EVENT_PASS_RETIRED` / `SMS_BUNDLE_RETIRED` as a plain message pointing to once-offs with a "See once-offs" link; the pricing page's once-off cards from `onceOffPriceCents` / `onceOffDays` in place of the pass tiers; the super admin Event Passes page read-only with a retired note (the editor removed); labels for the `ONCE_OFF` fulfilment kind, the once-off ledger and `NOT_GRANTED`; the terms page untouched; then (backend Round 9) the calculator's "After this purchase" shows `after.sms.processingAfter` as the yellow Processing count and `availableAfter` as sent; 46 new tests, 43 revert-and-fail mutations all caught; full suite 3,412 passed, 0 failed · Done, decisions confirmed by Levy (21 Dec), merged into dev
+- 2026-12-20 · `2026-12-20-1150-ticket-14-round-9-release.md` · Ticket 14, Plans and subscriptions, Round 9 (release preparation, `feat/ticket-14-round-9-release`): a send short only of SMS still being set up says "Your SMS credits are being set up and will be ready soon." (never buy more, fewer guests or how; same code as before); the purchase quote's `after.sms` keeps SMS being bought out of `boughtAfter`/`availableAfter` and adds `processingNow`/`processingAfter`; the release switches audited, both already global flags (paid ticket sales `ticketing`, vendor space, discovery and listing `vendors`; `FEATURES_DISABLED=…,vendors,ticketing` on production, confirmed by `GET /api/config/features`), no new flag; `prisma/release-ticket-14.ts` (dry run by default; `--apply --actor <super admin>`; refuses while anyone would be paused unless `--allow-pause`; organisations on a non-Free tier with no paid subscription move to Free via `settleOnFree`, audited `RELEASE_MOVED_TO_FREE`; Ndofire Silent Moves, the internal organisation and paid ones never moved); `docs/release/ticket-14.md` (env vars, super admin settings, switches, the 20 migrations in order, `db:status`, rollback); no migration; 18 new tests, 24 revert-and-fail mutations all caught; db:check-drift passes; full suite 2,267 passed, only the 2 known db-guard failures · Done, choices confirmed by Levy (21 Dec), merged into dev
+- 2026-12-17 · `2026-12-17-1700-ticket-14-round-8-once-offs.md` · Ticket 14, Plans and subscriptions, Round 8 (Part D, once-offs replace Event Passes, `feat/ticket-14-round-8-once-offs`): a standard tier's full limits for 30 days as a one-time Paystack payment (Spark R299, Celebrate R599, Elevate R1,099, `ONCE_OFF_PRICES_CENTS`), the organisation's own (`/api/once-offs`: overview, quote, purchase, reconcile; tenant admins and the creator); the plan is the higher of the subscription and the once-off, custom tiers first; one at a time (same tier extends 30 days from its end, higher replaces from now without refund, lower or not above the subscription 409 `ONCE_OFF_NOT_AN_UPGRADE`, custom tier 409 `ONCE_OFF_ON_CUSTOM_TIER`), decided again at payment under the organisation's lock; credit periods are 30-day blocks from the purchase, the plan's own anchor after; a `ONCE_OFF` fulfilment request with the plan SMS held; the hourly job ends it and applies the seat drop, and any unprompted seat drop emails the creator once; refunds take away its remaining days and cancel its request; new Event Passes 410 `EVENT_PASS_RETIRED` and SMS bundles 410 `SMS_BUNDLE_RETIRED`, active passes keep working; `GET /api/config/plans` adds `onceOffPriceCents`; one additive migration; 29 new tests, 26 revert-and-fail mutations all caught; db:check-drift passes; full suite 2,249 passed, only the 2 known db-guard failures · Done, choices confirmed by Levy (20 Dec), merged into dev
+- 2026-12-17 · `2026-12-17-1655-ticket-14-round-7b-frontend.md` · Ticket 14, Plans and subscriptions, Round 7b (frontend, `feat/ticket-14-round-7b-frontend`): SMS being set up shows as a yellow "Processing" wherever the SMS balance shows (the top bar's credits, Subscriptions, the calculator's balance and "After this purchase", the payment callback), with `planOnHold` the plan's SMS too (Remaining reads Processing, an unlimited plan stays Unlimited), and only the brief's sentence ("Your SMS credits are being set up. This usually takes a few hours."), never why; a shortage with `processing: true` keeps the server's message as it is, shows Processing in place of "Buy more credits" for that SMS (refusal actions, the refused send's dialog, the quote before a send), anything else short still offered; the super admin organisation page's "Credit and plan requests" (newest first, status filter; Processing yellow, Fulfilled green, Auto-approved neutral, Cancelled muted; what was bought, SMS, amount, payment reference, dates, who fulfilled and their note) with "Mark as replenished" on Processing ones (confirm, optional note up to 1,000, `alreadyFulfilled` quiet, 409 read again with the server's message, the audit log refreshed and labelled "Marked SMS as replenished"); the dashboard's yellow "N processing" from `fulfilment.processing`, only above 0, to the new `/admin/fulfilment-requests` (every Processing request, each linking to its organisation, with the same action; in the admin menu under Plans); the 1280px top bar's role badge kept clear of the credits pill, a long email cut with "…" and its full address as its title; 43 new tests, 36 revert-and-fail mutations all caught; full suite 3,397 passed, 0 failed · Done, not committed
+- 2026-12-17 · `2026-12-17-1014-ticket-14-round-7-frontend.md` · Ticket 14, Plans and subscriptions, Round 7 (frontend, `feat/ticket-14-round-7-frontend`): the credits calculator at `/credits`, reached from Subscriptions and every "Buy more credits": SMS, email, reminder rounds and announcement packs of 5 (each with its guests) in any mix, a live preview from `GET /api/config/credit-prices` and the server's numbers from the debounced `POST /api/credits/purchase/quote` (line totals, the volume price, unmet minimums in its words, the total and the R20 note, "After this purchase you'll have"), Buy to Paystack with 409 `PAYMENT_ALREADY_PENDING` (continue that checkout) and the 422 codes, and `/billing/credits/callback` (reconcile, then the new balance); every refusal's "Buy more credits" pre-fills what is missing, guests from the shortage's `reach`; the guests start at `largestPendingGuests` / `largestEventGuests`; buying follows `canBuyCredits` only (Levy, 17 Dec), anyone else sees the balance and "Ask your account admin"; each plan card's credits a month in a smaller card with "Add more credits", bought rounds and announcements by guest size, the refill note; billing history labels `CREDITS`; the super admin Credit Prices editor (only changes sent, in cents); the pricing page's numbers from `GET /api/config/plans` (Round 7c contract checked against backend dev at c0288e1); the Event Pass Guests row gone (`guestCap` dropped in Round 7); terms of service left as is (Levy); 58 new tests, 25 revert-and-fail mutations all caught; full suite 3,354 passed, 0 failed · Done, not committed
+- 2026-12-17 · `2026-12-17-0911-ticket-14-round-7b-sms-fulfilment.md` · Ticket 14, Plans and subscriptions, Round 7b (SMS fulfilment requests, plus ticket 17 / EG-72 admin emails CC, `feat/ticket-14-round-7b-sms-fulfilment`): a `FulfilmentRequest` for every successful credit purchase and every plan subscribe or upgrade (none for renewals or downgrades; never deleted; organisation, buyer, items, amount, payment reference, status, timestamps, who fulfilled), idempotent per purchase or subscription; no SMS is `AUTO_APPROVED`, credited at once; SMS is `PROCESSING`: bought SMS lots held (`MessageCreditLot.held`, shown as `processing`, not usable), on a subscribe or upgrade that period's plan SMS held (`planOnHold`; bought SMS already owned stays usable, later periods not held), everything else released at once; `POST /api/admin/fulfilment-requests/:id/mark-replenished` (super admin, optional note, row-locked, idempotent, audited `FULFILMENT_REQUEST_FULFILLED`, 409 `FULFILMENT_NOT_PROCESSING`), an organisation's requests (newest first, status filter) and all `PROCESSING` with a count (also on `GET /api/admin/stats` as `fulfilment.processing`); a refund or lost chargeback of a `PROCESSING` request cancels it and removes the held SMS; every request emails Levy (organisation, what was bought, amount, status, link to `/admin/tenants/:id`), no credits used; `GET /api/credits` SMS gains `processing` and `planOnHold`, shortages `processing`; every admin email to `ADMIN_EMAIL` with `ADMIN_CC_EMAILS` in CC (no hard-coded admin address, malformed CC logged and skipped at start-up, `PAYMENTS_ALERT_EMAIL` as the fallback), the email engine gains `cc`, `.env.example` added; one additive migration; 22 new tests, 30 revert-and-fail mutations all caught; db:check-drift passes; full suite 2,211 passed, only the 2 known db-guard failures · Done, not committed
+- 2026-12-17 · `2026-12-17-0859-ticket-14-round-7c-reads.md` · Ticket 14, Plans and subscriptions, Round 7c (three reads for the Round 7 frontend, `feat/ticket-14-round-7c-reads`): `GET /api/config/plans` gives each standard plan's `maxSmsPerMonth`, `emailCredits`, `reminderRoundsPerPeriod`, `announcementsPerPeriod`, `maxSeats` and `maxEvents` (null unlimited; same 300 s cache, no custom tiers); `GET /api/credits` adds `canBuyCredits` (one shared check, `canBuyCredits` in `credit-buyer.util.ts`, which the purchase routes now refuse with) and `largestPendingGuests` / `largestEventGuests` (counting queries over active events: published, not archived, not finished; Event Pass and granted events included; plus-ones, archived guests and registrations awaiting approval never counted; 0 with none); no migration; 9 new tests, 18 revert-and-fail mutations all caught; full suite 2,198 passed, only the 2 known db-guard failures · Done, choices confirmed by Levy (17 Dec), merged into dev
+- 2026-12-17 · `2026-12-17-0825-ticket-14-round-7-bought-credits.md` · Ticket 14, Plans and subscriptions, Round 7 (Part E, buying extra credits, `feat/ticket-14-round-7-bought-credits`): SMS, email, reminder rounds (per guest reached) and announcement packs (5, per guest per announcement) bought in any mix from one calculator, every price, the SMS volume price (every SMS in an order of 1,000 or more) and every minimum (25 SMS, 50 emails, R10 of rounds, R15 of packs, R20 a purchase) a super admin setting (`CreditPriceSettings`, audited `CREDIT_PRICES_CHANGED`; `GET /api/config/credit-prices` public and cached), Part E's numbers the defaults; `POST /api/credits/purchase/quote` (lines, total, unmet minimums, "after this purchase") and `POST /api/credits/purchase` (priced again from the settings, minimums refused, the SMS top-up's Paystack pattern scoped to the organisation, `CreditPurchase`), tenant admins and the creator only (403 `CREDITS_PURCHASE_FORBIDDEN`); bought credits are lots (`MessageCreditLot`, every BOUGHT use names its `lotId`), granted once by the webhook with billing history, rolling over and surviving plan changes, used after the plan's; a bought round or announcement covers up to its own guest count (the smallest that fits, then the oldest; `shortage.guests` when none is big enough); a full refund or lost chargeback removes only the unused, the used recorded and Levy alerted, never negative; `maxGuestsPerEvent` neither returned nor accepted (tier settings, custom tiers, `/api/tenants/me`, an event's plan, `tenantLimit`, the Event Pass settings' `guestCap`), the columns kept; yearly plans already refilled monthly (a test added); one additive migration; 29 new tests, 25 revert-and-fail mutations all caught; db:check-drift passes; full suite 2,189 passed, only the 2 known db-guard failures · Done, not committed
+- 2026-12-16 · `2026-12-16-2016-ticket-14-round-6-frontend.md` · Ticket 14, Plans and subscriptions, Round 6 (frontend, `feat/ticket-14-round-6-frontend`): reminder rounds and announcements on Subscriptions and in the credits indicator (allowance, used, remaining, bought, refill, "Unlimited"); the `REMIND` quote before a manual reminder ("This uses 1 reminder round (N left)" plus SMS credits; no round for texts only or nobody) and `POST /api/events/:eventId/announcements/credit-quote` before an announcement ("This uses 1 announcement (N left)"); scheduling off with the upgrade message when the plan has no rounds, and the `NO_REMINDER_ROUNDS` / `REMINDER_ROUNDS_NOT_IN_PLAN` skips in plain words with "Buy more credits" or "See plans"; credit refusals read each shortage's `type` ("this needs 1 reminder round"), the monthly SMS wording gone; skipped registration emails: the note on Subscriptions linking the public events that owe them (each probed, Levy, 16 Dec), and on the event the list (no-email guests shown, not selectable), quote, send all or selected, retry for `failed`, 409 and 422 handled; approvals out of email credits go through with a warning; "Max guests / event" removed from both tier editors (not sent), the plan summary, pricing, the Event Pass and pass purchase (no guest question or preselection, Levy, 16 Dec) and the custom plan request (Levy, 16 Dec), 5,000 cap kept; credits hints for rounds and announcements; about 60 new tests, 22 revert-and-fail mutations all caught; full suite 3,296 passed, 0 failed · Done, not committed
+- 2026-12-16 · `2026-12-16-1725-ticket-14-round-6-reminders-announcements.md` · Ticket 14, Plans and subscriptions, Round 6 (Part C, reminder rounds and announcements per billing period, `feat/ticket-14-round-6-reminders-announcements`): a reminder (manual or scheduled) that queues any email uses one reminder round however many guests, its texts one SMS credit each and no round; an organiser announcement uses one announcement; neither uses email credits; `reminderRoundsPerPeriod` and `announcementsPerPeriod` from the organisation's plan per credit period with no carry-over, through the Round 5 service and ledger (additive: nullable `MessageCreditUse.creditType` with enum `MessageCreditType`, filled from `channel`; `emailSendId`, `announcementId`); reserved in the send's transaction under the credit lock, a round and its texts all or nothing; empty unlimited, 0 `CREDITS_NOT_IN_PLAN`, none left `CREDITS_INSUFFICIENT` (shortages gain `type`); a reminder none of whose emails went, and an announcement none of whose emails went, give their use back, rejected texts their SMS credits; the cancellation email and the daily limits unchanged; a scheduled reminder with no round left is SKIPPED (`NO_REMINDER_ROUNDS`, `REMINDER_ROUNDS_NOT_IN_PLAN`) and the organiser emailed, scheduling refused with none in the plan; the monthly SMS quota removed (the pass bundle stays); `GET /api/credits` adds `reminderRounds` and `announcements`, quotes `action: 'REMIND'` and `POST .../announcements/credit-quote`; the organisation and plan read before any lock (a pool-starvation timeout under concurrent sends, Round 5's queue included); no plan setting changed (Levy, 16 Dec, decisions recorded); one additive migration; 33 new tests, 26 revert-and-fail mutations all caught; db:check-drift passes; full suite 2,160 passed, only the 2 known db-guard failures · Done, not committed
+- 2026-12-16 · `2026-12-16-1659-ticket-14-round-5-credits-frontend.md` · Ticket 14, Plans and subscriptions, Round 5 (frontend, `feat/ticket-14-round-5-credits-frontend`): invitation credits in the screens; the balance from `GET /api/credits` on Subscriptions (plan allowance, used, remaining, bought, next refill; "Unlimited") and a credits indicator in the app shell (tenant admins; in the drawer on phones); `POST /api/events/:eventId/invites/credit-quote` before a bulk send and a resend (which now asks first), "This uses N email credits and N SMS credits. You have X and Y." beside Send, Send disabled with what is missing and "Buy more credits" (to Subscription until Round 7) when it doesn't fit, no count for an unlimited type, an active pass's texts as "uses N of this event's texts"; `CREDITS_INSUFFICIENT` and `CREDITS_NOT_IN_PLAN` recognised in one place and shown in the send-blocked dialog (the server's message, what is missing, "Buy more credits" or "See plans"), the selection kept; approvals quoted on the screen from the balance (1 email credit per registrant with an email) and `emailSkipped: 'NO_CREDITS'` worded on its own (Levy, 16 Dec: the quote route refuses public events); the per-event guest limit's blocks, bar and upsell removed (5,000 ceiling and capacity kept); "SMS credits / period" and the Seats and credit hints in both tier editors and the plan summary; skipped registration emails left to the Round 6 frontend (Levy, 16 Dec); 44 new tests, 33 revert-and-fail mutations all caught; full suite 3,236 passed, 0 failed · Done, not committed
+- 2026-12-16 · `2026-12-16-1602-ticket-14-round-5b-skipped-emails.md` · Ticket 14, Plans and subscriptions, Round 5b (registration emails skipped for lack of credits, `feat/ticket-14-round-5b-skipped-emails`): each `MessageCreditShortfall` row is resolved once (`resolvedAt`, `resolution` SENT, GUEST_REMOVED or GUEST_DECLINED, `resolvedBy`), never deleted; `registrationEmailsSkipped` counts open rows in any period; removed or declined guests (archived, gone, no live invite, a declined registration or RSVP no) resolved by a sweep before every count, list, quote and send; `GET /api/events/:eventId/registration-emails/skipped` (one entry per guest with name, email, skippedCount), `POST .../send-skipped` and `.../send-skipped/quote` (`{ guestIds? }`): one email credit per guest, rows claimed and credits reserved in one transaction under the credit lock, all or nothing with `CREDITS_INSUFFICIENT` or `CREDITS_NOT_IN_PLAN`, a provider refusal refunded and reopened, at most 500 per send, a cancelled or finished event 409; any registration email that goes resolves what was owed; guest management's access, another organisation's event 404; one additive migration; 12 new tests, 17 revert-and-fail mutations all caught; db:check-drift passes; full suite green apart from the 2 known db-guard failures · Done, not committed
+- 2026-12-16 · `2026-12-16-0925-ticket-14-round-5-credits.md` · Ticket 14, Plans and subscriptions, Round 5 (Part C, invitation credits, `feat/ticket-14-round-5-credits`): every invitation email and text (bulk send, resend, public registration, registering again, approval) uses one credit of its channel, reserved in the send's transaction under a per-organisation lock and recorded in an append-only ledger (`MessageCreditUse`, refunds as negative rows); plan credits (`emailCredits`, `maxSmsPerMonth`) per credit period with no carry-over, then bought (the leftover of Event Pass SMS bundles whose pass has ended; an active pass's event still texts from its bundle); empty is unlimited, 0 refuses with `CREDITS_NOT_IN_PLAN`, short refuses the whole batch with `CREDITS_INSUFFICIENT` and `details.shortages`; a provider rejection or a dropped message gives the credit back, an unconfirmed text or later failure doesn't; a registration out of credits still goes through without its email (`MessageCreditShortfall`); `GET /api/credits` and `POST /api/events/:eventId/invites/credit-quote`; the per-event guest limit no longer blocks (5,000 ceiling stays); reminders, announcements and account, billing and ticket emails use none; the allowance always the organisation's plan, never the event's or an EventGrant (Levy, 16 Dec); no plan setting changed (Levy sets the numbers in the super admin); one additive migration; 31 new tests, 15 revert-and-fail mutations all caught; db:check-drift passes; full suite green apart from the 2 known db-guard failures · Done, not committed; Event Pass rule as built and the feedback request uncredited (Levy, 16 Dec)
+- 2026-12-16 · `2026-12-16-0819-ticket-14-round-4-frontend.md` · Ticket 14, Plans and subscriptions, Round 4 (frontend, `feat/ticket-14-round-4-lockout-frontend`): 403 `SEAT_LOCKED` handled once, in the auth interceptor (request-otp, verify-otp, refresh-session and every authenticated request; exchange-session through its existing account-unavailable path): the server's message on the login screen, an open session signed out to it, nothing retried, never the suspended wording; Team ▸ Users shows paused members (`locked`) with a "Paused" badge and Reinstate (`POST /api/users/:id/reinstate`, the row replaced with the answer; the seat refusal with "See plans"; 409 `MEMBER_NOT_LOCKED` reads the list again with a note), "Paused members don't use a seat." by the seat line, and no Change role or Suspend on the creator's row (`isCreator`; a 403 `CREATOR_PROTECTED` shows the server's message and reads the list again); the super admin's standard and custom tier editors ask the seat-drop preview before saving a lower `maxSeats` and confirm when organisations would be over; the audit log labels `TEAM_LOCKED_SEAT_DROP` and lists `TENANT_REACTIVATED`'s `usersLeftSuspended`; 46 new tests, 38 revert-and-fail mutations all caught; full suite 3,202 passed, 0 failed · Done, not committed
+- 2026-12-15 · `2026-12-15-1947-ticket-14-round-4.md` · Ticket 14, Plans and subscriptions, Round 4 (Part B, lockout and reinstatement, `feat/ticket-14-round-4-lockout`): a drop (the seat limit below the seat count, whatever the cause) locks every active team member but the creator (`User.lockedAt`, not suspended, assignments kept), cancels open invitations and revokes their sessions, through one function run after every plan or custom tier change and hourly, harmless twice; a locked member takes no seat and gets 403 `SEAT_LOCKED` with Levy's message at every sign-in step and request; tenant admins (and super admins) reinstate one at a time through `withinSeatLimit` (`GET /api/users/locked`, `POST /api/users/:id/reinstate`); organisation reactivation leaves locks and is seat-checked oldest first; only a super admin may suspend, delete or demote the creator (403 `CREATOR_PROTECTED`); the super admin's seat-drop previews for tiers and custom tiers, and saving applies the rule; one additive migration; 26 new tests, 42 revert-and-fail mutations all caught; db:check-drift passes · Done; full suite green apart from the 2 known db-guard failures; choices confirmed by Levy (16 Dec); not committed
+- 2026-12-15 · `2026-12-15-2024-vendor-public-profile-frontend.md` · Vendor public profile (frontend, `fix/vendor-public-profile-frontend`): a Website field on the vendor space form under "Show website", checked with the backend's own rule and messages, sent as typed and shown as the server saved it, with a website 422 shown beside the field as written (matched by message; a backend code is backlog); the "no website" note only while the field is blank; the profile by direct link through `GET /api/vendors/discover/:id`, a 404 (archived, inactive or unknown) shown as a plain "This vendor isn't available" page; the website a link only when it is http or https; round 2 (Levy, 15 Dec): the profile route on browse's plan guard, letting through clicks from event-scoped Nearby (Event Pass), "Back" to Browse vendors when the profile is the app's first page, and fixes from the 360px, 390px and 1280px check; 30 new tests, 39 revert-and-fail mutations all caught; full suite 3,156 passed, 0 failed · Done, not committed
+- 2026-12-15 · `2026-12-15-0619-vendor-public-profile.md` · Vendor public profile (backend, `fix/vendor-public-profile`): `GET /api/vendors/discover/:id`, one active, unarchived space's public listing (search's own allowlist and response, no distance), the same roles and plan gate as search (403 before the lookup), 404 for archived, inactive or unknown; a space's website checked on create and update (http or https with a dotted host, no user or password, at most 2,000 characters, a bare domain given `https://`, blank clears; path and rule confirmed by Levy, 15 Dec); search and the profile send a saved website only when it passes that rule (Levy, 15 Dec), the space's own reads unchanged; 8 new tests, 20 revert-and-fail mutations all caught; db:check-drift passes; full suite green apart from the 2 known db-guard failures (rerun after the website filter) · Done, not committed
+- 2026-12-15 · `2026-12-15-0005-vendor-admins-frontend.md` · Vendor admins (frontend, `feat/vendor-admins-frontend`): Team ▸ Users offers "Vendor Admin" (invite and role change) only while vendors are on and the plan has the marketplace, with a required picker of the organisation's active vendor spaces (`vendorSpaceIds`) and invitation rows naming their spaces; a vendor space's members section for tenant admins (its vendor admins and invitations; invite with the space chosen, assign an existing vendor admin, remove saying the account and seat stay); the form's Area (filled from the address, refilled when cleared) and Public listing switches (show email, phone, website; off by default); search shows the area, whole kilometres ("under 1 km"), contact only when present, services with their products (no map exists); refusal codes in plain words, seat and marketplace refusals in the server's words with the shared see-plans rule; 37 revert-and-fail mutations all caught; full suite 3,126 passed, 0 failed · Done, not committed; Levy to decide on a Website field
+- 2026-12-14 · `2026-12-14-2204-vendor-admins.md` · Vendor admins (backend, `feat/vendor-admins`): a tenant admin invites a vendor admin with vendor spaces through the team invitation (seat-checked), accepting links the spaces; assign, remove and list a space's vendor admins; a vendor admin reads and edits only their linked spaces in their own organisation (one rule; services and products held to the URL's space, closing the sibling-space hole); marketplace search returns only a public listing allowlist (organisation and user ids, Cloudinary ids gone; Levy, replacing the earlier contact-details decision): an editable `area` instead of the street address, coordinates rounded to 2 places, email/phone/website only behind per-space switches (off by default); direct create of a vendor admin, and a role change to one, need the marketplace; `distanceKm` in whole kilometres; Levy confirmed decisions 1 to 5 and the listing's service and product fields; Memory Hub and guest export refusals name no plan; two additive migrations (`TeamInvite.vendorSpaceIds`; `VendorSpace.area` with a backfill and the three switches); 23 new tests, every revert-and-fail mutation caught (43) · Done; full suite green apart from the 2 known db-guard failures; db:check-drift passes; nothing awaits Levy; not committed
+
+- 2026-12-13 · `2026-12-13-1345-vendor-space-fixes-frontend.md` · Vendor space fix round (frontend, `vendor-continue`): the review's must fix and should fix items and the nice-to-haves; dev's API URL, `src/app.zip` and the route notes gone, every spec compiles, the dashboard's vendor card hidden (Levy; a platform-wide count is a backend item), reformatting undone hunk by hunk, the shared see-plans rule on the list and form, the restore dialog showing the server's limit message with no dead button, the 360px breaks fixed; archive and Approve asked first, archived spaces like archived events, Retry's URL, no `tenantId` on uploads, service images, the bell counted on open and after a decision; plain words, South African dates, rand prices; aligned with the backend's final contract (codes, images, no `vendorDraftId`, saves retried while the upload isn't ready); no vendor screen names a plan (Levy, with a spec); revert-and-fail 14 of 14 caught; older images (no public id) kept only while untouched, dropped on replace or remove (Levy, 13 Dec: as built); full suite 3,069 passed, 0 failed · Done, not committed
+- 2026-12-13 · `2026-12-13-1348-vendor-space-fix-round.md` · Vendor space fix round (backend, `feature/vender-continue`): the review's must fix and should fix items; step 2 replaced by Levy: a migration drift check Levy runs on dev (scripts/migration-drift-check.ts), the vendor migration re-dated to 20261213120000 and made safe on any database (proven on a fresh database and a copy of dev; Product.imageUrls takes dev's default), a dev-only history cleanup script, `db:check-drift` and `db:status` with a STEERING rule; vendors kept to their own space's uploads, images through acceptUpload with archivedAt and a 30-day retention rule, restore under the shared limit check, wording and lock, restore emails and a rate limit, no plan named in vendor refusals; 41 new tests, 28 revert-and-fail mutations all caught · All steps done; full suite green apart from the 2 known db-guard failures; 2b proven 14 Dec; waits for Levy to run the dev cleanup (2c); not committed
+- 2026-12-11 · `2026-12-11-1841-vendor-space-review-frontend.md` · Vendor space review (frontend, `vendor-continue`, Artmash's image upload and restore-request screens): dev merged in (9b7f9fb, local; admin-shell.html kept dev's sidebar, the two CSS conflicts kept both sides); audit: the dev build points at localhost:5000, `src/app.zip` committed, no spec compiles (members.spec calls deleted helpers), console.spec (35) and design-editor.source.spec broken by the branch, no screen puts a vendor admin on a space any more, plan wording outside the shared see-plans rule, the restore dialog's dead Send button at the limit, three 360px layout breaks; no seat path in the vendor screens (backend: restore touches no users); full suite 37 failures in 3 files, all from the branch; revert-and-fail 3 caught, 3 gaps · Done (merge commit only), not committed
+- 2026-12-11 · `2026-12-11-1840-vendor-space-review.md` · Vendor space review (`feature/vender-continue`, Artmash's image upload and restore-request work): dev merged in (38bda14; `app.ts` and `admin-audit.types.ts` conflicted through whole-file reformatting, resolved on dev's file with the branch's router mount and twelve audit actions re-added); audit of plans, seats, images, retention, archive and restore, naming, safety and tests; must fix before dev: `EVENT_VENDOR` can sign event cover and Memory Hub uploads (probe-confirmed), archived vendor images never removed (no `archivedAt`, no retention), the restore limit not the shared 403 check, saving bypasses `acceptUpload`, an out-of-order migration referencing one not in the repo, mutations M2 to M6 survive, no changelog · Done, merge committed (not pushed), review not committed
+- 2026-12-11 · `2026-12-11-0702-ticket-14-round-3-frontend.md` · Ticket 14, Plans and subscriptions, Round 3 (frontend): seat usage on the Users page from `/me` `seatLimit` ("N of M seats used", with a note that the creator and expired invitations aren't counted; nothing while unlimited); 403 `SEAT_LIMIT_REACHED` from invite, resend, reactivate and a role change shown in the server's words with "See plans" (tenant admin, payments on), and in the super admin's reactivate toast; `EVENT_LIMIT_REACHED` at publish with "See plans"; the wizard's and duplicate's event-limit dialog removed; follow-ups: vendor admins named in the seat note (Round 3b); Levy's answers: "N of M active events" beside Create event from `/me` `eventLimit` (drafts not counted), "Ask your account admin to upgrade." for anyone other than a tenant admin (a tenant admin with payments off sees neither line), a role change's seat refusal beside the role select with the select back on the previous role · Done, not committed
+- 2026-12-10 · `2026-12-10-2330-ticket-14-round-3.md` · Ticket 14, Plans and subscriptions, Round 3 (Part A, seats and active events): `maxSeats` enforced (active tenant, event and vendor admins other than the creator, plus unexpired pending invitations; vendor admins since Round 3b, Levy 11 Dec; vendor listings never count) at invite, resending an expired invite, direct create, reactivate and a role change into a seat, 403 `SEAT_LIMIT_REACHED`; the event limit counts only published, unfinished events and is checked at publish and restore, never at create (drafts always allowed); seats and active events with their limits on `GET /api/tenants/me` · Round 3 merged; Round 3b (vendor admins as seats) built and tested, not committed
+- 2026-12-10 · `2026-12-10-0554-ticket-14-rounds-1-2-frontend.md` · Ticket 14, Plans and subscriptions, Rounds 1 and 2 (frontend): the four allowances (Seats, Email credits, Reminder rounds, Announcements) on the super admin's tier and custom tier forms, the account's creator on the tenant view; FREE as the free plan everywhere (R0, "Free", ranks FREE 0 to ELEVATE 3), the grant modal on FREE, CELEBRATE, ELEVATE. Follow-up 1: every plan price and "offered" from the public GET /api/config/plans (no copy kept) on the Pricing, Subscription and Event Pass screens; Spark shown, signed in or out, only while offered; Free always shown; no price while loading or on failure · Done, not committed
+- 2026-12-09 · `2026-12-09-1821-ticket-14-round-2.md` · Ticket 14, Plans and subscriptions, Round 2 (the Free plan): SPARK renamed to FREE in place (D-R2), a new paid SPARK with its settings row (a copy of FREE's), sold only once its price and Paystack plans are set; every free-tier reference on FREE; the seed's steps split out, with both rows and creators · Built and tested, not committed
+- 2026-12-09 · `2026-12-09-1709-ticket-14-round-1.md` · Ticket 14, Plans and subscriptions, Round 1 (settings only): Levy's answers to the 17 decisions; `maxSeats`, `emailCredits`, `reminderRoundsPerPeriod`, `announcementsPerPeriod` on tiers and custom tiers; `Tenant.creatorUserId` and `creditPeriodAnchorAt` with backfill; the credit period helper; nothing enforced · Built and tested, not committed
+- 2026-12-09 · `2026-12-09-1642-ticket-14-plans-audit.md` · Ticket 14, Plans and subscriptions, Round 0 (audit): how plan settings, limits, team, billing, SMS and email, Event Passes and the plan enum work today; the proposal for Parts A to D (seats and active events, lockout, invitation credits, Free plan and once-off subscriptions), nine backend rounds, 17 open decisions; Levy's decisions of 8 and 9 Dec recorded · Done, not committed
+- 2026-12-08 · `2026-12-08-1850-chore-frontend-suite-green.md` · Chore: the frontend's full suite green: privacy-policy.spec expects SMSPortal, not Twilio; specs that change the time zone put it back by name (deleting `TZ` doesn't), and every spec file starts in Africa/Johannesburg (`src/test-setup.ts`); full suite: run 1 five check-in / online-days timeouts, run 2 green (open item) · Done (committed); follow-up: the check-in hang was a real network request (`TenantSelfService` unstubbed), stubbed, and `subscription.payments.spec` left sessionStorage behind; `src/test-setup.ts` now refuses real network requests and puts timers, mocks and storage back after every test; three full runs green · Done, not committed
+- 2026-12-07 · `2026-12-07-2257-events-calendar-frontend.md` · Events calendar (frontend): the Calendar entry under Team, after Users (F-placement), the month view and phone agenda from `GET /api/events/calendar`, the upgrade message, the super admin switches; follow-ups: dev merged in, multi-day events joined across the grid's edges and "Day N of M" from the backend's `dayNumber` and `totalDays`; the sidebar heading renamed Team with Users then Calendar · Done (committed); placement follow-up Done, not committed
+- 2026-12-07 · `2026-12-07-2030-events-calendar-backend.md` · Events calendar (backend): the plan setting `eventCalendarEnabled` (Celebrate and above), `GET /api/events/calendar` (62 days at most, the events list's visibility, bounded queries), the `eventCalendar` flag; follow-up: each event's `firstDate`, `lastDate`, `totalDays` and each day's `dayNumber` · Done (merged, PR #101); follow-up Done, not committed
+- 2026-12-07 · `2026-12-07-0420-ticket-9-round-c-frontend.md` · Ticket 9, Ticket sales, Round C (frontend): tickets on the organiser's guest list, the payout restriction and held change notices, the public commission rates on the Pricing page · Done, not committed
+- 2026-12-06 · `2026-12-06-2115-ticket-9-round-c.md` · Ticket 9, Ticket sales, Round C (backend): tickets on the organiser's guest list, `restricted` and `pendingChangeHeld` on the payout account, the public ticket commission rates (cached 5 minutes) · Done, not committed
+- 2026-12-06 · `2026-12-06-1850-ticket-9-frontend.md` · Ticket 9, Ticket sales (frontend): the screens for Rounds A, A2 and B · Done, not committed
+- 2026-12-06 · `2026-12-06-1529-ticket-9-round-b.md` · Ticket 9, Ticket sales, Round B (backend): ticketing terms, hosting confirmation, refund policy, the seller shown to buyers, refund records, super admin controls, D10, D12 · Done
+- 2026-12-06 · `2026-12-06-1443-ticket-9-round-a2.md` · Ticket 9, Ticket sales, Round A2 (backend): ticket commission per plan, stored on each order · Done
+- 2026-12-06 · `2026-12-06-1340-chore-test-tier-settings-cleanup.md` · Chore: test files put the shared plan tier rows back exactly as found · Done
+- 2026-12-06 · `2026-12-06-1100-ticket-9-round-a.md` · Ticket 9, Ticket sales, Round A (backend): the buyer becomes a guest; named tickets · Done
+
+## Project rules
+
+One line each, newest first. Where an older section below disagrees, the
+rule here wins; its changelog has the detail.
+
+- The plan in force is decided only by `resolvePlanIdentity` (`effective-plan.util.ts`): a current custom tier first; else the higher of the tier billing gives and an active once-off (`Tenant.onceOffTier` / `onceOffStartsAt` / `onceOffEndsAt`, `resolveStandardTier`), a tie to billing. One once-off at a time, changed only by `once-off.service.ts` under the Tenant row lock; while it is in force its credit periods are 30-day blocks from its start, and the plan's own anchor takes over when it ends. A seat drop nobody triggered (`notifyCreator`) emails the creator once. Event Passes and SMS bundles are no longer sold (410); their existing purchases still confirm, reconcile and refund. (`2026-12-17-1700-ticket-14-round-8-once-offs.md`)
+- Admin email addresses: every admin notification (custom plan requests, vendor restore requests, payment alerts and their copies, SMS fulfilment requests, any new one) goes through `src/shared/messaging/admin-recipients.util.ts` to `ADMIN_EMAIL` with `ADMIN_CC_EMAILS` (comma-separated) in CC; no admin address is written in code; an empty CC list means `ADMIN_EMAIL` alone; a malformed address is logged at start-up and left out, never failing a send; `ADMIN_EMAIL` unset falls back to the older `PAYMENTS_ALERT_EMAIL`, neither set sends nothing (logged). Customer emails that only name admin@e-velope.co.za as a contact (`LAUNCH_CONTACT_EMAIL`) are not admin emails. Both variables are in `.env.example`. (`2026-12-17-0911-ticket-14-round-7b-sms-fulfilment.md`)
+- Every successful credit purchase and every plan subscribe or upgrade creates one `FulfilmentRequest` (`fulfilment-request.service.ts`; never deleted; one per source): with SMS in it, `PROCESSING`, its bought SMS lot `held` and, for a plan, that credit period's plan SMS held (`planOnHold`), shown as processing and never usable anywhere the credit service counts, until a super admin marks it replenished (`FULFILLED`, audited, once under a row lock); without SMS, `AUTO_APPROVED`. Renewals and downgrades create none; the next period's plan SMS is never held; a refund or lost chargeback of a `PROCESSING` request cancels it and removes the pending SMS. Every request emails the admin addresses; customers only ever see "Processing". (`2026-12-17-0911-ticket-14-round-7b-sms-fulfilment.md`)
+- Bought credits are lots (`MessageCreditLot`, one per line of a paid `CreditPurchase`) and every BOUGHT `MessageCreditUse` names its `lotId` (the old Event Pass bundle pool alone has none): they never expire, are used after the plan's, and a bought reminder round or announcement covers a send reaching up to its lot's `guestCap` only; a full refund or lost chargeback closes the purchase's lots under the organisation's credit lock, removing only what is unused, never below zero. Credit prices and minimums come only from `CreditPriceSettings` (super admin, audited), and the backend always prices an order itself. (`2026-12-17-0825-ticket-14-round-7-bought-credits.md`)
+- A seat drop (an organisation's `maxSeats` below its `countSeats`, whatever the cause) is applied only by `seatLockoutService.applySeatDrop` (`src/modules/user/seat-lockout.service.ts`): every active team member but the creator gets `User.lockedAt` (not suspended, assignments kept), open team invitations are cancelled, sessions revoked; it runs after every plan or custom tier change and hourly, and finds nothing the second time. A locked member takes no seat and is refused on every request and sign-in step with 403 `SEAT_LOCKED`; only reinstatement (`POST /api/users/:id/reinstate`, through `withinSeatLimit`) clears the lock, never reactivation. The creator (`resolveCreatorUserId`) is never locked, and only a super admin may suspend, delete or change the role of them. (`2026-12-15-1947-ticket-14-round-4.md`)
+- Vendor admins are `User` rows with role `EVENT_VENDOR`, linked to spaces only through `VendorSpaceUser` (a link is never a seat; the person is one); they join by the team invitation with `vendorSpaceIds`. A vendor admin reaches a space only when linked to it and it is in their own organisation, through the one rule in `vendor.repository.ts` (`vendorAdminSpaceWhere`), and a service or product only under its own space's and service's URL. Marketplace search returns only `publicListingSelect`: the `area` (suburb and city), never the street address; coordinates rounded to 2 places, `distanceKm` in whole kilometres (the exact distance filters and sorts, server-side); email, phone and website only when the space switches each on (`showEmail`, `showPhone`, `showWebsite`, off by default); never users or internal ids. The exact address and coordinates are for the space's own organisation and its vendor admins. Creating, inviting or changing someone's role to a vendor admin needs the plan's `vendorMarketplace`; assigning doesn't. (`2026-12-14-2204-vendor-admins.md`)
+- Migrations reach shared databases only through committed files in `prisma/migrations` and Render's deploy; nobody runs `prisma migrate` (or SQL that changes the schema) against dev or production by hand. `npm run db:check-drift` (the committed migrations build exactly `schema.prisma`, replayed on a local shadow database) must pass before a merge into dev, and `npm run db:status` against production (`NODE_ENV=production`) before every production deploy. A shared database's history is checked with `scripts/migration-drift-check.ts`, run by Levy with the URL in the shell's environment only. (`2026-12-13-1348-vendor-space-fix-round.md`)
+- The events calendar is organisation-wide: `eventCalendarEnabled` is read from the tenant's plan (`resolveTenantPlan`) only, so an Event Pass or a grant never unlocks it, and an event's `plan.settings` leaves it out; `GET /api/events/calendar` shows exactly what the events list would (`resolveEventScope`), days on the date the organiser picked with their wall-clock times, never converted. (`2026-12-07-2030-events-calendar-backend.md`)
+- Frontend rounds sync their changelog to the backend themselves: on a clean backend tree, a docs/<changelog-name> branch from dev with the changelog file and its STEERING index line, verified with cmp and SHA-256; only STEERING.md and docs/changelog/ are touched in the backend, and nothing is committed. (`2026-12-07-0420-ticket-9-round-c-frontend.md`)
+- The backend repo is the source of truth for `STEERING.md` and `docs/changelog/`: a changelog file written in the frontend is copied into the backend's `docs/changelog/` with its index line added there, then both repos' copies are checked identical with `cmp` and SHA-256. (`2026-12-06-1850-ticket-9-frontend.md`)
+- e-velope's ticket commission is a plan setting, `ticketCommissionBps` (basis points, 0 to 1000, 422 `TICKET_COMMISSION_OUT_OF_RANGE`), on standard tiers, Event Pass tiers and custom tiers (null there: the base plan's); nothing reads `PLATFORM_COMMISSION_PERCENT`. (`2026-12-06-1443-ticket-9-round-a2.md`)
+- An event's commission rate comes from `resolveEventPlan` when checkout starts (the lowest rate among the plans that apply: the tenant's plan or custom tier, an active Event Pass, a grant) and is stored on the order (`TicketOrder.commissionBps`); nothing after checkout re-prices an order. (`2026-12-06-1443-ticket-9-round-a2.md`)
+- A ticket type with no quantity is never sold: checkout refuses it, the public page leaves it out, and sales can't be switched on or resumed while one is on sale (422 `TICKET_SALES_TYPE_QUANTITY_REQUIRED`). (`2026-12-06-1100-ticket-9-round-a.md`)
+- Every check of the 5,000 cap on ticket quantities runs under the event's row lock, the full update's inside its write. (`2026-12-06-1100-ticket-9-round-a.md`)
+- An email has one button; any other link is a plain `link` block below it. (`2026-12-06-1100-ticket-9-round-a.md`)
+
+- A ticket buyer becomes a guest of the event only once their payment is confirmed: the live guest with their email (normalised), or a new one (`Guest.source` `TICKET_PURCHASE`) with the invited guest's portal; a second order attaches to the same guest. (`2026-12-06-1100-ticket-9-round-a.md`)
+- A guest's places come from their tickets while they hold a valid one, and always for a purchase-created guest: their RSVP is never counted as well (day capacity, `acceptedGuestCount`, the door list), and they can't send an RSVP reply (409 `RSVP_TICKET_HOLDER`). (`2026-12-06-1100-ticket-9-round-a.md`)
+- When every ticket of a purchase-created guest is voided they are not attending and their record stays; an invited guest goes back to their own answer. (`2026-12-06-1100-ticket-9-round-a.md`)
+- Purchase-created guests don't count toward the plan's guest limit or the 5,000 guest count; instead an event's guests plus its ticket types' total quantity can't exceed 5,000 (checked when types are saved and sales switched on, and on every guest path while it sells). (`2026-12-06-1100-ticket-9-round-a.md`)
+- Every ticket is named for its buyer, "Lerato Mokoena · Ticket 2 of 3", wherever it is shown; the position is fixed at confirmation and never renumbered after a void. Forwarding still works: each code admits one person. (`2026-12-06-1100-ticket-9-round-a.md`)
+
+---
+
 ## 1. Working principles
 
 **Verify, don't assume.** Route shapes, field names, and response
@@ -260,6 +351,9 @@ it. Written once, `createAssignmentLock`
   tenant") as the pattern for both spaces. Not switched over yet (vendors
   are off for the pilot): vendor spaces still enforce membership only
   (`getSpaceForViewer`), and services and products have the same gap.
+  Since 2026-12-14 the membership check is one rule with the organisation
+  in it, and services and products are held to the URL's space (see the
+  vendor admin rule in "Project rules").
 
 The lock needs the signed-in user's id, which routers do not thread (they
 pass `(role, tenantId)`). `authenticate` puts the viewer in a request
@@ -1851,8 +1945,9 @@ tier, the free one included: `memoryHubEnabled`, `guestExportEnabled`,
 (the design editor; Elevate only at launch, switchable per standard and
 custom tier like every setting; see "Invitation designs"), and
 `publicEventsEnabled`, `paidTicketingEnabled`, `customRsvpFieldsEnabled` and
-`vendorPriorityPlacement` (`tier-capabilities.util.ts`; they were Spark-
-and Elevate-by-name until the free pilot). Their migration set every tier
+`vendorPriorityPlacement` (`tier-capabilities.util.ts`; they were tied by
+name to the free plan, then called Spark, and to Elevate until the free
+pilot). Their migration set every tier
 to what the code did before. A tier with **no config row** keeps that old
 rule for these four rather than switching them off, so a database the
 seed never reached behaves as before. A new paid-only feature is a new
@@ -1932,7 +2027,7 @@ never a plan or a price.
 **Role gates hide. Tier gates show, with an upgrade path.** A role
 mismatch (an `EVENT_ADMIN` opening User Management) is an authorization
 boundary — they will never have access, so hide it entirely. A tier
-mismatch (a Spark tenant opening Vendor Space) is a sales opportunity —
+mismatch (a Free tenant opening Vendor Space) is a sales opportunity —
 show the feature locked, badge the plan it requires, and let them act on
 it. Nobody upgrades into something they never knew existed. This applies
 to nav items, routes, and buttons alike; a tier-gated route must never
@@ -1985,7 +2080,8 @@ codebase: a feature is switched off by configuration, **never deleted**.
   `settingsPage`, `invitationDesigns`, `teamMembers`, `publicEvents`,
   `announcements`, `payments`, `memoryHubVideo`, `memoryHubDownload`,
   `feedback`, `archiveMediaPurge`, `documentFields`, `storageDeletion`,
-  `storageRetention`, `scheduledReminders`, `customTiers`, `qrCheckIn`.
+  `storageRetention`, `scheduledReminders`, `customTiers`, `qrCheckIn`,
+  `eventCalendar`.
 - **Configured by `FEATURES_DISABLED`**, a comma-separated list of names
   (e.g. `vendors,ticketing,sms,wallet,settingsPage,invitationDesigns`).
   Unset means everything is on. An unknown name stops the app at load
@@ -3429,8 +3525,8 @@ events); the route's `duplicate` scopes the source and calls it.
 
 ### Custom tiers
 
-Beside Spark, Celebrate and Elevate (a fixed list: the `SubscriptionTier`
-enum and `SubscriptionTierConfig`), a super admin's own tiers
+Beside Free, Spark, Celebrate and Elevate (a fixed list: the
+`SubscriptionTier` enum and `SubscriptionTierConfig`), a super admin's own tiers
 (`CustomTier`): a free trial, a group deal, an individual arrangement.
 **Invoiced outside the app: never sold, never charged through Paystack.**
 Module `src/modules/custom-tier/`.
@@ -3449,7 +3545,7 @@ they were (the seed's Celebrate values on a database with no Celebrate row).
 `customTierId` and no `customTierEndsAt`, or before it, is on its custom
 tier, whatever its billing fields say; otherwise on the standard tier its
 billing gives (`resolveEffectiveTier`). Worked out when read, never swept,
-like the grace period: **after the end date the tenant is back on Spark**
+like the grace period: **after the end date the tenant is back on Free**
 (its billing has no active subscription, since one blocks the assignment).
 `resolveTenantPlan` gives the plan's settings, `resolveEventPlan` one
 event's:
@@ -3479,7 +3575,7 @@ standard and custom tiers with `vendorPriorityPlacement`
 admin (`/api/subscription-tiers`, standard tiers only), subscription
 pricing and `TIER_RANK` in billing (paid standard tiers only), Event Pass
 ranks (`EVENT_PASS_TIER_RANK`, passes only), the pass's tier mapping, and
-sign-up (new tenants are on Spark, never a custom tier).
+sign-up (new tenants are on Free, never a custom tier).
 
 **Assigning** (super admin, audit-logged):
 
@@ -3497,10 +3593,10 @@ Paystack subscription** (a subscription code, not cancelled at period end:
 subscribe's own test) is refused, 409 `CUSTOM_TIER_ACTIVE_SUBSCRIPTION`,
 until the super admin cancels it in Paystack and sends
 `confirmSubscriptionCancelled: true`; the tenant's billing state is then
-cleared to Spark in the same write (subscription code and token, tier,
+cleared to Free in the same write (subscription code and token, tier,
 period, dates), recorded in the audit entry. The internal organisation
 can't be assigned (422 `CUSTOM_TIER_INTERNAL_TENANT`). Taking a tenant off
-puts it on what its billing gives (Spark, normally). **A paid subscription
+puts it on what its billing gives (Free, normally). **A paid subscription
 landing** (Paystack's `subscription.create`) takes the tenant off its custom
 tier: what it now pays for is its plan. **A trial converts by subscribing**:
 a tenant on a custom tier may subscribe in the app like any other
@@ -3594,7 +3690,7 @@ GET  /api/admin/event-templates/organisation → { id, name }
 GET  /api/admin/event-templates              → its events
 POST /api/admin/event-templates              → 201 the event
 POST /api/admin/event-grants  { sourceEventId, name?, firstDate?: 'YYYY-MM-DD',
-       grantedTier?: 'SPARK'|'CELEBRATE'|'ELEVATE' | grantedCustomTierId?: string,   (exactly one)
+       grantedTier?: 'FREE'|'CELEBRATE'|'ELEVATE' | grantedCustomTierId?: string,   (exactly one)
        includesInvitationDesigns?: boolean,   (left out: true when the template has a design)
        tenantIds?: string[], toAllTenants?: boolean, allTenantsUntil?: ISO date-time }
      → 201 EventGrantView
@@ -3667,7 +3763,7 @@ plan: {
                       // plan, or a standard tier's Event Pass tier ('ELEVATE')
   tenantTier,         // the tenant's standard tier; null on a custom tier
   customTier: { id, name, description, endsAt } | null,   // the tenant's, while current
-  grantedTier: 'SPARK'|'CELEBRATE'|'ELEVATE' | null,
+  grantedTier: 'FREE'|'CELEBRATE'|'ELEVATE' | null,
   grantedCustomTier: { id, name } | null,
   passTier, passActive,
   smsFrom?: 'MONTHLY_ALLOWANCE' | 'EVENT_PASS_BUNDLE',     // while sms is on
@@ -3753,7 +3849,7 @@ marker), so its own `subscription.create` is recognised.
 customer) starts the 5-day grace once; `invoice.update` paid, or the
 renewal's `charge.success`, clears it and moves the period end.
 **The hard stop** (`resolveEffectiveTier`): a paid period that ended more
-than 5 days ago with no renewal recorded is Spark, whatever we did or didn't
+than 5 days ago with no renewal recorded is Free, whatever we did or didn't
 hear, unless the tenant is waiting for the sync (`subscriptionNeedsSync`, set
 only after a successful charge).
 
@@ -3776,7 +3872,7 @@ super admin refunds from Paystack's dashboard; the app reacts to
 `DISPUTE_WON`, nothing changes; an outcome we don't know: nothing changes,
 alerted). Each is matched to the original payment by our reference or
 Paystack's transaction id. Taking back, per product:
-- **Subscription** (the tenant's latest subscription charge only): Spark at
+- **Subscription** (the tenant's latest subscription charge only): Free at
   once, every event and guest kept, the Paystack subscription disabled after
   commit (or by the sync, if that fails). A refund of an older charge is
   recorded and alerted.
@@ -3829,7 +3925,7 @@ customer can see is in their words**: "you", "your organisation", "a plan",
 never "tenant", an endpoint or route name, or a tier's code (`STANDARD`: its
 label, "Standard"). Every tier refusal passes through `tierRefusalMessage`,
 which puts any tier or pass code in its message into its display name
-(`planDisplayName`: "The Spark plan … Upgrade to Celebrate or Elevate",
+(`planDisplayName`: "The Free plan … Upgrade to Celebrate or Elevate",
 "This event's Small pass"); a custom tier's name is its own.
 `ResolvedPlan.name` itself stays the code for a standard tier (code compares
 it). A refused subscribe: "You're already subscribed. Choose a plan below to
@@ -3939,8 +4035,10 @@ alert; the card refreshed after commit. A genuine subscription refund still
 ends access at once. `scripts/sql/card-update-events-check.sql` (read-only)
 lists a tenant's 22 Nov rows and their payload fields.
 
-**Alerts** (`payment-alert` module) go by email to `PAYMENTS_ALERT_EMAIL`
-(default `admin@e-velope.co.za`), after commit, never failing what they
+**Alerts** (`payment-alert` module) go by email to the admin addresses
+(`ADMIN_EMAIL`, with `ADMIN_CC_EMAILS` in CC; see "Admin email addresses"
+under Project rules; before Ticket 14, Round 7b `PAYMENTS_ALERT_EMAIL`, now
+only a fallback), after commit, never failing what they
 describe: chargebacks (opened, lost, won, unknown), wrong amounts,
 unhandled webhooks, reconciliation mismatches, a duplicate subscription, a
 refund that failed, matched nothing, was partial or needs a decision, a paid
@@ -3988,13 +4086,14 @@ attempt is pending and the customer code isn't known yet (it used to be
 `WEBHOOK_EVENT_UNHANDLED`), and its `subscription.create` activates it.
 
 **A subscription's state** (`subscription/subscription-state.util.ts`).
-**On Spark with no live subscription, nothing describes one.** A tenant
-whose effective tier is Spark, with no subscription Paystack may still
-charge, has every leftover field cleared (`settleOnSpark`): tier `SPARK`,
+**On Free with no live subscription, nothing describes one.** A tenant
+whose effective tier is Free, with no subscription Paystack may still
+charge, has every leftover field cleared (`settleOnFree`): tier `FREE`,
 no period, no period end, not cancelling, no pending downgrade, no grace,
 no subscription code or token; the customer code, saved card and any
 pending checkout stay. Each settle is one `SUBSCRIPTION_SYNC_CORRECTED`
-row (`changes: ['SETTLED_ON_SPARK']`, `reason`, `before`; not in billing
+row (`changes: ['SETTLED_ON_FREE']`, `SETTLED_ON_SPARK` in rows from
+before Ticket 14 Round 2; `reason`, `before`; not in billing
 history). It happens when a cancelled plan's period is over (the hourly
 run, `subscriptionService.settleEnded`: nothing else says so), on a
 `subscription.disable` for the current subscription once its period has
@@ -4004,14 +4103,15 @@ already clears the markers at once (`endSubscriptionNow`) and the code once
 Paystack has disabled it. **Left alone**: a live subscription (a code, not
 cancelled, a paid tier) past its grace or hard stop (Paystack may still
 renew it; the sync decides), a cancelled plan still inside its period, and
-a refund waiting to be disabled at Paystack (Spark, a code, not
+a refund waiting to be disabled at Paystack (Free, a code, not
 cancelling). The migration `20261121100000_settle_ended_subscriptions`
-repaired the rows already in that state with the same rule
-(`scripts/sql/subscription-state-check.sql` counts them, read-only).
+repaired the rows already in that state with the same rule (its one-off
+read-only check, `scripts/sql/subscription-state-check.sql`, is retired
+since Ticket 14 Round 2: its 'SPARK' meant the free plan; don't run it).
 
 **The status never says a plan "ends" without a paid tier and a date.** On
 `GET /api/subscriptions` (and verify): `period` and `currentPeriodEnd` are
-null on Spark; `cancelAtPeriodEnd` is true only on a paid tier whose
+null on Free; `cancelAtPeriodEnd` is true only on a paid tier whose
 `currentPeriodEnd` is still ahead; `pendingTierAfterPeriodEnd` only then;
 `inGrace`/`graceDeadline` only on a paid tier. `storedTier` is still the raw
 column.
@@ -4024,7 +4124,7 @@ update-card link; subscribe is 409 `SUBSCRIPTION_NOT_AVAILABLE`, `details:
 { reason }`), `CHECKOUT_PENDING` (a checkout started within 30 minutes:
 `pendingChange.authorizationUrl` continues it, and subscribe to the same
 plan hands it back), `PLAN_CHANGE_PENDING` (a plan change being confirmed).
-A tenant on Spark with only ended or cancelled subscriptions can always
+A tenant on Free with only ended or cancelled subscriptions can always
 subscribe; so can one whose cancelled plan is still in its period (it
 replaces it), and one on a custom tier (a trial converting: the paid
 plan's `subscription.create` takes it off the custom tier). The frontend
@@ -4112,13 +4212,30 @@ every status, newest first, whether or not a pass is active (a refunded or
 reversed pass's purchases included: they stay when its `EventPass` row is
 removed) and whatever the `sms` flag says.
 
-**Plans.** The four Paystack plans are named `e-velope Celebrate (Monthly)`,
-`e-velope Celebrate (Annual)`, `e-velope Elevate (Monthly)`, `e-velope
-Elevate (Annual)` (`prisma/create-subscription-plans.ts`, run once per
-Paystack mode). Ticket commission is `PLATFORM_COMMISSION_PERCENT` (2).
+**Plans.** Free (`FREE`, the default, no charge) and three paid plans:
+Spark (`SPARK`), Celebrate and Elevate (`PAID_TIERS`). The Paystack plans
+are named `e-velope <Plan> (Monthly)` and `e-velope <Plan> (Annual)`, one
+pair per paid plan that has a price (`prisma/create-subscription-plans.ts`,
+run once per Paystack mode; an unpriced plan is skipped). Celebrate and
+Elevate are always sold. Spark is sold only while it has a price above 0
+in `SUBSCRIPTION_PRICES_CENTS` and its `PAYSTACK_PLAN_SPARK_MONTHLY` /
+`_ANNUAL` is set (`isPlanOffered`); until then it isn't offered (no
+error). Its settings row started as a copy of Free's. Prices (Ticket 14
+Round 2b): Spark R199 / R1,990, Celebrate R499 / R4,990, Elevate R999 /
+R9,990 a month / a year. A Paystack plan's amount is fixed: a price
+change is new plans (the script creates any plan missing or at another
+amount, reuses an exact match, changes nothing at Paystack) and new
+codes; a subscriber on an old code keeps being billed by it, and the
+backend knows only the codes in the env vars. **`GET /api/config/plans`**
+(public, no sign-in, `Cache-Control: public, max-age=300`) gives every
+standard plan (FREE, SPARK, CELEBRATE, ELEVATE) with `pricesCents` and
+`offered` per period, from `SUBSCRIPTION_PRICES_CENTS` and `isPlanOffered`
+(Free's `offered` is always false: it is never bought); no tenant data.
+It is the frontend's source for prices. Ticket commission is `PLATFORM_COMMISSION_PERCENT` (2).
 Elevate's seeded SMS limit is 1,000 a month (production's row is set on
 the super admin's tier screen; the seed never overwrites). The live cutover's
-SQL (a read-only check, then a reset a person runs) is in `scripts/sql/`.
+SQL (a read-only check, then a reset a person runs) is in `scripts/sql/`;
+it uses `'FREE'` and needs the Ticket 14 Round 2 migrations.
 
 ### Ticket sales
 
@@ -4166,8 +4283,8 @@ submitted = { changeId, kind, bankName, accountNumberLast4, accountHolderName, e
 - **The first setup takes effect at once** (no sales yet), emailed and
   audited. **A change takes effect 24 hours later** (`PAYOUT_CHANGE_DELAY_MS`,
   `effectiveAt`): emailed at once to the organisation's Tenant Admins, with a
-  cancel link, and to the payments address (`PAYMENTS_ALERT_EMAIL`, without
-  it). The link carries a single-use token (64 hex, stored as its SHA-256)
+  cancel link, and to the admin addresses (`ADMIN_EMAIL`, `ADMIN_CC_EMAILS`
+  in CC; without it). The link carries a single-use token (64 hex, stored as its SHA-256)
   in its **fragment** (`/payout-account/cancel-change#token=…`), never a path
   or query string, so it reaches no server log; the page posts it in the
   body. It works once and expires at `effectiveAt`: used, 410
@@ -4333,7 +4450,7 @@ TicketSalesView = { enabled, paused, ticketsSold, canEnable, canDisable,
 ```
 
 `planMessage` is the plan's refusal, word for word what a refused Start
-answers (`paidTicketingRefusal`, display names: "The Spark plan does not
+answers (`paidTicketingRefusal`, display names: "The Free plan does not
 support paid ticketing. …"), whenever `requirements.planAllowsTicketSales` is
 false, so the organiser sees it up front; null otherwise.
 
@@ -4347,7 +4464,8 @@ false, so the organiser sees it up front; null otherwise.
   `TICKET_SALES_REGISTRATION_APPROVAL_ON`: buying is the approval). The
   `ticketing` flag is the route's (off: the global 404).
 - **The plan setting is the existing `paidTicketingEnabled`** (no new one):
-  off on Spark, on for Celebrate and Elevate, so on for every Event Pass
+  off on Free (and on paid Spark, whose settings started as Free's), on
+  for Celebrate and Elevate, so on for every Event Pass
   (passes map to Celebrate or Elevate), and settable on custom tiers. A
   custom tier with an Event Pass, or a granted event, gets the more generous.
 - **Off** is allowed freely before any sale and refused after (409
@@ -4359,7 +4477,7 @@ false, so the organiser sees it up front; null otherwise.
   something is created or switched on, never when it is used: the plan is
   checked only when ticket sales are switched on. After that the event keeps
   selling whatever happens to its organisation's plan (a downgrade, a lapse
-  to Spark): an event save re-sending `ticketing: 'PAID'` (or the stored
+  to Free): an event save re-sending `ticketing: 'PAID'` (or the stored
   `visibility: 'PUBLIC'`) passes with no plan or payout check (only a
   CHANGE to public is held to the plan; `assertEventUpdateAllowed`),
   publishing a paid draft doesn't re-check them, the public page keeps
@@ -4830,8 +4948,11 @@ or not their timer fires. (The email-send worker runs on a timer too, but
 only delivers what an organiser queued.) Manual reminders go through the same dispatch
 path as invitations (`invite-dispatch.service.ts`), so an SMS reminder draws on
 the same pool an SMS invitation does: the event's pass bundle if it has
-an active pass, otherwise the tenant's monthly quota — never both, and
-all-or-nothing on a shortfall.
+an active pass, otherwise the organisation's SMS credits — never both, and
+all-or-nothing on a shortfall. Since Ticket 14, Round 6 a reminder that
+queues any email also uses one reminder round (however many guests),
+reserved with its texts' SMS credits in one transaction; the monthly SMS
+quota is gone (`2026-12-16-1725-ticket-14-round-6-reminders-announcements.md`).
 
 A guest is reminded only if their invitation was **delivered**
 (`Invite.deliveredAt`), they have **not responded** (`PENDING`), the
@@ -5577,7 +5698,7 @@ WebP, for email and share previews, uploaded first). Module
 `src/modules/invitation-design/` (`canvas-*.ts`).
 
 **The plan setting `invitationDesignsEnabled`** (`SubscriptionTierConfig`
-and `CustomTier`; Elevate on, Spark and Celebrate off, custom tiers off
+and `CustomTier`; Elevate on, Free, Spark and Celebrate off, custom tiers off
 unless a super admin switches it on; off on a tier with no row), read
 from the EVENT's plan (`resolveEventPlan`), so a Large Event Pass
 (Elevate's settings) has it and a Small or Standard one (Celebrate's)
@@ -5590,7 +5711,7 @@ template. The super admin switches it per standard tier
 gate reads only the setting, never a tier's name. Saving a CANVAS design and signing its uploads need it: without
 it, **403 `INVITATION_DESIGNS_NOT_ON_PLAN`** (a plan refusal, like every
 tier refusal; see "Errors"), worded by
-`tierRefusalMessage` ("The Spark plan doesn't include invitation designs.
+`tierRefusalMessage` ("The Free plan doesn't include invitation designs.
 Upgrade your plan to design your own invitation."; a custom tier's name
 with the contact wording; the free-trial wording while `payments` is off).
 **Reading and resetting never need it.** After a downgrade the saved
@@ -6387,7 +6508,8 @@ cross-tenant flows can be clicked through, and two tenants exist
 deliberately. Nothing automated ever points at dev.
 
 The seed accounts are `superadmin@`, `tenantadmin@`, `eventadmin@` and
-`sparkadmin@evelope.test` (`prisma/seed.ts`). Addresses at `@evelope.test`
+`sparkadmin@evelope.test` (`prisma/seed.ts`; despite the name, its tenant
+is on Free). Addresses at `@evelope.test`
 cannot receive mail, so read the OTP from the `OtpRecord` table in the dev
 database.
 
@@ -6449,10 +6571,11 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
   (SMSPortal has no idempotency key): it is FAILED as unconfirmed until its
   delivery report, if one comes, says otherwise. The organiser can resend
   it by hand.
-- **SMS reservation is per event and tenant, checked outside a lock.** Two
-  sends for different events of one tenant at the same moment can both
-  pass the monthly quota check (each sees the other's texts only once
-  queued), as two in-request sends could before.
+- **SMS credits are reserved under the organisation's credit lock**
+  (Ticket 14, Rounds 5 and 6: invitations and reminders), so two sends for
+  different events can't both take the last ones. An active pass's event
+  bundle is still checked outside a lock: two sends on that one event at
+  the same moment can both pass it.
 - **Scheduled reminders are email only**, whatever `sms` says (a text
   costs quota nobody was there to approve); an SMS-only guest is counted in
   `skippedOther`.
@@ -6571,7 +6694,7 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
     a caller with no tenant, event program and program items across
     tenants, vendor-space membership, `TENANT_ADMIN`/`EVENT_ADMIN`
     refused without a tenant at creation, tickets and custom RSVP fields
-    across tenants and under the wrong event (plus the SPARK custom-field
+    across tenants and under the wrong event (plus the Free plan's custom-field
     gate and organiser-only ticket reads), event days under the wrong
     event, and Event Pass and SMS-bundle reconcile scoped to the URL's
     event and the caller's tenant.
@@ -6783,10 +6906,10 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
     response.
   - **Tier settings** (`tests/subscription/tier-capability-settings.test.ts`):
     public events, paid ticketing, custom RSVP questions and vendor priority
-    placement each switched on for Spark and shown to change access; no
+    placement each switched on for Free and shown to change access; no
     config row keeps the old rule; the super admin screen saves them and
     refuses a non-boolean. `/api/tenants/me`'s `planSettings`
-    (`tests/tenant/tenant-me-plan-settings.test.ts`): a SPARK setting
+    (`tests/tenant/tenant-me-plan-settings.test.ts`): a FREE setting
     changed shows in `/me`, no config row gives the enforcement fallback,
     and a switched-off feature's settings are left out.
   - **Safety limits** (`tests/safety-limits/`): venue capacity outside

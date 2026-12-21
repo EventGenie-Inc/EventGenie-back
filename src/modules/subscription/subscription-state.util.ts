@@ -8,11 +8,11 @@ import { PENDING_CHECKOUT_REUSE_MS } from '../../shared/payments/pending-checkou
 //
 //  Two questions every subscription read and write asks, answered once:
 //
-//  - Has the tenant ENDED UP ON SPARK with no live subscription, while its
+//  - Has the tenant ENDED UP ON FREE with no live subscription, while its
 //    billing fields still describe one (a cancelled plan past its end, a
 //    disabled one, a refund already disabled at Paystack, a custom tier
 //    taken off over stale fields)? Then those fields are cleared:
-//    `needsSettlingOnSpark` here, `settleOnSpark` in the repository. Nothing
+//    `needsSettlingOnFree` here, `settleOnFree` in the repository. Nothing
 //    may then claim a plan "ends".
 //
 //  - Can the tenant START a subscription now? `subscribeAvailability`, used
@@ -29,28 +29,28 @@ export interface SubscriptionStateFields extends TenantSubscriptionState {
 // A subscription Paystack may still charge: a code, not cancelled, on a
 // paid tier. Subscribe's own test, and subscription.create's "live other".
 export const hasLiveSubscription = (t: Pick<SubscriptionStateFields, 'paystackSubscriptionCode' | 'subscriptionCancelAtPeriodEnd' | 'subscriptionTier'>): boolean =>
-  t.paystackSubscriptionCode !== null && !t.subscriptionCancelAtPeriodEnd && t.subscriptionTier !== 'SPARK';
+  t.paystackSubscriptionCode !== null && !t.subscriptionCancelAtPeriodEnd && t.subscriptionTier !== 'FREE';
 
-// On Spark, with nothing live, and billing fields that still describe a
+// On Free, with nothing live, and billing fields that still describe a
 // subscription. Left alone:
 //  - a live subscription (code, not cancelled, paid tier) whose grace or
 //    hard stop has passed: Paystack may still renew it, and the sync
 //    decides (a renewal moves the period end; Paystack's "cancelled" sets
 //    cancelAtPeriodEnd, and then this settles it);
 //  - a cancelled plan still inside its paid period (still on its tier);
-//  - a refunded subscription waiting to be disabled at Paystack (Spark, a
+//  - a refunded subscription waiting to be disabled at Paystack (Free, a
 //    code, not cancelled): its code is needed to disable it, and is cleared
 //    when that's done (clearSubscriptionCodes).
 // A pending checkout (subscriptionPending*) is the tenant's own next
 // purchase, never touched here.
-export const needsSettlingOnSpark = (t: SubscriptionStateFields, now: Date = new Date()): boolean => {
+export const needsSettlingOnFree = (t: SubscriptionStateFields, now: Date = new Date()): boolean => {
   if (hasLiveSubscription(t)) return false;
-  if (resolveEffectiveTier(t, now) !== 'SPARK') return false;
-  if (t.subscriptionTier === 'SPARK' && t.paystackSubscriptionCode !== null && !t.subscriptionCancelAtPeriodEnd) return false;
+  if (resolveEffectiveTier(t, now) !== 'FREE') return false;
+  if (t.subscriptionTier === 'FREE' && t.paystackSubscriptionCode !== null && !t.subscriptionCancelAtPeriodEnd) return false;
   return (
     t.subscriptionCancelAtPeriodEnd ||
     t.subscriptionPendingTierAfterPeriodEnd !== null ||
-    t.subscriptionTier !== 'SPARK' ||
+    t.subscriptionTier !== 'FREE' ||
     t.subscriptionPeriod !== null ||
     t.subscriptionCurrentPeriodEnd !== null ||
     t.subscriptionGraceStartedAt !== null ||

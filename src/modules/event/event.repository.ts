@@ -6,6 +6,15 @@ import { withPlainCoordinates } from './event-coordinates.util.js';
 import { parseDeadline } from './event-rsvp-deadline.util.js';
 import { eventAssignmentRepository } from '../event-assignment/event-assignment.repository.js';
 import { MEDIA_PURGES_INCLUDE } from './event-media-retention.util.js';
+import { PLACES_FROM_RSVP } from '../ticket-order/buyer-guest-where.util.js';
+import { eventFinishesAt, type StatusDerivableEvent } from './event-status.util.js';
+
+// resolveEffectiveStatus's rule (COMPLETED once its finish has passed), at a
+// given instant.
+const isFinished = (event: StatusDerivableEvent, now: Date): boolean => {
+  const finishesAt = eventFinishesAt(event);
+  return finishesAt !== null && finishesAt < now;
+};
 
 // A blank host name means "no host line" — stored as null, never "", the
 // same as the wizard's materialize path (event-draft.service.ts) has always
@@ -34,6 +43,17 @@ const scopedWhere = (id: string, includeArchived: boolean, tenantId?: string, ev
 });
 
 type Tx = Prisma.TransactionClient;
+
+// THE ACTIVE EVENTS' ids (see countActive below): published, not archived,
+// not finished. `where` narrows further (the tenant; for the event limit,
+// no pass or grant).
+const activeEventIds = async (db: Tx | typeof prisma, where: Prisma.EventWhereInput, now: Date): Promise<string[]> => {
+  const published = await db.event.findMany({
+    where: { ...where, isArchived: false, status: 'PUBLISHED' },
+    select: { id: true, status: true, eventDays: { where: { isArchived: false }, select: { date: true, endTime: true } } },
+  });
+  return published.filter((event) => !isFinished(event, now)).map((event) => event.id);
+};
 
 // Which events a list holds: the live ones (every organiser list), only the
 // archived ones (an organiser's read-only Archived list), or both (the
@@ -138,23 +158,37 @@ export const eventRepository = {
     return event ? withPlainCoordinates(event) : null;
   },
 
-  // Event Pass batch: `eventPass: null` excludes any event that has EVER
-  // held a pass, permanently — not just while a pass is currently
-  // active. See event-entitlement.util.ts / the batch report for why
-  // this is permanent rather than re-counting the moment a pass expires
-  // (a retroactive maxEvents penalty the "expiry grandfathers, it does
-  // not break" principle argues against).
-  countActive: (tenantId: string, db: Tx | typeof prisma = prisma) =>
-    // A granted event (custom tiers, EventGrant) is never counted either.
-    db.event.count({ where: { tenantId, isArchived: false, eventPass: null, eventGrantId: null } }),
+  // THE ACTIVE EVENTS the plan's event limit counts (Ticket 14, Round 3,
+  // decision 3): published, not archived, and not finished or cancelled.
+  // "Finished" is the existing derived status (event-status.util.ts: a
+  // published event whose last live day has ended reads COMPLETED; one with
+  // no days never finishes), so the published events are read with their
+  // live days and filtered here rather than counted in SQL. Drafts never
+  // count.
+  //
+  // Still never counted, as before: an event that has EVER held an Event
+  // Pass (`eventPass: null` is permanent, not just while a pass is active:
+  // see event-entitlement.util.ts for why expiry grandfathers rather than
+  // re-counting), and a granted event (custom tiers, EventGrant).
+  countActive: async (tenantId: string, db: Tx | typeof prisma = prisma, now: Date = new Date()): Promise<number> =>
+    (await activeEventIds(db, { tenantId, eventPass: null, eventGrantId: null }, now)).length,
 
-  // THE EVENT-CREATION LOCK — one per tenant, held until the transaction
-  // ends. Every path that creates an event (create below, the wizard's
-  // materialize, duplicating an event) takes it and then counts the plan's
-  // active events (assertWithinEventLimit with the tx), so two creations at
-  // once queue, and the second counts the first. A transaction-scoped
+  // The organisation's ACTIVE EVENTS by the same rule (published, not
+  // archived, not finished or cancelled; drafts never), Event Pass and
+  // granted events included: for what isn't the event limit (Round 7c,
+  // GET /api/credits' guest counts; credits are always the organisation's,
+  // whatever the event's plan).
+  findActiveIds: (tenantId: string, now: Date = new Date()): Promise<string[]> =>
+    activeEventIds(prisma, { tenantId }, now),
+
+  // THE EVENT-LIMIT LOCK: one per tenant, held until the transaction ends.
+  // Every path that makes an event active (publishing, restoring an archived
+  // published event) takes it and then counts the plan's active events
+  // (assertWithinEventLimit with the tx), so two at once queue and the
+  // second counts the first. Creating an event (always a draft) no longer
+  // takes it (Ticket 14, Round 3): drafts never count. A transaction-scoped
   // advisory lock, not the Tenant row: nothing that updates the tenant
-  // (billing, team changes) waits on an event being created.
+  // (billing, team changes) waits on it. The key keeps its old name.
   // $executeRaw: pg_advisory_xact_lock returns void, which $queryRaw can't read.
   lockEventCreation: async (tx: Tx, tenantId: string): Promise<void> => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`event-creation:${tenantId}`}, 0))`;
@@ -206,8 +240,12 @@ export const eventRepository = {
   // eventDayRepository.countAttendingByDay (day-capacity.util.ts).
   // A registration awaiting approval isn't accepted by the organiser yet,
   // so it is counted apart (countPendingApprovalForEvent), never here.
+  // A guest whose places come from tickets (buyer-guest-where.util.ts's
+  // PLACES_FROM_RSVP) isn't counted: tickets never are, here or toward the
+  // plan, so a buyer's place is counted once, in the day counts' sold
+  // tickets.
   countAcceptedInvitesForEvent: (eventId: string) =>
-    prisma.invite.count({ where: { eventId, isArchived: false, status: 'ACCEPTED', guest: { pendingApproval: false } } }),
+    prisma.invite.count({ where: { eventId, isArchived: false, status: 'ACCEPTED', guest: { pendingApproval: false, ...PLACES_FROM_RSVP } } }),
 
   // Registrations awaiting the organiser's approval: `registrations` the
   // registrants, `guests` their seats (registrants and plus-ones, live
@@ -241,14 +279,9 @@ export const eventRepository = {
     data: CreateEventDto,
     assignCreator = false,
     coverFileId: string | null = null,
-    afterCreate?: (tx: Tx, eventId: string) => Promise<void>,
-    // Under the tenant's event-creation lock, before the event is written:
-    // the service's plan-limit check (assertWithinEventLimit with the tx).
-    beforeCreate?: (tx: Tx) => Promise<void>
+    afterCreate?: (tx: Tx, eventId: string) => Promise<void>
   ) =>
     prisma.$transaction(async (tx) => {
-      await eventRepository.lockEventCreation(tx, tenantId);
-      if (beforeCreate) await beforeCreate(tx);
       const event = await tx.event.create({
         data: {
           tenantId,
@@ -330,8 +363,8 @@ export const eventRepository = {
   // reactivate. Clearing archivedAt cancels a media purge that hasn't begun:
   // the sweep only claims an event still archived at that archivedAt, under
   // this same row (media-retention.repository.ts's claimPurge locks it).
-  reactivate: (id: string, userId: string) =>
-    prisma.event
+  reactivate: (id: string, userId: string, db: Tx | typeof prisma = prisma) =>
+    db.event
       .update({
         where: { id },
         data: { isArchived: false, archivedAt: null, updatedBy: userId },
@@ -349,8 +382,8 @@ export const eventRepository = {
   // guests get one cancellation email, not two.
   // Cancelling records cancelledAt: the cancelled event's documents are
   // deleted 30 days later (storage-retention.service.ts).
-  updateStatus: (id: string, userId: string, status: EventStatus, unlessStatus?: EventStatus) =>
-    prisma.event
+  updateStatus: (id: string, userId: string, status: EventStatus, unlessStatus?: EventStatus, db: Tx | typeof prisma = prisma) =>
+    db.event
       .update({
         where: { id, ...(unlessStatus ? { status: { not: unlessStatus } } : {}) },
         data: { status, updatedBy: userId, ...(status === 'CANCELLED' && { cancelledAt: new Date() }) },

@@ -4,6 +4,7 @@ import { eventSenderAddress, type OutgoingEmail } from '../../shared/messaging/e
 import { frontendUrl } from '../../shared/utils/frontend-url.util.js';
 import { formatGuestDate } from '../../shared/utils/guest-date.util.js';
 import { LAUNCH_CONTACT_EMAIL } from '../subscription-tier-config/tier-refusal-wording.util.js';
+import { adminRecipients } from '../../shared/messaging/admin-recipients.util.js';
 
 // ─────────────────────────────────────────
 //  CUSTOM TIER EMAILS — account emails, calm, one job, no seal (like the
@@ -28,7 +29,11 @@ export const buildCustomTierRequestEmail = (input: {
   contactName: string;
   contactEmail: string;
   contactPhone: string | null;
-}): OutgoingEmail => {
+}): OutgoingEmail | null => {
+  // To the admin addresses (ADMIN_EMAIL, ADMIN_CC_EMAILS in CC); null when
+  // none is set (Round 7b, ticket 17).
+  const recipients = adminRecipients();
+  if (!recipients) return null;
   const subject = `Custom plan request from ${sanitizeDisplayName(input.organisationName, 80) || 'an organisation'}`;
   const { html, text } = renderEmail({
     subject,
@@ -56,7 +61,7 @@ export const buildCustomTierRequestEmail = (input: {
     ],
     reason: 'You received this because an organisation asked for a custom plan on e-velope.',
   });
-  return { to: LAUNCH_CONTACT_EMAIL, from: from(), replyTo: input.contactEmail, subject, html, text };
+  return { to: recipients.to, ...(recipients.cc.length ? { cc: recipients.cc } : {}), from: from(), replyTo: input.contactEmail, subject, html, text };
 };
 
 // To the request's contact: the super admin's short note.
@@ -84,12 +89,12 @@ export const buildCustomTierEndingEmail = (input: { to: string; organisationName
   const subject = `Your ${tier} plan ends on ${date}`;
   const { html, text } = renderEmail({
     subject,
-    preheader: `After ${date}, ${input.organisationName} moves to the free Spark plan.`,
+    preheader: `After ${date}, ${input.organisationName} moves to the Free plan.`,
     blocks: [
       { kind: 'title', text: `Your ${input.tierName} plan ends on ${date}` },
       {
         kind: 'paragraph',
-        text: `${input.organisationName}'s ${input.tierName} plan ends on ${date}. After that, your account moves to the free Spark plan and its limits.`,
+        text: `${input.organisationName}'s ${input.tierName} plan ends on ${date}. After that, your account moves to the Free plan and its limits.`,
       },
       {
         kind: 'paragraph',

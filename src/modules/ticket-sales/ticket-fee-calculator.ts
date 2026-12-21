@@ -1,4 +1,4 @@
-import { getTicketFeeConfig, type TicketFeeConfig } from '../../shared/payments/payments.config.js';
+import { getPaystackFeeConfig, type PaystackFeeConfig, type TicketFeeConfig } from '../../shared/payments/payments.config.js';
 import { applyBasisPoints } from '../../shared/payments/money.util.js';
 
 // ─────────────────────────────────────────
@@ -9,8 +9,8 @@ import { applyBasisPoints } from '../../shared/payments/money.util.js';
 //  split. Integer cents in, integer cents out.
 //
 //  Split at source: the organiser receives exactly the ticket subtotal.
-//  e-velope keeps its commission (PLATFORM_COMMISSION_PERCENT of the
-//  subtotal) and its fixed fee per order (PLATFORM_TICKET_FIXED_FEE_CENTS).
+//  e-velope keeps its commission (the plan's rate, config.commissionBasisPoints,
+//  of the subtotal) and its fixed fee per order (PLATFORM_TICKET_FIXED_FEE_CENTS).
 //  The guest pays those and Paystack's fee on top, through a gross-up of
 //  the ORDER as a whole, so Paystack's flat fee is charged once per payment,
 //  never once per ticket.
@@ -59,6 +59,8 @@ export interface TicketOrderFees {
   quantity: number;
   // The tickets' own price: unitPriceCents × quantity.
   subtotalCents: number;
+  // The commission rate it was priced at, in basis points (200 = 2%).
+  commissionBps: number;
   // e-velope's commission on the subtotal.
   commissionCents: number;
   // e-velope's fixed fee for the order.
@@ -80,7 +82,7 @@ const ceilDiv = (a: bigint, b: bigint): bigint => (a + b - 1n) / b;
 
 // Paystack's fee on a payment of `total` cents, each part rounded up to the
 // cent (see above). Exported for tests and Round B's reconciliation.
-export const paystackFeeCents = (totalCents: number, c: TicketFeeConfig = getTicketFeeConfig()): number => {
+export const paystackFeeCents = (totalCents: number, c: PaystackFeeConfig = getPaystackFeeConfig()): number => {
   const total = BigInt(totalCents);
   const percent = ceilDiv(total * BigInt(c.paystackFeeBasisPoints), 10_000n);
   const beforeVat = percent + BigInt(c.paystackFlatFeeCents);
@@ -88,7 +90,9 @@ export const paystackFeeCents = (totalCents: number, c: TicketFeeConfig = getTic
   return Number(beforeVat + vat);
 };
 
-export const calculateTicketOrderFees = (input: TicketOrderInput, config: TicketFeeConfig = getTicketFeeConfig()): TicketOrderFees => {
+// The config is required: its commission is the plan's rate for this event
+// or order (getTicketFeeConfig(rate)), never a default (Ticket 9, Round A2).
+export const calculateTicketOrderFees = (input: TicketOrderInput, config: TicketFeeConfig): TicketOrderFees => {
   const { unitPriceCents, quantity } = input;
   if (!isWholeCents(unitPriceCents)) throw new Error(`unitPriceCents must be a whole number of cents (got ${unitPriceCents})`);
   if (!Number.isSafeInteger(quantity) || quantity < 1) throw new Error(`quantity must be a whole number of 1 or more (got ${quantity})`);
@@ -111,6 +115,7 @@ export const calculateTicketOrderFees = (input: TicketOrderInput, config: Ticket
     unitPriceCents,
     quantity,
     subtotalCents,
+    commissionBps: config.commissionBasisPoints,
     commissionCents,
     platformFixedFeeCents,
     processingFeeCents: totalCents - subtotalCents - commissionCents - platformFixedFeeCents,

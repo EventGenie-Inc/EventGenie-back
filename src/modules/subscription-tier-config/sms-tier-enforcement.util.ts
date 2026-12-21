@@ -9,20 +9,23 @@ import { LAUNCH_CONTACT_EMAIL, launchLimitMessage, tierRefusalMessage } from './
 // ─────────────────────────────────────────
 //  SMS — TWO SEPARATE ACCOUNTING SYSTEMS, NEVER POOLED.
 //
-//  Subscription SMS is a monthly, TENANT-WIDE quota that resets
-//  (SubscriptionTierConfig.maxSmsPerMonth, counted via
-//  smsSendLogRepository.countForTenantThisMonth). Pass SMS is a
-//  PER-EVENT bundle that does NOT reset (EventSmsBundlePurchase, summed
-//  via eventPassRepository.sumPaidBundleSmsForEvent, minus already-used
+//  The organisation's SMS credits (Ticket 14, Round 5; message-credit
+//  .service.ts: the plan's maxSmsPerMonth per credit period, then bought),
+//  charged when a text is queued: source QUOTA, the name kept from the
+//  monthly quota they replaced (Round 6 moved reminders onto them too, and
+//  removed the monthly count). Pass SMS is a PER-EVENT bundle that does
+//  NOT reset (EventSmsBundlePurchase, summed via
+//  eventPassRepository.sumPaidBundleSmsForEvent, minus already-used
 //  BUNDLE-sourced sends via smsSendLogRepository.countBundleUsedForEvent).
 //
 //  An event WITH an active pass draws ONLY from its own bundle. An event
-//  WITHOUT one draws ONLY from the tenant's monthly quota. This function
-//  is the fork point: it decides which pool applies and enforces THAT
-//  ONE, never falling back to the other in either direction — an
-//  exhausted bundle refuses outright rather than quietly spending the
-//  tenant's subscription allowance, and a subscription event never
-//  drains a bundle it was never buying against. The returned `source`
+//  WITHOUT one draws ONLY from the organisation's credits. This function
+//  is the fork point: it decides which pool applies and enforces the
+//  bundle here (the credits are reserved by the queue), never falling back
+//  to the other in either direction — an exhausted bundle refuses outright
+//  rather than quietly spending the organisation's credits, and a
+//  subscription event never drains a bundle it was never buying against.
+//  The returned `source`
 //  is threaded by the caller (invite-dispatch.service.ts) onto every
 //  queued text (EmailSendItem.smsSource) and from there into the SmsSendLog
 //  row the worker writes when it goes, which is what makes the separation
@@ -46,6 +49,10 @@ export type SmsBatchKind = 'invite' | 'reminder';
 // falling back to tenant-only (quota-only) resolution. Both the
 // bulk-send endpoint and resend share this one check, mirroring
 // assertGuestsCreatable's shape.
+//
+// Checks the switch (smsEnabled) and an active pass's own BUNDLE. Texts on
+// the organisation's credits (QUOTA) are counted when they are queued, not
+// here (Ticket 14: invitations from Round 5, reminders from Round 6).
 export const assertSmsSendable = async (
   event: EntitlementDerivableEvent & { id: string },
   batchSmsCount: number,
@@ -57,10 +64,10 @@ export const assertSmsSendable = async (
   if (!tenant) throw new HttpError(404, 'Tenant not found');
 
   // Rule A is gated on smsEnabled, NOT on tier name or maxSmsPerMonth.
-  // This is necessary, not stylistic: seeded SPARK config has
+  // This is necessary, not stylistic: seeded FREE config has
   // maxSmsPerMonth: null (which the codebase's own "null = unlimited"
   // convention, used below for Rule B, would misread as permissive) but
-  // smsEnabled: false. Reading smsEnabled first is what makes Spark
+  // smsEnabled: false. Reading smsEnabled first is what makes Free
   // correctly blocked despite the null limit, and is what lets a
   // SUPER_ADMIN's live tier-config edits take effect immediately with no
   // hardcoded tier check anywhere. ACTION-time (dispatching NEW sms): an
@@ -112,32 +119,7 @@ export const assertSmsSendable = async (
     return { source: 'BUNDLE' };
   }
 
-  // QUOTA pool — no active pass on this event, unchanged monthly-tenant
-  // logic. null = unlimited (Elevate's case) — only reached once
-  // smsEnabled is true.
-  if (config.maxSmsPerMonth != null) {
-    const usedThisMonth = await smsSendLogRepository.countForTenantThisMonth(event.tenantId);
-    const remaining = config.maxSmsPerMonth - usedThisMonth;
-
-    if (batchSmsCount > remaining) {
-      throw new HttpError(
-        403,
-        tierRefusalMessage(
-          kind === 'invite'
-            ? `This batch needs ${batchSmsCount} SMS invite(s), but the ${effectiveTier} plan has ` +
-                `${Math.max(remaining, 0)} of its ${config.maxSmsPerMonth} a month left. ` +
-                `Reduce the batch, wait until next month, or upgrade the plan.`
-            : `Nothing was sent, because this batch needs ${batchSmsCount} SMS message(s) and the ${effectiveTier} plan has ` +
-                `${Math.max(remaining, 0)} of its ${config.maxSmsPerMonth} a month left. ` +
-                `Remind fewer guests, wait until next month, or upgrade the plan.`,
-          launchLimitMessage(
-            `Nothing was sent, because this batch needs ${batchSmsCount} SMS message(s) and your account has ` +
-              `${Math.max(remaining, 0)} of its ${config.maxSmsPerMonth} a month left`
-          ),
-          plan
-        )
-      );
-    }
-  }
+  // The organisation's SMS credits: reserved when the texts are queued
+  // (email-send.service.ts), all or nothing with the rest of the send.
   return { source: 'QUOTA' };
 };

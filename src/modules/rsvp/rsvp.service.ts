@@ -35,7 +35,8 @@ import { toGuestDesign } from '../invitation-design/invitation-design-guest.util
 import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
 import { toDayVenueView } from '../event-day/event-day-venue.util.js';
 import { eventPublicRepository } from '../event-public/event-public.repository.js';
-import { exceedsGuestCeiling } from '../guest/guest-ceiling.util.js';
+import { countTowardsCeiling, exceedsGuestCeiling } from '../guest/guest-ceiling.util.js';
+import { buyerGuestService } from '../ticket-order/buyer-guest.service.js';
 import {
   REGISTRATION_ERROR_CODES,
   isEmailInAllowedDomains,
@@ -310,6 +311,9 @@ export const rsvpService = {
     );
     const documents = await guestDocumentService.liveDocumentsForInvite(invite.id);
     const maxDocumentBytes = isFeatureEnabled('documentFields') ? (await resolveDocumentLimits(invite.event)).maxBytesPerDocument : null;
+    // A ticket buyer's page (Ticket 9, Round A; buyer-guest.service.ts):
+    // whether the reply form is theirs, and their tickets.
+    const buyer = await buyerGuestService.portalFor(invite.guest, invite.event.eventDays, ticketingOn);
 
     return {
       // Deliberate, hand-picked projection — a guest sees an invitation,
@@ -427,6 +431,16 @@ export const rsvpService = {
       // before sending it. Null while documentFields is off.
       maxDocumentBytes,
       plusOneNames: invite.guest.plusOnes.map((p) => p.firstName),
+      // Ticket 9, Round A. canReply false: no reply form (RSVP submit refuses
+      // one, 409 RSVP_TICKET_HOLDER); replyLock says why: HOLDS_TICKETS
+      // (their tickets are their place) or TICKETS_CANCELLED (a buyer whose
+      // tickets were all cancelled). tickets: their confirmed orders, each
+      // ticket named ("Lerato Mokoena · Ticket 2 of 3") with its QR while
+      // valid, and status CANCELLED with a message once none is; null while
+      // `ticketing` is off or for a guest who never bought one.
+      canReply: buyer.canReply,
+      replyLock: buyer.replyLock,
+      tickets: buyer.tickets,
       ticketPurchase: ticketPurchase
         ? {
             ticketId: ticketPurchase.ticketId,
@@ -494,6 +508,11 @@ export const rsvpService = {
       }
       // Before anything is written: an archived event takes no RSVP change.
       assertEventNotArchived(invite.event);
+      // A ticket holder's place is their tickets, and a buyer whose tickets
+      // were cancelled has no free place to claim (Ticket 9, Round A,
+      // decision D3): 409 RSVP_TICKET_HOLDER, before anything is written.
+      const ticketRefusal = await buyerGuestService.replyRefusal(invite.guest, tx);
+      if (ticketRefusal) throw ticketRefusal;
       // 410 — same reasoning as the RSVP-deadline case below: this
       // specific link had a lifespan and it has passed, distinct from
       // "not accepting RSVPs right now" (403) or "closed" (410, deadline).
@@ -772,7 +791,8 @@ export const rsvpService = {
         // party that doesn't fit the cap, never the number.
         if (plusOneNames.length > (isEdit ? invite.guest.plusOnes.length : 0)) {
           await eventPublicRepository.lockEvent(tx, invite.eventId);
-          if (exceedsGuestCeiling(await guestRepository.countAllForEvent(invite.eventId, tx), plusOneNames.length)) {
+          // Ticket quantities count too while the event sells tickets.
+          if (exceedsGuestCeiling((await countTowardsCeiling(invite.eventId, tx)).total, plusOneNames.length)) {
             throw new HttpError(
               409,
               "This event is full, so there isn't room for your plus-ones. Please remove some and try again.",

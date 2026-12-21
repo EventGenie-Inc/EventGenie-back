@@ -35,6 +35,8 @@ interface EmailMessage {
   // (email-address.util.ts), never by hand.
   from: string;
   replyTo?: string;
+  // Copied (admin emails: ADMIN_CC_EMAILS, admin-recipients.util.ts).
+  cc?: string[];
   subject: string;
   html: string;
   text: string;
@@ -69,6 +71,7 @@ const toResendPayload = (email: OutgoingEmailWithImages) => ({
   html: email.html,
   text: email.text,
   ...(email.replyTo ? { replyTo: email.replyTo } : {}),
+  ...(email.cc?.length ? { cc: email.cc } : {}),
   // Base64, not the Buffer: the SDK passes `content` through as it is, and
   // a Buffer would be serialised as {"type":"Buffer","data":[...]}.
   ...(email.inlineImages?.length || email.attachments?.length

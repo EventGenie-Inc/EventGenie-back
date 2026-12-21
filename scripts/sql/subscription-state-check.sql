@@ -1,4 +1,13 @@
 -- ─────────────────────────────────────────
+--  RETIRED (Ticket 14, Round 2, 9 Dec 2026). DO NOT RUN.
+--
+--  This was the one-off check to run before the migration
+--  20261121100000_settle_ended_subscriptions. That migration comes before
+--  the Round 2 ones, so any database that has Round 2 has already run it.
+--  Its 'SPARK' meant the free plan. The free plan is now FREE, and SPARK is
+--  the paid Spark plan, so on a database with the Round 2 migrations every
+--  count and list below would be wrong. Kept only as a record.
+-- ─────────────────────────────────────────
 --  SUBSCRIPTION STATE — READ-ONLY CHECK (fix/subscription-state)
 --
 --  Run on each environment BEFORE deploying the migration

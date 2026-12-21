@@ -9,6 +9,11 @@ import { classifyGuestForReminder, REMINDER_COOLDOWN_MS, type ReminderInvite } f
 import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { reportError } from '../../shared/monitoring/error-reporting.js';
+import { sendEmail } from '../../shared/messaging/email.engine.js';
+import { CREDITS_INSUFFICIENT, CREDITS_NOT_IN_PLAN } from '../message-credit/message-credit.types.js';
+import { prepareCredits } from '../message-credit/message-credit.service.js';
+import { formatSaLocal } from './reminder-schedule-time.util.js';
+import { buildReminderRoundSkipEmail } from './reminder-schedule-skip-email.util.js';
 
 // ─────────────────────────────────────────
 //  THE SCHEDULED-REMINDER WORKER — hands a due schedule to the email queue
@@ -32,6 +37,13 @@ import { reportError } from '../../shared/monitoring/error-reporting.js';
 //
 //  Over the daily email limit: refused whole, as a manual reminder is, and
 //  the schedule is SKIPPED with the refusal's own words.
+//
+//  Ticket 14, Round 6: the queueing reserves one reminder round (the emails,
+//  however many). With none left (CREDITS_INSUFFICIENT) or none in the plan
+//  (CREDITS_NOT_IN_PLAN) it rolls back like the daily limit: SKIPPED
+//  (NO_REMINDER_ROUNDS, REMINDER_ROUNDS_NOT_IN_PLAN) with the refusal's
+//  words, and the organiser who scheduled it (else the event's creator) is
+//  emailed once the skip is recorded: an account email, no credits.
 //
 //  Runs from server.ts only (startReminderScheduleWorker). Tests call
 //  runOnce. With scheduledReminders off it does nothing.
@@ -61,6 +73,26 @@ export interface ReminderScheduleRunResult {
 class LeaseLost extends Error {}
 
 type Outcome = 'sent' | 'skipped' | 'notFinished';
+
+// The organiser's email for a schedule skipped for want of a reminder round
+// (an account email: sent now, never queued, no credits). After the skip is
+// recorded; a failure is logged, never retried, and the skip stands.
+const notifyRoundSkip = async (item: ClaimedSchedule, reason: string): Promise<void> => {
+  try {
+    const notice = await reminderScheduleRepository.findSkipNotice(item.id);
+    if (!notice) {
+      console.warn(`[reminder-schedule] schedule ${item.id} skipped for want of a reminder round; nobody to email`);
+      return;
+    }
+    const result = await sendEmail(
+      buildReminderRoundSkipEmail({ to: notice.to, eventId: notice.eventId, eventName: notice.eventName, sendAtLocal: formatSaLocal(notice.sendAt).replace('T', ' '), reason })
+    );
+    if (!result.ok) console.error(`[reminder-schedule] the skip email for schedule ${item.id} failed: ${result.reason}`);
+  } catch (err) {
+    console.error(`[reminder-schedule] the skip email for schedule ${item.id} could not be sent`);
+    reportError(err);
+  }
+};
 
 const processSchedule = async (item: ClaimedSchedule, at: Date): Promise<Outcome> => {
   const counts: ScheduleOutcomeCounts = {};
@@ -99,6 +131,10 @@ const processSchedule = async (item: ClaimedSchedule, at: Date): Promise<Outcome
     counts.skippedRecentlyReminded = recentlyReminded;
     counts.skippedOther = other;
 
+    // The organisation and plan for the round, read before the event's lock
+    // (message-credit.service.ts, prepareCredits).
+    const prepared = await prepareCredits(event!.tenantId, at);
+
     const result = await eventEmailClaimRepository.withEventEmailLock(item.eventId, async (tx): Promise<Outcome> => {
       if (!(await reminderScheduleRepository.holdsLease(tx, item))) throw new LeaseLost();
 
@@ -119,11 +155,14 @@ const processSchedule = async (item: ClaimedSchedule, at: Date): Promise<Outcome
       }
       const claimed = emailTargets.filter((i) => claimedIds.has(i.id));
 
+      // One reminder round for the emails (Ticket 14, Round 6), reserved
+      // here: no round left, and the transaction rolls back (below).
       const queued = await enqueueLocked(tx, {
         eventId: item.eventId,
         kind: 'REMINDER',
         createdBy: item.createdBy,
-        items: claimed.map((i) => ({ inviteId: i.id, remindedAt: at, previousRemindedAt: i.lastRemindedAt })),
+        items: claimed.map((i) => ({ inviteId: i.id, guestId: i.guestId, remindedAt: at, previousRemindedAt: i.lastRemindedAt })),
+        credits: { reason: 'REMINDER', prepared },
       });
       // Already queued, or sent minutes ago: not queued again, and the
       // cooldown just claimed goes back.
@@ -152,6 +191,15 @@ const processSchedule = async (item: ClaimedSchedule, at: Date): Promise<Outcome
       // in words for a reminder that was scheduled, not the button's.
       delete counts.queuedCount;
       return skip('EVENT_EMAIL_DAILY_LIMIT');
+    }
+    if (err instanceof HttpError && (err.code === CREDITS_INSUFFICIENT || err.code === CREDITS_NOT_IN_PLAN)) {
+      // No reminder round (Ticket 14, Round 6): nothing was queued and no
+      // cooldown started (rolled back). Skipped with the refusal's words,
+      // and the organiser is told by email.
+      delete counts.queuedCount;
+      const outcome = await skip(err.code === CREDITS_NOT_IN_PLAN ? 'REMINDER_ROUNDS_NOT_IN_PLAN' : 'NO_REMINDER_ROUNDS', err.message);
+      if (outcome === 'skipped') await notifyRoundSkip(item, err.message);
+      return outcome;
     }
     // Left SENDING: taken again when its lease runs out.
     console.error(`[reminder-schedule] schedule ${item.id} could not be queued`);

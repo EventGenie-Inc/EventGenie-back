@@ -85,6 +85,11 @@ export const FEATURE_NAMES = [
   // routes are 404 and no pass is issued; passes already issued are kept
   // (the guest-list check-in is untouched either way).
   'qrCheckIn',
+  // The events calendar (event-calendar module): an organisation's events on
+  // a month calendar, GET /api/events/calendar, gated by the plan setting
+  // eventCalendarEnabled. Off: the route is 404 and planSettings has no
+  // eventCalendarEnabled. Nothing is stored for it, so nothing is kept.
+  'eventCalendar',
 ] as const;
 
 export type FeatureName = (typeof FEATURE_NAMES)[number];

@@ -6,6 +6,12 @@
 --  in FEATURES_DISABLED, so nothing new is bought meanwhile). Take a
 --  database snapshot (Neon branch) first.
 --
+--  Ticket 14, Round 2: the free plan is FREE (renamed from SPARK in
+--  place; SPARK is now the paid Spark plan). Run this only on a database
+--  that has the Round 2 migrations (20261209190000_ticket_14_rename_spark_to_free
+--  and after). Before them FREE isn't a value and the script stops with an
+--  error.
+--
 --  What it does, in one transaction that ends in ROLLBACK until you change
 --  the last line to COMMIT after reading the counts it prints:
 --   A. Forgets every test-mode Paystack identifier on tenants: customer,
@@ -17,7 +23,7 @@
 --   C. Marks test-mode PENDING purchases FAILED, so the stale sweep doesn't
 --      ask live Paystack about them.
 --   D. (OPTIONAL — commented out) puts tenants whose paid tier came from a
---      test-mode subscription back on Spark, and removes Event Passes that
+--      test-mode subscription back on Free, and removes Event Passes that
 --      only test payments back. Decide from step 1's lists 2 and 5: a pilot
 --      tenant you meant to keep on a plan should be moved to a custom tier
 --      (invoiced outside the app) instead.
@@ -77,7 +83,7 @@ UPDATE "Ticket" SET "heldCount" = 0 WHERE "heldCount" <> 0;
 -- codes to choose the tenants; as written they use the tier alone.
 --
 -- UPDATE "Tenant" SET
---   "subscriptionTier" = 'SPARK', "subscriptionPeriod" = NULL,
+--   "subscriptionTier" = 'FREE', "subscriptionPeriod" = NULL,
 --   "subscriptionCurrentPeriodEnd" = NULL, "subscriptionCancelAtPeriodEnd" = false,
 --   "subscriptionPendingTierAfterPeriodEnd" = NULL
 -- WHERE "id" IN ('<tenant id>', '<tenant id>');

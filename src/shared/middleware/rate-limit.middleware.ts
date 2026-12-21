@@ -1185,3 +1185,26 @@ export const ticketOrderIpLimiter = rateLimit({
   keyGenerator: (req) => `ticket-order-fail-ip:${ipKeyGenerator(req.ip ?? 'unknown')}`,
   message: { status: 'error', message: 'Too many requests from this network. Please wait a few minutes and try again.', code: 'TICKET_ORDER_RATE_LIMITED' },
 });
+
+// ─────────────────────────────────────────
+//  RATE LIMITER — ASKING FOR AN ARCHIVED VENDOR SPACE BACK
+//  (POST /api/vendors/:id/restore-request)
+//
+//  Each new request emails the admin address, and cancelling and asking
+//  again makes a new one: 5 an hour per user is more than anyone deciding
+//  about their own spaces needs, and keeps that inbox readable. Asking
+//  while one is pending returns the pending one (no email) and still counts.
+// ─────────────────────────────────────────
+export const VENDOR_RESTORE_REQUESTS_PER_HOUR = 5;
+
+export const vendorRestoreRequestLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: VENDOR_RESTORE_REQUESTS_PER_HOUR,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `vendor-restore-request:${req.user?.id ?? ipKeyGenerator(req.ip ?? 'unknown')}`,
+  message: {
+    status: 'error',
+    message: "You've asked to restore vendor spaces several times in the last hour. Please wait a while and try again.",
+  },
+});

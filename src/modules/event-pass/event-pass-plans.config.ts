@@ -33,7 +33,7 @@ export const EVENT_PASS_TIER_RANK: Record<EventPassTier, number> = {
 //  were on Celebrate" is explicit in the batch prompt. That pins
 //  STANDARD -> CELEBRATE. The other two aren't pinned as directly, so:
 //
-//  SPARK is disqualified for EVERY pass tier, including Small — SPARK
+//  FREE (then called SPARK) is disqualified for EVERY pass tier, including Small — it
 //  blocks Memory Hub, vendor discovery, custom RSVP fields and PUBLIC
 //  visibility outright (event-tier-enforcement.util.ts's
 //  assertSparkCapabilityGates), and the prompt is explicit that

@@ -1,7 +1,6 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { Prisma } from '@prisma/client';
 import { decimalToCents, centsToDecimalString, applyBasisPoints, grossUpForFeeRate } from '../../src/shared/payments/money.util.js';
-import { getPlatformCommissionBasisPoints } from '../../src/shared/payments/payments.config.js';
 import { computeTicketChargeCents } from '../../src/modules/ticket-purchase/ticket-purchase-pricing.util.js';
 import { checkAmount, paidAtOf, transactionIdOf, originalPaymentOf } from '../../src/shared/payments/paystack-payload.util.js';
 
@@ -32,22 +31,6 @@ describe('decimalToCents / centsToDecimalString', () => {
 });
 
 describe('commission', () => {
-  it('reads PLATFORM_COMMISSION_PERCENT as basis points: 2 is 200', () => {
-    vi.stubEnv('PLATFORM_COMMISSION_PERCENT', '2');
-    expect(getPlatformCommissionBasisPoints()).toBe(200);
-    vi.stubEnv('PLATFORM_COMMISSION_PERCENT', '2.0');
-    expect(getPlatformCommissionBasisPoints()).toBe(200);
-    vi.stubEnv('PLATFORM_COMMISSION_PERCENT', '2.55');
-    expect(getPlatformCommissionBasisPoints()).toBe(255);
-  });
-
-  it('refuses anything else', () => {
-    for (const bad of ['', '2%', 'abc', '2.555', '-2', '2abc']) {
-      vi.stubEnv('PLATFORM_COMMISSION_PERCENT', bad);
-      expect(() => getPlatformCommissionBasisPoints()).toThrow(/PLATFORM_COMMISSION_PERCENT/);
-    }
-  });
-
   it('applies basis points with one rounding step', () => {
     expect(applyBasisPoints(10000, 200)).toBe(200);
     expect(applyBasisPoints(12345, 200)).toBe(247); // 246.9
@@ -64,7 +47,6 @@ describe('gross-up', () => {
   });
 
   it('a R100 ticket at 2%: the organiser nets exactly R100, the platform keeps commission plus the fee', () => {
-    vi.stubEnv('PLATFORM_COMMISSION_PERCENT', '2');
     const b = computeTicketChargeCents(10000, 1);
     expect(b.ticketPriceCents).toBe(10000);
     expect(b.commissionCents).toBe(200);
@@ -80,7 +62,6 @@ describe('gross-up', () => {
   });
 
   it('scales with quantity and never puts rounding on the organiser', () => {
-    vi.stubEnv('PLATFORM_COMMISSION_PERCENT', '2');
     for (const [price, qty] of [[1, 1], [999, 3], [25050, 4], [123457, 10]] as const) {
       const b = computeTicketChargeCents(price, qty);
       expect(b.ticketPriceCents).toBe(price * qty);

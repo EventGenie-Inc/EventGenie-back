@@ -45,4 +45,8 @@ export interface RegistrationDecision {
 // as they approve. Empty when none is. Approval is never refused for it.
 export interface RegistrationApproval extends RegistrationDecision {
   capacityWarnings: CapacityWarning[];
+  // Ticket 14, Round 5: set when the invitation email wasn't sent because
+  // the organisation is out of email credits (emailSent is false). The
+  // approval stands; resending once there are credits sends it.
+  emailSkipped?: 'NO_CREDITS';
 }

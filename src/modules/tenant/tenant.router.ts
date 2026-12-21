@@ -3,6 +3,7 @@ import { tenantService } from './tenant.service.js';
 import { authenticate, authenticateAllowingPendingTerms } from '../../shared/middleware/auth.middleware.js';
 import { requireSuperAdmin } from '../../shared/middleware/role.middleware.js';
 import { type AuthenticatedRequest } from '../../shared/types/common.types.js';
+import { ticketingControlsFor } from '../ticketing-control/ticketing-control.service.js';
 
 const router = Router();
 
@@ -38,7 +39,19 @@ router.get('/', async (_req: Request, res: Response, next: NextFunction) => {
 router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const tenant = await tenantService.getById(req.params['id'] as string);
-    res.status(200).json({ status: 'ok', data: tenant });
+    // The super admin's ticketing controls on it (Ticket 9, Round B:
+    // ticketing-control.service.ts), for the admin console's tenant view.
+    // Ticket 14, Round 1: the account's creator (Tenant.creatorUserId), read
+    // only; null where none could be identified and the super admin has yet
+    // to set one.
+    res.status(200).json({
+      status: 'ok',
+      data: {
+        ...tenant,
+        creatorUserId: await tenantService.getCreatorUserId(tenant.id),
+        ticketingControls: await ticketingControlsFor(tenant.id),
+      },
+    });
   } catch (err) { next(err); }
 });
 

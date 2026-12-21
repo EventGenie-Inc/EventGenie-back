@@ -11,6 +11,7 @@ import { PASS_KIND_RULES, type PassHolder } from './check-in-pass-kinds.js';
 import { recordTicketArrival, type TicketForCheckIn } from '../check-in/ticket-check-in.js';
 import { verifyPassPayload } from './check-in-pass-token.util.js';
 import { isInvitationLink } from './invitation-link.util.js';
+import { namedTicket } from '../ticket-order/ticket-order-view.js';
 import { type ScanInput, type ScanRefusalReason, type ScanResult } from './check-in-pass.types.js';
 
 // ─────────────────────────────────────────
@@ -73,12 +74,22 @@ const personView = (holder: PassHolder) => ({
   detail: null,
   ticketId: null,
   ticketNumber: null,
+  ticketName: null,
 });
 
 // A ticket's holder (ticket sales Round B): the buyer, never a guest row.
 const ticketPersonView = (ticket: TicketForCheckIn) => {
   const holder = PASS_KIND_RULES.TICKET.holder(ticket);
-  return { guestId: null, name: holder.name, isPlusOne: false, guestOf: null, detail: holder.detail, ticketId: ticket.id, ticketNumber: ticket.number };
+  return {
+    guestId: null,
+    name: holder.name,
+    isPlusOne: false,
+    guestOf: null,
+    detail: holder.detail,
+    ticketId: ticket.id,
+    ticketNumber: ticket.number,
+    ticketName: namedTicket(ticket.order.buyerName, ticket.indexInOrder, ticket.order._count.tickets),
+  };
 };
 
 // A ticket's QR (EVT1.<issuedTicketId>): valid once on each venue day its

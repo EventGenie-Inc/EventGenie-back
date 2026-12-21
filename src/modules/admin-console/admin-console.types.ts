@@ -34,6 +34,8 @@ export interface ConsoleStats {
   tenants: { total: number };
   events: { total: number; draft: number; live: number; finished: number; cancelled: number; archived: number };
   guests: { total: number };
+  // Ticket 14, Round 7b: SMS fulfilment requests waiting to be replenished.
+  fulfilment: { processing: number };
 }
 
 // GET /api/admin/users
@@ -131,4 +133,10 @@ export interface ConsoleGuest {
   checkedIn: boolean;
   checkIns: { eventDayId: string; checkedInAt: Date }[];
   createdAt: Date;
+  // Ticket 9, Round B (D12): a guest created by a ticket purchase
+  // (TICKET_PURCHASE), else null; and a buyer-guest's tickets, each named
+  // "Lerato Mokoena · Ticket 2 of 3" with its type and status ([] for
+  // anyone else).
+  source: 'TICKET_PURCHASE' | null;
+  tickets: { ticketId: string; number: string; name: string; typeName: string; status: string }[];
 }

@@ -221,7 +221,9 @@ describe('the tickets PDF fits its page', () => {
         expect(runsAt(page, 13, 'Helvetica-Bold')).toHaveLength(1);
         expect(runsAt(page, 13, 'Helvetica-Bold')[0]!.text.endsWith('…')).toBe(true);
         expect(page.text.find((t) => t.startsWith('Hosted by'))!.endsWith('…')).toBe(true);
-        expect(page.text.find((t) => t.startsWith('Bought by'))!.endsWith('…')).toBe(true);
+        // Named for the buyer (Ticket 9, Round A): the name is cut, never the
+        // ticket's position after it.
+        expect(page.text.find((t) => t.startsWith('Thandiwe'))).toMatch(/^Thandiwe .*… · Ticket \d+ of \d+$/);
         expect(page.text).toContain('Plus online sessions: the links are in your email.');
       }
     });

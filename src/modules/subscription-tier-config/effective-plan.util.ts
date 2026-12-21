@@ -2,6 +2,7 @@ import { type SubscriptionTier } from '@prisma/client';
 import { subscriptionTierConfigRepository, type TierConfigRow } from './subscription-tier-config.repository.js';
 import { resolveTierCapability, tiersWithCapability, type TierCapability } from './tier-capabilities.util.js';
 import { resolveEffectiveTier, type TenantSubscriptionState } from '../subscription/effective-tier.util.js';
+import { resolveStandardTier, type OnceOffState } from '../subscription/once-off-state.util.js';
 import {
   isEventPassActive,
   resolveEventEntitlement,
@@ -10,20 +11,27 @@ import {
 import { EVENT_PASS_GRANTED_TIER } from '../event-pass/event-pass-plans.config.js';
 import { customTierRepository } from '../custom-tier/custom-tier.repository.js';
 import { type CustomTierRow } from '../custom-tier/custom-tier.types.js';
+import { eventPassTierConfigRepository } from '../event-pass/event-pass-tier-config.repository.js';
+import { DEFAULT_TICKET_COMMISSION_BPS } from '../../shared/payments/ticket-commission.util.js';
 
 // ─────────────────────────────────────────
 //  THE EFFECTIVE PLAN — the one resolution every tier check goes through
 //  (STEERING "Tier enforcement", "Custom tiers").
 //
-//  A tenant's plan is either a standard tier (Spark, Celebrate, Elevate:
+//  A tenant's plan is either a standard tier (Free, Spark, Celebrate, Elevate:
 //  SubscriptionTierConfig) or a custom tier (CustomTier), and every check
 //  reads the plan's SETTINGS (PlanValues) from here, never a tier's name:
 //
 //  - resolvePlanIdentity (pure): which plan. A custom tier while assigned
 //    and before its end date; otherwise the standard tier the billing state
 //    gives (resolveEffectiveTier: grace, cancel-at-period-end), which is
-//    Spark for a tenant whose custom tier has ended, since an active Paystack
+//    Free for a tenant whose custom tier has ended, since an active Paystack
 //    subscription blocks the assignment.
+//    Ticket 14, Round 8: an active once-off plan (subscription/
+//    once-off-state.util.ts) raises the standard tier: the higher of billing
+//    and the once-off wins, a tie going to billing (identity.onceOff says
+//    the once-off is in force). A current custom tier still comes first,
+//    whatever once-off is running underneath it.
 //  - resolveTenantPlan: that plan's settings. Tenant-scoped checks (the
 //    event limit, the vendor marketplace, /me's planSettings).
 //  - resolveEventPlan: one event's settings. Event-scoped checks (guests,
@@ -44,16 +52,38 @@ import { type CustomTierRow } from '../custom-tier/custom-tier.types.js';
 //  A standard tier with no config row keeps the old fallback (limits
 //  unlimited, switches off, the four capabilities their old in-code rule);
 //  a custom tier always has its row (FK, never deleted).
+//
+//  TICKET COMMISSION (Ticket 9, Round A2) is a plan setting too, and "more
+//  generous wins" like the rest: ResolvedPlan.ticketCommissionBps is the
+//  LOWEST rate among the plans that apply to the event:
+//    - the tenant's plan: a custom tier's own rate when set, otherwise the
+//      rate of the standard tier its billing state gives; a standard tier's
+//      rate;
+//    - an active Event Pass: the pass tier's own rate (EventPassTierConfig);
+//    - a granted event: the grant's plan (a standard tier's rate; a custom
+//      tier's own rate, or when it has none the tenant's plan's).
+//  A missing row is DEFAULT_TICKET_COMMISSION_BPS (200). Checkout stores the
+//  rate on the order; nothing reads it from the environment.
 // ─────────────────────────────────────────
 
 export const PLAN_LIMIT_KEYS = [
   'maxEvents',
-  'maxGuestsPerEvent',
+  // maxGuestsPerEvent is no longer a setting (Ticket 14, Round 7): it hasn't
+  // limited anything since Round 5 and is neither returned nor accepted. Its
+  // columns stay until they are dropped after go-live.
   'maxSmsPerMonth',
   'maxVendorSpaces',
   'maxMemoryHubBytesPerEvent',
   'maxDocumentBytesPerEvent',
   'maxDocumentBytesPerFile',
+  // Ticket 14 (Round 1: settings only; nothing enforces them yet). null =
+  // unlimited, 0 = none. SMS credits are maxSmsPerMonth above (the SMS
+  // share), never a second setting. Through this list they reach custom
+  // tiers, grants and passes ("more generous wins") like every limit.
+  'maxSeats',
+  'emailCredits',
+  'reminderRoundsPerPeriod',
+  'announcementsPerPeriod',
 ] as const;
 
 export const PLAN_SWITCH_KEYS = [
@@ -71,6 +101,10 @@ export const PLAN_SWITCH_KEYS = [
   // the super admin switches it per standard or custom tier; a grant may
   // also include it (resolveGrantedPlanValues).
   'invitationDesignsEnabled',
+  // The events calendar (event-calendar module). Organisation-wide: read from
+  // the TENANT's plan only (resolveTenantPlan), so an Event Pass or a grant,
+  // which only ever enter through resolveEventPlan, never unlocks it.
+  'eventCalendarEnabled',
 ] as const;
 
 export type PlanLimitKey = (typeof PLAN_LIMIT_KEYS)[number];
@@ -80,7 +114,7 @@ export type PlanSwitchKey = (typeof PLAN_SWITCH_KEYS)[number];
 // upload route's ceiling).
 export type PlanValues = Record<PlanLimitKey, number | null> & Record<PlanSwitchKey, boolean>;
 
-export interface TenantPlanState extends TenantSubscriptionState {
+export interface TenantPlanState extends TenantSubscriptionState, OnceOffState {
   customTierId: string | null;
   customTierEndsAt: Date | null;
   // The internal e-velope organisation (templates): its events may always
@@ -90,7 +124,8 @@ export interface TenantPlanState extends TenantSubscriptionState {
 }
 
 export type PlanIdentity =
-  | { kind: 'STANDARD'; tier: SubscriptionTier }
+  // onceOff: the tier is an active once-off's (Round 8), not billing's.
+  | { kind: 'STANDARD'; tier: SubscriptionTier; onceOff: boolean }
   | { kind: 'CUSTOM'; customTierId: string; endsAt: Date | null };
 
 export interface ResolvedPlan {
@@ -101,6 +136,8 @@ export interface ResolvedPlan {
   tier: SubscriptionTier | null;
   customTier: { id: string; name: string; description: string | null; endsAt: Date | null } | null;
   values: PlanValues;
+  // e-velope's ticket commission, in basis points (200 = 2%): see above.
+  ticketCommissionBps: number;
 }
 
 const CAPABILITIES: readonly TierCapability[] = [
@@ -109,6 +146,7 @@ const CAPABILITIES: readonly TierCapability[] = [
   'customRsvpFieldsEnabled',
   'vendorPriorityPlacement',
   'qrCheckInEnabled',
+  'eventCalendarEnabled',
 ];
 
 export const isCustomTierCurrent = (tenant: Pick<TenantPlanState, 'customTierId' | 'customTierEndsAt'>, now: Date = new Date()): boolean =>
@@ -117,7 +155,7 @@ export const isCustomTierCurrent = (tenant: Pick<TenantPlanState, 'customTierId'
 export const resolvePlanIdentity = (tenant: TenantPlanState, now: Date = new Date()): PlanIdentity =>
   isCustomTierCurrent(tenant, now)
     ? { kind: 'CUSTOM', customTierId: tenant.customTierId!, endsAt: tenant.customTierEndsAt }
-    : { kind: 'STANDARD', tier: resolveEffectiveTier(tenant, now) };
+    : { kind: 'STANDARD', ...resolveStandardTier(tenant, now) };
 
 // A standard tier's settings, with the no-row fallback every enforcement
 // point used before (config?.x ?? null, !!config?.x, resolveTierCapability).
@@ -148,19 +186,24 @@ export const mostGenerousPlanValues = (a: PlanValues, b: PlanValues): PlanValues
   return values;
 };
 
-export const resolveStandardPlan = async (tier: SubscriptionTier): Promise<ResolvedPlan> => ({
-  name: tier,
-  tier,
-  customTier: null,
+export const resolveStandardPlan = async (tier: SubscriptionTier): Promise<ResolvedPlan> => {
   // Through the repository object, so a test's spy on findByTier is honoured.
-  values: planValuesFromConfig(await subscriptionTierConfigRepository.findByTier(tier), tier),
-});
+  const config = await subscriptionTierConfigRepository.findByTier(tier);
+  return {
+    name: tier,
+    tier,
+    customTier: null,
+    values: planValuesFromConfig(config, tier),
+    ticketCommissionBps: config?.ticketCommissionBps ?? DEFAULT_TICKET_COMMISSION_BPS,
+  };
+};
 
-const customPlan = (row: CustomTierRow, endsAt: Date | null): ResolvedPlan => ({
+const customPlan = (row: CustomTierRow, endsAt: Date | null, ticketCommissionBps: number): ResolvedPlan => ({
   name: row.name,
   tier: null,
   customTier: { id: row.id, name: row.name, description: row.description, endsAt },
   values: planValuesFromCustomTier(row),
+  ticketCommissionBps,
 });
 
 export const resolveTenantPlan = async (tenant: TenantPlanState, now: Date = new Date()): Promise<ResolvedPlan> => {
@@ -169,10 +212,28 @@ export const resolveTenantPlan = async (tenant: TenantPlanState, now: Date = new
     const row = await customTierRepository.findById(identity.customTierId);
     // The FK makes a missing row impossible; if it ever were, the billing
     // state decides, as for a tenant with no custom tier.
-    if (row) return customPlan(row, identity.endsAt);
-    return resolveStandardPlan(resolveEffectiveTier(tenant, now));
+    if (!row) return resolveStandardPlan(resolveEffectiveTier(tenant, now));
+    // Its own commission when set; otherwise its base plan's: the standard
+    // tier the billing state gives (read only when needed).
+    const commission = row.ticketCommissionBps ?? (await resolveStandardPlan(resolveEffectiveTier(tenant, now))).ticketCommissionBps;
+    return customPlan(row, identity.endsAt, commission);
   }
   return resolveStandardPlan(identity.tier);
+};
+
+// An Event Pass tier's own ticket commission.
+const passTicketCommissionBps = async (event: EntitlementDerivableEvent): Promise<number> =>
+  (await eventPassTierConfigRepository.findByPassTier(event.eventPass!.passTier))?.ticketCommissionBps ?? DEFAULT_TICKET_COMMISSION_BPS;
+
+// A granted event's commission: the grant's plan's (null: not a granted
+// event). A granted custom tier with no rate of its own: the tenant's plan's.
+const grantTicketCommissionBps = async (event: GrantedPlanFields, tenantPlan: ResolvedPlan): Promise<number | null> => {
+  if (event.grantedTier) return (await resolveStandardPlan(event.grantedTier)).ticketCommissionBps;
+  if (event.grantedCustomTierId) {
+    const row = await customTierRepository.findById(event.grantedCustomTierId);
+    return row?.ticketCommissionBps ?? tenantPlan.ticketCommissionBps;
+  }
+  return null;
 };
 
 // A granted event's own feature set (null: not a granted event).
@@ -225,14 +286,24 @@ export const resolveEventPlan = async (
   const granted = await resolveGrantedPlanValues(event);
   if (!passActive && !granted) return withInternalDesigns(tenant, tenantPlan);
 
+  // The ticket commission: the lowest of every plan that applies (see above).
+  const rates = [tenantPlan.ticketCommissionBps];
+  const grantRate = await grantTicketCommissionBps(event, tenantPlan);
+  if (grantRate !== null) rates.push(grantRate);
+  if (passActive) rates.push(await passTicketCommissionBps(event));
+  const ticketCommissionBps = Math.min(...rates);
+
   // A standard tier with only an Event Pass: the pass rule as it always was.
-  if (tenantPlan.tier !== null && !granted) return withInternalDesigns(tenant, await resolveStandardPlan(resolveEventEntitlement(tenant, event, now)));
+  if (tenantPlan.tier !== null && !granted) {
+    const entitled = await resolveStandardPlan(resolveEventEntitlement(tenant, event, now));
+    return withInternalDesigns(tenant, { ...entitled, ticketCommissionBps });
+  }
 
   // A custom tier, or a granted event: per setting, the more generous.
   let values = tenantPlan.values;
   if (passActive) values = mostGenerousPlanValues(values, (await resolveStandardPlan(EVENT_PASS_GRANTED_TIER[event.eventPass!.passTier])).values);
   if (granted) values = mostGenerousPlanValues(values, granted);
-  return withInternalDesigns(tenant, { ...tenantPlan, values });
+  return withInternalDesigns(tenant, { ...tenantPlan, values, ticketCommissionBps });
 };
 
 // The name resolveEventPlan gives an event, worked out without reading any
@@ -252,5 +323,5 @@ export const resolveEventPlanName = (
   if (identity.kind === 'CUSTOM' && customTierName !== null) return customTierName;
   const granted = event.grantedTier !== null || event.grantedCustomTierId !== null;
   if (!granted && isEventPassActive(event, now)) return resolveEventEntitlement(tenant, event, now);
-  return resolveEffectiveTier(tenant, now);
+  return resolveStandardTier(tenant, now).tier;
 };

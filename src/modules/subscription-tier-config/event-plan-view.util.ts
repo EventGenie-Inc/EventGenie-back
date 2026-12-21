@@ -16,16 +16,26 @@ import { type GuestLimitInfo } from './guest-tier-enforcement.util.js';
 //  feature set, a pass's raise, a custom tier's own settings.
 //
 //  `settings` is /me's planSettings shape (planSettingsFromValues: a
-//  switched-off feature's settings left out) for the event, with two numbers
-//  set to what is actually enforced, where the plan's own value isn't it:
-//  - maxGuestsPerEvent: the event's guest limit (resolveGuestLimit: an
-//    Event Pass's own guest number stands beside the plan's), the same as
-//    guestLimit.limit.
+//  switched-off feature's settings left out) for the event, with one number
+//  set to what is actually enforced, where the plan's own value isn't it
+//  (maxGuestsPerEvent is gone since Ticket 14 Round 7):
 //  - maxSmsPerMonth: left out while the event has an active pass, whose SMS
 //    come from the event's own bundle, never the monthly allowance (smsFrom
 //    says which; the bundle's credits are on the pass's own routes).
-//  maxEvents is left out: it is the tenant's, not an event's (on /me).
+//  maxEvents and eventCalendarEnabled are left out: they are the tenant's,
+//  not an event's (on /me); a pass never unlocks the calendar. So are
+//  Ticket 14's maxSeats, emailCredits, reminderRoundsPerPeriod and
+//  announcementsPerPeriod: the organisation's team and its credit period.
 // ─────────────────────────────────────────
+
+// The organisation's own settings, never an event's (see above).
+type OrganisationSetting =
+  | 'maxEvents'
+  | 'eventCalendarEnabled'
+  | 'maxSeats'
+  | 'emailCredits'
+  | 'reminderRoundsPerPeriod'
+  | 'announcementsPerPeriod';
 
 export interface EventPlanView {
   // The plan the settings come from, for display: the tenant's plan (a
@@ -43,7 +53,7 @@ export interface EventPlanView {
   passActive: boolean;
   // Where this event's SMS come from (present while sms is on).
   smsFrom?: 'MONTHLY_ALLOWANCE' | 'EVENT_PASS_BUNDLE';
-  settings: Omit<PlanSettings, 'maxEvents'>;
+  settings: Omit<PlanSettings, OrganisationSetting>;
 }
 
 export const resolveEventPlanView = async (
@@ -60,8 +70,15 @@ export const resolveEventPlanView = async (
   const passActive = isEventPassActive(event, now);
   const grantedCustom = event.grantedCustomTierId ? await customTierRepository.findById(event.grantedCustomTierId) : null;
 
-  const { maxEvents: _maxEvents, ...settings } = planSettingsFromValues(plan.values);
-  settings.maxGuestsPerEvent = guestLimit.limit;
+  const {
+    maxEvents: _maxEvents,
+    eventCalendarEnabled: _calendar,
+    maxSeats: _seats,
+    emailCredits: _emailCredits,
+    reminderRoundsPerPeriod: _reminderRounds,
+    announcementsPerPeriod: _announcements,
+    ...settings
+  } = planSettingsFromValues(plan.values);
   if (passActive) delete settings.maxSmsPerMonth;
 
   return {

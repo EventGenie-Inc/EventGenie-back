@@ -101,6 +101,12 @@ describe('the last active TENANT_ADMIN', () => {
     const tenantId = await newTenant();
     const a = await createActor('TENANT_ADMIN', tenantId);
     const b = await createActor('TENANT_ADMIN', tenantId);
+    // The account's creator is someone else (Ticket 14, Round 4): with none
+    // recorded, `a` would stand in as the creator, whom nobody but a super
+    // admin may demote, and the race below would never be reached. An event
+    // admin, so the last-tenant-admin count is still a and b alone.
+    const creator = await createActor('EVENT_ADMIN', tenantId);
+    await prisma.tenant.update({ where: { id: tenantId }, data: { creatorUserId: creator.id } });
 
     // Called on the service directly, so neither is refused at the HTTP
     // role gate. And each transaction is held right after it counts the

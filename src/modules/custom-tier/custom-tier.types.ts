@@ -7,7 +7,9 @@ import { type CustomTier, type CustomTierRequestStatus } from '@prisma/client';
 // A CustomTier row as the code sees it: the two BIGINT byte limits as plain
 // numbers, like subscription-tier-config.repository.ts's TierConfigRow (a
 // bigint can't be written to JSON or compared with a byte count).
-export type CustomTierRow = Omit<CustomTier, 'maxMemoryHubBytesPerEvent' | 'maxDocumentBytesPerEvent' | 'dragDropBuilder'> & {
+// maxGuestsPerEvent is left out (Ticket 14, Round 7): never returned or
+// accepted; its column is dropped after go-live.
+export type CustomTierRow = Omit<CustomTier, 'maxMemoryHubBytesPerEvent' | 'maxDocumentBytesPerEvent' | 'dragDropBuilder' | 'maxGuestsPerEvent'> & {
   maxMemoryHubBytesPerEvent: number | null;
   maxDocumentBytesPerEvent: number | null;
 };
@@ -20,12 +22,16 @@ export interface CustomTierInput {
   name?: unknown;
   description?: unknown;
   maxEvents?: unknown;
-  maxGuestsPerEvent?: unknown;
   maxSmsPerMonth?: unknown;
   maxVendorSpaces?: unknown;
   maxMemoryHubBytesPerEvent?: unknown;
   maxDocumentBytesPerEvent?: unknown;
   maxDocumentBytesPerFile?: unknown;
+  // Ticket 14 (Round 1: settings only). null or blank = unlimited, 0 = none.
+  maxSeats?: unknown;
+  emailCredits?: unknown;
+  reminderRoundsPerPeriod?: unknown;
+  announcementsPerPeriod?: unknown;
   emailEnabled?: unknown;
   smsEnabled?: unknown;
   vendorMarketplace?: unknown;
@@ -37,6 +43,11 @@ export interface CustomTierInput {
   vendorPriorityPlacement?: unknown;
   qrCheckInEnabled?: unknown;
   invitationDesignsEnabled?: unknown;
+  eventCalendarEnabled?: unknown;
+  // Ticket commission, basis points 0 to 1000 (200 = 2%); null or blank: the
+  // base plan's rate (the tenant's billing-state standard tier). Outside the
+  // range: 422 TICKET_COMMISSION_OUT_OF_RANGE. Left out on create: null.
+  ticketCommissionBps?: unknown;
   // false retires it, true brings it back. Never deleted.
   isActive?: unknown;
 }

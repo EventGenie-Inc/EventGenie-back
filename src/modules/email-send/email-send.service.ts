@@ -1,4 +1,7 @@
-import { type EventEmailKind, type PlatformRole, type Prisma } from '@prisma/client';
+import { type DeliveryMethod, type EventEmailKind, type PlatformRole, type Prisma, type SmsSendSource } from '@prisma/client';
+import { messageCreditService, prepareCredits, type CreditCharge, type PreparedCredits } from '../message-credit/message-credit.service.js';
+import prisma from '../../shared/prisma/prisma.client.js';
+import { type ChargeReason } from '../message-credit/message-credit.types.js';
 import { emailSendRepository, type NewEmailItem } from './email-send.repository.js';
 import { type EmailSendProgress, type EnqueueResult, type NotQueuedReason } from './email-send.types.js';
 import { eventEmailClaimRepository } from '../invite/event-email-claim.repository.js';
@@ -59,7 +62,65 @@ export interface EnqueueInput {
   kind: EventEmailKind;
   createdBy: string;
   items: NewEmailItem[];
+  // Ticket 14: what the messages use, charged under this reason
+  // (message-credit.service.ts). INVITATION and RESEND (Round 5): one
+  // credit per message. REMINDER (Round 6): one reminder round for the
+  // emails, one SMS credit per text. Left out, nothing is charged.
+  credits?: {
+    reason: Extract<ChargeReason, 'INVITATION' | 'RESEND' | 'REMINDER'>;
+    // The organisation and plan, read before the event's email lock
+    // (prepareCredits; `enqueue` does it). A caller of enqueueLocked whose
+    // transaction already holds the lock reads it first and passes it.
+    prepared?: PreparedCredits | undefined;
+  };
 }
+
+// What the queued messages use, in this transaction, so a refusal writes
+// nothing: no send, no item, no daily-limit claim, no cooldown (the caller's
+// transaction rolls back). Counted on the messages actually queued (the
+// duplicate rules have already left out any that are on their way).
+//   - Invitations (Round 5): one credit per message, every email and every
+//     text except one drawing on its event's own Event Pass bundle
+//     (smsSource BUNDLE: that bundle keeps its own accounting,
+//     sms-tier-enforcement.util.ts).
+//   - Reminders (Round 6): one REMINDER_ROUND for the send when at least one
+//     email is queued, however many (its emails use no email credits); one
+//     SMS credit per text, as above. All or nothing together.
+// The organisation's credit lock is taken after the event's email lock,
+// which this transaction holds.
+const chargeCredits = async (
+  tx: Prisma.TransactionClient,
+  input: EnqueueInput,
+  sendId: string,
+  written: { id: string; inviteId: string; channel: DeliveryMethod; smsSource: SmsSendSource | null }[]
+): Promise<void> => {
+  const reason = input.credits!.reason;
+  const guestByInvite = new Map(input.items.map((i) => [i.inviteId, i.guestId ?? null]));
+  const perMessage = (row: (typeof written)[number]): CreditCharge => ({
+    channel: row.channel,
+    guestId: guestByInvite.get(row.inviteId) ?? null,
+    inviteId: row.inviteId,
+    emailSendItemId: row.id,
+  });
+  const texts = written.filter((row) => row.channel === 'SMS' && row.smsSource !== 'BUNDLE').map(perMessage);
+  const emails = written.filter((row) => row.channel === 'EMAIL');
+  const charges: CreditCharge[] =
+    reason === 'REMINDER'
+      ? [
+          ...(emails.length
+            ? [
+                // Round 7: the guests the round reaches (its emails), for a
+                // bought round's guest cap.
+                { channel: 'EMAIL' as const, type: 'REMINDER_ROUND' as const, guestId: null, inviteId: null, emailSendItemId: null, emailSendId: sendId, guests: emails.length },
+              ]
+            : []),
+          ...texts,
+        ]
+      : [...emails.map(perMessage), ...texts];
+  if (!charges.length) return;
+  const event = await tx.event.findUniqueOrThrow({ where: { id: input.eventId }, select: { tenantId: true } });
+  await messageCreditService.reserve(tx, { tenantId: event.tenantId, eventId: input.eventId, reason, charges, prepared: input.credits!.prepared });
+};
 
 // The queueing itself, inside a transaction that already holds the event's
 // email lock (withEventEmailLock): the duplicate check, the daily-limit
@@ -92,6 +153,7 @@ export const enqueueLocked = async (tx: Prisma.TransactionClient, input: Enqueue
   await claimEventEmailsLocked(tx, input.eventId, input.kind, emailCount, input.createdBy);
   const send = await emailSendRepository.createSend(tx, { eventId: input.eventId, kind: input.kind, createdBy: input.createdBy });
   const written = await emailSendRepository.createItems(tx, { id: send.id, eventId: input.eventId, kind: input.kind }, toQueue);
+  if (input.credits) await chargeCredits(tx, input, send.id, written);
   result.sendId = send.id;
   for (const row of written) result.queuedInviteIds.add(row.inviteId);
   // Under the lock nothing else can have queued these since the check;
@@ -105,6 +167,11 @@ export const enqueueLocked = async (tx: Prisma.TransactionClient, input: Enqueue
 export const emailSendService = {
   enqueue: async (input: EnqueueInput): Promise<EnqueueResult> => {
     if (input.items.length === 0) return { sendId: null, queuedInviteIds: new Set(), notQueued: new Map() };
+    // The organisation and plan for the credits, read before the lock.
+    if (input.credits && !input.credits.prepared) {
+      const event = await prisma.event.findUniqueOrThrow({ where: { id: input.eventId }, select: { tenantId: true } });
+      input = { ...input, credits: { ...input.credits, prepared: await prepareCredits(event.tenantId) } };
+    }
     const result = await eventEmailClaimRepository.withEventEmailLock(input.eventId, (tx) => enqueueLocked(tx, input));
     if (result.sendId) wakeEmailSendWorker();
     return result;

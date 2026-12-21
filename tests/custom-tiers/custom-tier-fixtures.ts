@@ -13,7 +13,10 @@ import prisma from '../../src/shared/prisma/prisma.client.js';
 // ─────────────────────────────────────────
 
 const MB = 1024 * 1024;
-const TIERS: SubscriptionTier[] = ['SPARK', 'CELEBRATE', 'ELEVATE'];
+// The tiers these tests set up (Ticket 14 Round 2: the paid SPARK plan isn't one
+// of them; its row is left as it is).
+type FixtureTier = Exclude<SubscriptionTier, 'SPARK'>;
+const TIERS: FixtureTier[] = ['FREE', 'CELEBRATE', 'ELEVATE'];
 
 const base = {
   maxDocumentBytesPerEvent: 500 * MB,
@@ -22,8 +25,8 @@ const base = {
   isAvailable: true,
 };
 
-export const TIER_VALUES: Record<SubscriptionTier, Omit<Prisma.SubscriptionTierConfigCreateInput, 'tier'>> = {
-  SPARK: {
+export const TIER_VALUES: Record<FixtureTier, Omit<Prisma.SubscriptionTierConfigCreateInput, 'tier'>> = {
+  FREE: {
     ...base,
     maxEvents: 1,
     maxGuestsPerEvent: 2,
@@ -118,6 +121,12 @@ export const TRIAL_VALUES = {
   vendorPriorityPlacement: true,
   qrCheckInEnabled: true,
   invitationDesignsEnabled: false,
+  eventCalendarEnabled: true,
+  // Ticket 14: unlimited, as every custom tier starts.
+  maxSeats: null as number | null,
+  emailCredits: null as number | null,
+  reminderRoundsPerPeriod: null as number | null,
+  announcementsPerPeriod: null as number | null,
 };
 
 export const createCustomTier = (overrides: Partial<typeof TRIAL_VALUES> & { name?: string; isActive?: boolean } = {}) =>

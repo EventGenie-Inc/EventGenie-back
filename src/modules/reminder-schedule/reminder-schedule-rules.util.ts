@@ -105,4 +105,9 @@ export const SCHEDULE_SKIP_MESSAGES: Record<ReminderScheduleSkipReason, string> 
     'invitation and reminder emails in 24 hours), so this reminder was skipped and nobody was emailed. ' +
     'You can schedule another one for tomorrow.',
   ERROR: 'Not sent: something went wrong while queueing it. Send a reminder from the guest list instead.',
+  // Ticket 14, Round 6. The worker records the credit refusal's own words
+  // (they follow the plan, payments and custom-tier wording); these are the
+  // defaults.
+  NO_REMINDER_ROUNDS: 'Not sent: no reminder rounds were left for this billing period, so nobody was reminded.',
+  REMINDER_ROUNDS_NOT_IN_PLAN: "Not sent: your plan doesn't include reminder rounds, so nobody was reminded.",
 };

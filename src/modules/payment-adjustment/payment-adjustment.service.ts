@@ -16,6 +16,10 @@ import { paymentAdjustmentRepository } from './payment-adjustment.repository.js'
 import { ticketOrderConfirmService } from '../ticket-order/ticket-order-confirm.service.js';
 import { ticketOrderEmails } from '../ticket-order/ticket-order-emails.js';
 import { type OriginalPayment, type TakeBackResult } from './payment-adjustment.types.js';
+import { seatLockoutService } from '../user/seat-lockout.service.js';
+import { creditPurchaseService } from '../credit-purchase/credit-purchase.service.js';
+import { onceOffService } from '../once-off/once-off.service.js';
+import { endSubscriptionNowWithinTransaction } from '../subscription/end-subscription-now.js';
 
 // ─────────────────────────────────────────
 //  REFUNDS, REVERSALS AND CHARGEBACKS (payments release 1)
@@ -26,7 +30,7 @@ import { type OriginalPayment, type TakeBackResult } from './payment-adjustment.
 //  recorded in the ledger against it, and applied per the decisions:
 //
 //   Subscription refunded (the tenant's latest subscription charge, in full):
-//     access ends at once (Spark, all data kept); the Paystack subscription
+//     access ends at once (Free, all data kept); the Paystack subscription
 //     is disabled after commit (or by the sync, if that fails).
 //   Event Pass refunded: that purchase is REFUNDED and the event's pass is
 //     recomputed from what is still PAID: no paid fresh purchase left → the
@@ -34,6 +38,9 @@ import { type OriginalPayment, type TakeBackResult } from './payment-adjustment.
 //     otherwise the highest still-paid tier. Nothing of the event is deleted.
 //   SMS bundle refunded: REFUNDED, so its credits stop counting; credits
 //     already sent stay sent, what was left of them is gone.
+//   Extra credits refunded (Ticket 14, Round 7): REFUNDED, and what is left
+//     of the purchase's lots is removed; credits already used stay used
+//     (never taken negative), recorded, and the super admin alerted.
 //   Ticket order refunded (ticket sales Round B): every valid ticket is
 //     voided (its QR stops working, its place freed), the order REFUNDED, the
 //     organisation's admins told. e-velope's commission isn't returned. A
@@ -145,6 +152,15 @@ const takeBack = async (
     };
   }
 
+  if (original.product === 'CREDITS') {
+    return creditPurchaseService.takeBackWithinTransaction(ctx, original.relatedId, status);
+  }
+
+  // Ticket 14, Round 8: a once-off's remaining days taken away.
+  if (original.product === 'ONCE_OFF') {
+    return onceOffService.takeBackWithinTransaction(ctx, original.relatedId, status);
+  }
+
   if (original.product === 'SUBSCRIPTION') {
     if (!original.tenantId || original.grantedNothing) return { effect: 'NOTHING_WAS_GRANTED', details: {} };
     const latest = await paymentLedgerRepository.findLatestSubscriptionCharge(original.tenantId, tx);
@@ -153,26 +169,15 @@ const takeBack = async (
     }
     const tenant = await subscriptionRepository.findBillingStateByTenantId(original.tenantId, tx);
     if (!tenant) return { effect: 'NOTHING_WAS_GRANTED', details: {} };
-    if (tenant.subscriptionTier === 'SPARK') return { effect: 'ALREADY_TAKEN_BACK', details: {} };
+    if (tenant.subscriptionTier === 'FREE') return { effect: 'ALREADY_TAKEN_BACK', details: {} };
 
-    await subscriptionRepository.endSubscriptionNow(tenant.id, tx);
-    await paymentLedgerService.record(
-      {
-        type: 'SUBSCRIPTION_TIER_CHANGED',
-        amountCents: 0,
-        currency: 'ZAR',
-        tenantId: tenant.id,
-        paystackReference: tenant.paystackSubscriptionCode,
-        relatedType: 'Tenant',
-        relatedId: tenant.id,
-        payload: {
-          from: { tier: tenant.subscriptionTier, period: tenant.subscriptionPeriod },
-          to: { tier: 'SPARK', period: null },
-          reason: status === 'REFUNDED' ? 'REFUNDED' : 'CHARGEBACK_LOST',
-        } as unknown as Prisma.InputJsonValue,
-      },
-      tx
-    );
+    // On Free at once, a PROCESSING plan hold cancelled (Round 7b), the
+    // ledger row: the shared end-now path (end-subscription-now.ts).
+    await endSubscriptionNowWithinTransaction(tx, tenant, status === 'REFUNDED' ? 'REFUNDED' : 'CHARGEBACK_LOST');
+    // On Free at once: the drop rule once committed (Ticket 14, Round 4).
+    ctx.after(async () => {
+      await seatLockoutService.applySeatDropSafely(tenant.id);
+    });
 
     const code = tenant.paystackSubscriptionCode;
     const token = tenant.paystackSubscriptionEmailToken;

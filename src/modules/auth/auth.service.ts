@@ -23,6 +23,7 @@ import { verifyOr401 } from '../../shared/firebase/firebase-token-error.util.js'
 import { isUniqueViolationOn } from '../../shared/utils/prisma-error.util.js';
 import { resolveBaseSlug, slugCandidate } from './tenant-slug.util.js';
 import { buildOtpEmail, buildPasswordResetEmail } from './auth-email.util.js';
+import { isSeatLocked, seatLockedError } from '../user/seat-locked.util.js';
 import {
   buildPasswordResetLink,
   extractOobCode,
@@ -130,12 +131,12 @@ export const authService = {
       throw new HttpError(409, REGISTER_EMAIL_TAKEN_MESSAGE);
     }
 
-    // Registration always creates tenants on SPARK — Celebrate/Elevate
+    // Registration always creates tenants on FREE — Spark/Celebrate/Elevate
     // are upgrades made later, not chosen at signup. A missing config
     // row is a defensive no-op, not a lockout: don't let it accidentally
     // block all new signups.
-    const sparkConfig = await subscriptionTierConfigRepository.findByTier('SPARK');
-    if (sparkConfig && !sparkConfig.isAvailable) {
+    const freeConfig = await subscriptionTierConfigRepository.findByTier('FREE');
+    if (freeConfig && !freeConfig.isAvailable) {
       throw new HttpError(503, 'New registrations are temporarily unavailable. Please try again later.');
     }
 
@@ -188,6 +189,8 @@ export const authService = {
     if (!user.isActive || user.isArchived) {
       throw new HttpError(403, 'Account is inactive or archived.');
     }
+    // Locked out by a seat drop (Ticket 14, Round 4): told why, no code sent.
+    if (isSeatLocked(user)) throw seatLockedError();
 
     await authRepository.invalidatePreviousOtps(user.id);
 
@@ -222,6 +225,7 @@ export const authService = {
     if (!user.isActive || user.isArchived) {
       throw new HttpError(403, 'Account is inactive or archived.');
     }
+    if (isSeatLocked(user)) throw seatLockedError();
 
     const otpRecord = await authRepository.findValidOtp(user.id, data.otp);
     if (!otpRecord) {
@@ -302,6 +306,7 @@ export const authService = {
     if (!user.isActive || user.isArchived) {
       throw new HttpError(403, 'Account is inactive or has been archived');
     }
+    if (isSeatLocked(user)) throw seatLockedError();
 
     // Throws (generic 401, code DEVICE_NOT_RECOGNISED) if missing,
     // revoked, expired, or bound to a different user — see
@@ -405,6 +410,7 @@ export const authService = {
     if (!user.isActive || user.isArchived) {
       throw new HttpError(403, 'Account is inactive or has been archived');
     }
+    if (isSeatLocked(user)) throw seatLockedError();
 
     const newPayload: SessionTokenPayload = {
       userId: user.id,

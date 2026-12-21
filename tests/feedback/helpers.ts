@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
-import { type MediaType, type MemoryItemStatus, type SubscriptionTierConfig } from '@prisma/client';
+import { type MediaType, type MemoryItemStatus } from '@prisma/client';
 import { prisma, deleteTenantsDeep } from '../helpers/team.js';
+import { saveTierConfigs } from '../helpers/tier-config.js';
 import { createTestGuestWithInvite } from '../helpers/fixtures.js';
 import { memoryHubFolder } from '../../src/modules/upload/upload-folders.js';
 import { requireCloudinaryConfig } from '../../src/shared/cloudinary/cloudinary.client.js';
@@ -22,10 +23,12 @@ export const utcDateDaysAgo = (daysAgo: number): Date => {
 };
 
 // The test tenants are ELEVATE (tests/helpers/team.ts): give it Memory Hub
-// with no storage limit, and put back whatever was there.
-let savedElevate: SubscriptionTierConfig | null = null;
+// with no storage limit, and put the row back exactly as found: removed if
+// there was none (an ELEVATE row with everything else off would refuse paid
+// ticketing to every later file).
+let restoreTiers: (() => Promise<void>) | null = null;
 export const enableMemoryHubOnElevate = async (): Promise<void> => {
-  savedElevate = await prisma.subscriptionTierConfig.findUnique({ where: { tier: 'ELEVATE' } });
+  restoreTiers = await saveTierConfigs(['ELEVATE']);
   await prisma.subscriptionTierConfig.upsert({
     where: { tier: 'ELEVATE' },
     create: { tier: 'ELEVATE', memoryHubEnabled: true, maxMemoryHubBytesPerEvent: null },
@@ -33,9 +36,8 @@ export const enableMemoryHubOnElevate = async (): Promise<void> => {
   });
 };
 export const restoreElevate = async (): Promise<void> => {
-  if (!savedElevate) return;
-  const { tier: _tier, updatedAt: _updatedAt, ...values } = savedElevate;
-  await prisma.subscriptionTierConfig.update({ where: { tier: 'ELEVATE' }, data: values });
+  await restoreTiers?.();
+  restoreTiers = null;
 };
 
 // A PUBLISHED event with one day `daysAgo` days ago (so COMPLETED when

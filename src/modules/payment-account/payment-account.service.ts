@@ -12,6 +12,7 @@ import { adminAuditService } from '../admin-audit/admin-audit.service.js';
 import { ADMIN_AUDIT_ACTIONS, type AdminAuditAction } from '../admin-audit/admin-audit.types.js';
 import { paymentAccountRepository, type TenantPayoutRow } from './payment-account.repository.js';
 import { payoutEmails, type PayoutEmailChange } from './payment-account-emails.js';
+import { ticketingControlsFor } from '../ticketing-control/ticketing-control.service.js';
 import {
   type PayoutAccountInput,
   type PayoutSubmissionDto,
@@ -85,6 +86,9 @@ export const PAYOUT_ERROR_CODES = {
   CANCEL_LINK_USED: 'PAYOUT_CANCEL_LINK_USED',
   CANCEL_LINK_EXPIRED: 'PAYOUT_CANCEL_LINK_EXPIRED',
   CHANGE_NOT_PENDING: 'PAYOUT_CHANGE_NOT_PENDING',
+  // Ticket 9, Round B: the super admin restricted the organisation
+  // (ticketing-control.service.ts): no set-up or change until it is lifted.
+  RESTRICTED: 'PAYOUT_ACCOUNT_RESTRICTED',
 } as const;
 
 const REJECTED_MESSAGE =
@@ -184,7 +188,7 @@ const toPendingDto = (change: PayoutAccountChange): PendingPayoutChangeDto => ({
 });
 
 // An explicit allowlist: a column added to Tenant later never leaks here.
-const toStatusDto = (tenant: TenantPayoutRow, open: PayoutAccountChange | null): SubaccountStatusDto => {
+const toStatusDto = (tenant: TenantPayoutRow, open: PayoutAccountChange | null, restricted: boolean): SubaccountStatusDto => {
   const hasAccount = tenant.paystackSubaccountCode !== null;
   return {
     state: open ? (hasAccount ? 'CHANGE_PENDING' : 'SETUP_PENDING') : hasAccount ? 'ACTIVE' : 'NONE',
@@ -199,6 +203,10 @@ const toStatusDto = (tenant: TenantPayoutRow, open: PayoutAccountChange | null):
     activeSince: tenant.paystackSubaccountActiveSince,
     failureReason: hasAccount ? null : tenant.paystackSubaccountFailureReason,
     pendingChange: open ? toPendingDto(open) : null,
+    restricted,
+    // The same rule as the worker's findDueToApply: a PENDING change of a
+    // restricted organisation never applies.
+    pendingChangeHeld: restricted && open?.status === 'PENDING',
   };
 };
 
@@ -412,6 +420,13 @@ const deactivateUnused = async (changeId: string, now: Date): Promise<boolean> =
 const submit = async (tenantId: string, userId: string, body: unknown, kind: PayoutAccountChangeKind): Promise<{ dto: PayoutSubmissionDto; confirmed: boolean }> => {
   const tenant = await paymentAccountRepository.findStatusByTenantId(tenantId);
   if (!tenant) throw new HttpError(404, ORGANISATION_NOT_FOUND_MESSAGE);
+  if ((await ticketingControlsFor(tenantId)).effective.payoutChangesRefused) {
+    throw new HttpError(
+      403,
+      "e-velope has restricted your organisation, so your payout account can't be set up or changed for now. Contact e-velope support.",
+      PAYOUT_ERROR_CODES.RESTRICTED
+    );
+  }
   const account = await parseAccountInput(body);
 
   const hasAccount = tenant.paystackSubaccountCode !== null;
@@ -556,7 +571,8 @@ export const paymentAccountService = {
         console.error(`[payment-account] last-4 backfill failed for tenant ${tenantId}: ${describe(err)}`);
       }
     }
-    return toStatusDto(tenant, await paymentAccountRepository.findOpenChange(tenantId));
+    const [open, controls] = await Promise.all([paymentAccountRepository.findOpenChange(tenantId), ticketingControlsFor(tenantId)]);
+    return toStatusDto(tenant, open, controls.effective.payoutChangesRefused);
   },
 
   listBanks: () => listBanks(),

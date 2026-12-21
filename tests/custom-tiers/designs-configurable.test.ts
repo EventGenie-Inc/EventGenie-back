@@ -40,7 +40,7 @@ const asSuper = () => headersFor(superAdmin);
 const tenantOn = async (opts: { customTierId?: string; createdAt?: Date } = {}) => {
   const tenant = await createTenant(`Designs ${randomUUID().slice(0, 8)}`);
   tenantIds.push(tenant.id);
-  await prisma.tenant.update({ where: { id: tenant.id }, data: { subscriptionTier: 'SPARK', ...(opts.createdAt && { createdAt: opts.createdAt }) } });
+  await prisma.tenant.update({ where: { id: tenant.id }, data: { subscriptionTier: 'FREE', ...(opts.createdAt && { createdAt: opts.createdAt }) } });
   if (opts.customTierId) await onCustomTier(tenant.id, opts.customTierId);
   const admin = await createActor('TENANT_ADMIN', tenant.id);
   return { tenantId: tenant.id, admin };
@@ -151,7 +151,7 @@ describe('the super admin switches invitation designs per tier', () => {
     const { event } = await createEventWithDay(t.tenantId, t.admin.id);
     expect((await signature(event.id, t.admin)).status).toBe(403);
 
-    const on = await request(app).put('/api/subscription-tiers/SPARK').set(asSuper()).send({ invitationDesignsEnabled: true });
+    const on = await request(app).put('/api/subscription-tiers/FREE').set(asSuper()).send({ invitationDesignsEnabled: true });
     expect(on.status, JSON.stringify(on.body)).toBe(200);
     expect(on.body.data.invitationDesignsEnabled).toBe(true);
     expect((await signature(event.id, t.admin)).status).toBe(200);
@@ -159,15 +159,15 @@ describe('the super admin switches invitation designs per tier', () => {
       where: { actorUserId: superAdmin.id, action: 'TIER_CONFIG_UPDATED' },
       orderBy: { createdAt: 'desc' },
     });
-    expect(entry.details).toMatchObject({ tier: 'SPARK', before: { invitationDesignsEnabled: false }, after: { invitationDesignsEnabled: true } });
+    expect(entry.details).toMatchObject({ tier: 'FREE', before: { invitationDesignsEnabled: false }, after: { invitationDesignsEnabled: true } });
 
-    const off = await request(app).put('/api/subscription-tiers/SPARK').set(asSuper()).send({ invitationDesignsEnabled: false });
+    const off = await request(app).put('/api/subscription-tiers/FREE').set(asSuper()).send({ invitationDesignsEnabled: false });
     expect(off.body.data.invitationDesignsEnabled).toBe(false);
     const refused = await signature(event.id, t.admin);
     expect(refused.status).toBe(403);
     expect(refused.body.code).toBe('INVITATION_DESIGNS_NOT_ON_PLAN');
 
-    expect((await request(app).put('/api/subscription-tiers/SPARK').set(asSuper()).send({ invitationDesignsEnabled: 'yes' })).status).toBe(422);
+    expect((await request(app).put('/api/subscription-tiers/FREE').set(asSuper()).send({ invitationDesignsEnabled: 'yes' })).status).toBe(422);
   }, 60_000);
 
   it('a custom tier: on and off through PUT /api/admin/custom-tiers/:id, audit-logged, and its events follow', async () => {
@@ -196,7 +196,11 @@ describe('the super admin switches invitation designs per tier', () => {
 
 describe('the design gate reads only the setting', () => {
   const withoutComments = (source: string) => source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
-  const TIER_NAME = /\b(SPARK|CELEBRATE|ELEVATE)\b|['"`](spark|celebrate|elevate)['"`]|subscriptionTier\s*===|\.tier\s*===/i;
+  // FREE is also a ticketing value (EventTicketing.FREE, which the duplicate
+  // engine copies), so the free plan is caught by how a tier is named in
+  // code rather than by the bare word.
+  const TIER_NAME =
+    /\b(SPARK|CELEBRATE|ELEVATE)\b|['"`](spark|celebrate|elevate)['"`]|SubscriptionTier\.FREE|tier\w*\s*[!=]==?\s*['"`]FREE|subscriptionTier\s*===|\.tier\s*===/i;
 
   it('no tier name or tier comparison in the invitation design module or the duplicate engine', () => {
     const dir = join(process.cwd(), 'src', 'modules', 'invitation-design');
@@ -218,26 +222,26 @@ describe('the design gate reads only the setting', () => {
 // ── 3. Grants that include designs ────────────────────────────
 
 describe('a grant that includes invitation designs', () => {
-  it('a Spark organisation and a new sign-up each get the design and its files, and can edit it, though no plan of theirs has designs', async () => {
+  it('a Free organisation and a new sign-up each get the design and its files, and can edit it, though no plan of theirs has designs', async () => {
     await designsOffEverywhere();
     const tier = await createCustomTier({ invitationDesignsEnabled: false });
     customTierIds.push(tier.id);
     const templateId = await templateWithDesign();
 
-    const spark = await tenantOn();
+    const free = await tenantOn();
     const until = new Date(Date.now() + 60 * 60 * 1000);
     // Left out: on by default, since the template has a design.
-    const res = await grant({ sourceEventId: templateId, name: 'Christmas', firstDate: '2027-12-20', grantedCustomTierId: tier.id, tenantIds: [spark.tenantId], toAllTenants: true, allTenantsUntil: until.toISOString() });
+    const res = await grant({ sourceEventId: templateId, name: 'Christmas', firstDate: '2027-12-20', grantedCustomTierId: tier.id, tenantIds: [free.tenantId], toAllTenants: true, allTenantsUntil: until.toISOString() });
     expect(res.status, JSON.stringify(res.body)).toBe(201);
     const grantId = res.body.data.id as string;
     expect(res.body.data.includesInvitationDesigns).toBe(true);
-    expect(res.body.data.recipients[0]).toMatchObject({ tenantId: spark.tenantId, status: 'DELIVERED' });
+    expect(res.body.data.recipients[0]).toMatchObject({ tenantId: free.tenantId, status: 'DELIVERED' });
 
     // A sign-up after the grant, reached by the sweep.
     const signUp = await tenantOn();
     expect(await eventGrantService.sweep({ tenantIds: [signUp.tenantId] })).toEqual({ delivered: 1, failed: 0 });
 
-    for (const t of [spark, signUp]) {
+    for (const t of [free, signUp]) {
       const copy = await copyOf(grantId, t.tenantId);
       expect(copy.grantedInvitationDesigns).toBe(true);
       const full = await prisma.event.findUniqueOrThrow({ where: { id: copy.id }, include: { eventPass: true, eventDays: true } });

@@ -1,3 +1,4 @@
+import { ticketDaysByGuest } from '../ticket-order/buyer-guest.service.js';
 import { type AnnouncementAudience, type PlatformRole } from '@prisma/client';
 import { eventService } from '../event/event.service.js';
 import { inviteDispatchService, type GuestMessageOutcome, type GuestMessageRecipient } from '../invite/invite-dispatch.service.js';
@@ -11,6 +12,8 @@ import { sanitizeHeaderText } from '../../shared/messaging/email-address.util.js
 import { HttpError } from '../../shared/errors/http-error.js';
 import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
 import { announcementRepository } from './announcement.repository.js';
+import { messageCreditService, creditRefusal } from '../message-credit/message-credit.service.js';
+import { type AnnouncementCreditQuote } from '../message-credit/message-credit.types.js';
 import {
   ANNOUNCEMENT_AUDIENCES,
   selectAudience,
@@ -41,6 +44,11 @@ import {
 //  unassigned event are the same 404. Who receives it is
 //  announcement-audience.util.ts. Sending is inviteDispatchService
 //  .sendGuestMessages: the invitation's From and Reply-To, email only.
+//
+//  Ticket 14, Round 6: each organiser announcement uses one of the
+//  organisation's announcements for the period (message-credit.service.ts),
+//  reserved in the claim's transaction, after the daily limit; one none of
+//  whose emails went is given back. The cancellation email uses none.
 //
 //  The history is append-only: an Announcement is written when the send
 //  is claimed (under the event's row lock, which is what makes the daily
@@ -169,7 +177,11 @@ const resolveAudience = async (
   eventDayId: string | null,
   options: { includePending?: boolean } = {}
 ): Promise<AudienceSelection> =>
-  selectAudience(toAudienceCandidates(await announcementRepository.findAudienceGuests(eventId, options)), audience, eventDayId);
+  selectAudience(
+    toAudienceCandidates(await announcementRepository.findAudienceGuests(eventId, options), await ticketDaysByGuest(eventId, null)),
+    audience,
+    eventDayId
+  );
 
 const toView = (
   row: {
@@ -253,6 +265,16 @@ const deliver = async (
     console.error(`[announcements] could not write the delivery rows for announcement ${announcementId}:`, err);
   }
   return outcomes;
+};
+
+// Gives an announcement's use back (Round 6). Never turns the send's answer
+// into an error: a failure is logged loudly.
+const refundAnnouncement = async (announcementId: string): Promise<void> => {
+  try {
+    await messageCreditService.refundAnnouncement(announcementId);
+  } catch (err) {
+    console.error(`[announcements] could not give back the announcement credit for ${announcementId}:`, err);
+  }
 };
 
 const report = (
@@ -365,6 +387,41 @@ export const announcementService = {
     };
   },
 
+  // POST .../announcements/credit-quote (Ticket 14, Round 6): what an
+  // announcement to this audience would use (one, when anyone would receive
+  // it) against what the organisation has, and the refusal the send would
+  // give. The preview's body; nothing written, no lock.
+  creditQuote: async (
+    eventId: string,
+    requestingRole: PlatformRole,
+    tenantId: string | null,
+    data: AnnouncementAudienceDto = {}
+  ): Promise<AnnouncementCreditQuote> => {
+    const event = await eventService.getScoped(eventId, requestingRole, tenantId);
+    assertNotCancelled(event.status);
+    const { audience, eventDayId } = parseAudience(data, event);
+    const selection = await resolveAudience(event.id, audience, eventDayId);
+    const needed = selection.reachable.length ? 1 : 0;
+    const { shortages, balances, plan } = await messageCreditService.check(event.tenantId, event, { ANNOUNCEMENT: needed }, undefined, {
+      ANNOUNCEMENT: selection.reachable.length,
+    });
+    const balance = balances.ANNOUNCEMENT;
+    const refusal = shortages.length ? creditRefusal(shortages, plan) : null;
+    return {
+      eventId: event.id,
+      recipientCount: selection.reachable.length,
+      announcement: {
+        needed,
+        available: balance.available,
+        unlimited: balance.unlimited,
+        missing: shortages.find((s) => s.type === 'ANNOUNCEMENT')?.missing ?? 0,
+        source: 'CREDITS',
+      },
+      fits: shortages.length === 0,
+      refusal: refusal ? { code: refusal.code!, message: refusal.message, shortages } : null,
+    };
+  },
+
   send: async (
     eventId: string,
     userId: string,
@@ -390,12 +447,17 @@ export const announcementService = {
 
     // Claimed under the event's row lock: counted and written with no other
     // claim for this event committing in between. A refused claim writes
-    // nothing and sends nothing.
+    // nothing and sends nothing. Ticket 14, Round 6: the claim also uses one
+    // announcement (the organisation's credit lock, taken after the event's),
+    // after the daily limit: none left, and nothing is written or sent
+    // (CREDITS_INSUFFICIENT or CREDITS_NOT_IN_PLAN). The organisation and
+    // its plan are read before the lock (prepareCredits).
+    const prepared = await messageCreditService.prepare(event.tenantId);
     const row = await announcementRepository.withEventAnnouncementLock(event.id, async (tx, status) => {
       assertNotCancelled(status);
       const recent = await announcementRepository.findSentSince(event.id, new Date(Date.now() - ANNOUNCEMENT_WINDOW_MS), tx);
       if (recent.length >= ANNOUNCEMENTS_PER_EVENT_PER_DAY) throw dailyLimitRefusal();
-      return announcementRepository.create(
+      const created = await announcementRepository.create(
         {
           eventId: event.id,
           kind: 'ANNOUNCEMENT',
@@ -409,19 +471,37 @@ export const announcementService = {
         },
         tx
       );
+      await messageCreditService.reserve(tx, {
+        tenantId: event.tenantId,
+        eventId: event.id,
+        reason: 'ANNOUNCEMENT',
+        // Round 7: the guests it goes to, for a bought announcement's guest cap.
+        charges: [{ channel: 'EMAIL', type: 'ANNOUNCEMENT', guestId: null, inviteId: null, emailSendItemId: null, announcementId: created.id, guests: selection.reachable.length }],
+        prepared,
+      });
+      return created;
     });
 
-    const outcomes = await deliver(event, row.id, selection, (recipient, organiserEmail) =>
-      buildAnnouncementEmail({
-        eventName: event.name,
-        hostName: event.hostName,
-        organiserEmail,
-        selfRegistered: recipient.selfRegistered,
-        subject,
-        body,
-        rsvpLink: buildInviteRsvpLink(recipient.inviteToken),
-      })
-    );
+    // None of its emails went (or the send couldn't start): the
+    // announcement is given back. One that reached anyone keeps it.
+    let outcomes: GuestMessageOutcome[];
+    try {
+      outcomes = await deliver(event, row.id, selection, (recipient, organiserEmail) =>
+        buildAnnouncementEmail({
+          eventName: event.name,
+          hostName: event.hostName,
+          organiserEmail,
+          selfRegistered: recipient.selfRegistered,
+          subject,
+          body,
+          rsvpLink: buildInviteRsvpLink(recipient.inviteToken),
+        })
+      );
+    } catch (err) {
+      await refundAnnouncement(row.id);
+      throw err;
+    }
+    if (!outcomes.some((o) => o.ok)) await refundAnnouncement(row.id);
 
     const dayLabel = eventDayId ? (event.eventDays.find((d) => d.id === eventDayId)?.label ?? null) : null;
     return report(toView(row, dayLabel, countOutcomes(outcomes)), outcomes, selection);

@@ -24,10 +24,20 @@ import {
   MEMORY_ITEM_IMAGE_MAX_BYTES,
   MEMORY_ITEM_VIDEO_ALLOWED_FORMATS,
   MEMORY_ITEM_VIDEO_MAX_BYTES,
+  VENDOR_MEDIA_ALLOWED_FORMATS,
+  VENDOR_MEDIA_MAX_BYTES,
 } from '../upload/upload-constants.js';
-import { eventFileFolder, feedbackLogoFolder, starterAssetFolder, starterPreviewFolder, tenantCoverFolder } from '../upload/upload-folders.js';
+import {
+  eventFileFolder,
+  feedbackLogoFolder,
+  starterAssetFolder,
+  starterPreviewFolder,
+  tenantCoverFolder,
+  tenantVendorListingFolder,
+  vendorFileFolder,
+} from '../upload/upload-folders.js';
 import { type UploadSignatureResponse } from '../upload/upload.types.js';
-import { storedFileRepository, type NewStoredFile } from './stored-file.repository.js';
+import { storedFileRepository, type NewStoredFile, type VendorFileOwner } from './stored-file.repository.js';
 import { STORAGE_ERROR_CODES } from './stored-file.types.js';
 
 type Db = Prisma.TransactionClient | typeof prisma;
@@ -77,12 +87,22 @@ export const maxBytesFor = (kind: StoredFileKind, resourceType: StoredFileResour
     case 'DESIGN_RENDER': return DESIGN_RENDER_MAX_BYTES;
     case 'STARTER_ASSET': return STARTER_ASSET_MAX_BYTES;
     case 'STARTER_RENDER': return STARTER_RENDER_MAX_BYTES;
+    case 'VENDOR_SPACE':
+    case 'VENDOR_SERVICE':
+    case 'VENDOR_PRODUCT': return VENDOR_MEDIA_MAX_BYTES;
   }
 };
 
 // A starter design's files: the platform's, tied to a starter, never an event.
 const STARTER_KINDS: ReadonlySet<StoredFileKind> = new Set(['STARTER_ASSET', 'STARTER_RENDER']);
 export const isStarterKind = (kind: StoredFileKind): boolean => STARTER_KINDS.has(kind);
+
+// A vendor space's images: tied to the space (and its service or product),
+// never an event.
+export const VENDOR_FILE_KINDS = ['VENDOR_SPACE', 'VENDOR_SERVICE', 'VENDOR_PRODUCT'] as const;
+export type VendorStoredFileKind = (typeof VENDOR_FILE_KINDS)[number];
+export const isVendorKind = (kind: StoredFileKind): kind is VendorStoredFileKind =>
+  (VENDOR_FILE_KINDS as readonly StoredFileKind[]).includes(kind);
 
 export type UploadedBy = { userId: string } | { inviteId: string };
 
@@ -98,6 +118,12 @@ export interface SignUploadInput {
   // A starter design's file: the starter it is for (tenantId is then the
   // internal organisation's, eventId null).
   starterId?: string | null;
+  // A vendor image (eventId null): its space, and the service or product
+  // when it already exists. A listing image with no space yet is a new
+  // space's; a service's or product's always has its space.
+  vendorSpaceId?: string | null;
+  vendorServiceId?: string | null;
+  productId?: string | null;
 }
 
 const signingSpec = (input: SignUploadInput): { folder: string; resourceType: StoredFileResourceType; allowedFormats: string } => {
@@ -109,6 +135,10 @@ const signingSpec = (input: SignUploadInput): { folder: string; resourceType: St
   const needStarter = (): string => {
     if (!input.starterId || eventId) throw new Error(`A starter, and no event, is required to sign a ${kind} upload`);
     return input.starterId;
+  };
+  const needSpace = (): string => {
+    if (!input.vendorSpaceId || eventId) throw new Error(`A vendor space, and no event, is required to sign a ${kind} upload`);
+    return input.vendorSpaceId;
   };
   switch (kind) {
     case 'COVER':
@@ -129,6 +159,16 @@ const signingSpec = (input: SignUploadInput): { folder: string; resourceType: St
       return { folder: starterAssetFolder(needStarter()), resourceType: 'IMAGE', allowedFormats: STARTER_ASSET_ALLOWED_FORMATS };
     case 'STARTER_RENDER':
       return { folder: starterPreviewFolder(needStarter()), resourceType: 'IMAGE', allowedFormats: STARTER_RENDER_ALLOWED_FORMATS };
+    case 'VENDOR_SPACE':
+      if (eventId) throw new Error(`No event may own a ${kind} upload`);
+      return {
+        folder: input.vendorSpaceId ? vendorFileFolder(tenantId, input.vendorSpaceId, kind) : tenantVendorListingFolder(tenantId),
+        resourceType: 'IMAGE',
+        allowedFormats: VENDOR_MEDIA_ALLOWED_FORMATS,
+      };
+    case 'VENDOR_SERVICE':
+    case 'VENDOR_PRODUCT':
+      return { folder: vendorFileFolder(tenantId, needSpace(), kind), resourceType: 'IMAGE', allowedFormats: VENDOR_MEDIA_ALLOWED_FORMATS };
   }
 };
 
@@ -166,6 +206,13 @@ export interface AcceptUploadInput {
   draftId?: string | null;
   // A starter design's file: only one signed for this starter (eventId null).
   starterId?: string | null;
+  // A vendor image (eventId null): the space, service and product it is
+  // being saved to, null for one being created in the same save. Accepted
+  // only if signed for that space (or, for a listing image, for no space
+  // yet), and for that service or product or none yet.
+  vendorSpaceId?: string | null;
+  vendorServiceId?: string | null;
+  productId?: string | null;
   // The route's own words for an upload that isn't this owner's or was never
   // uploaded; the refusal is always 422 UPLOAD_NOT_FOUND.
   notFoundMessage?: string;
@@ -217,6 +264,21 @@ const belongsTo = (file: StoredFile, input: AcceptUploadInput): boolean => {
   if (!usable) return false;
   // A starter's file only to the starter it was signed for, never an event.
   if (isStarterKind(input.kind)) return !!input.starterId && file.starterId === input.starterId && file.eventId === null && input.eventId === null;
+  // A vendor image only to the space it was signed for (a listing image
+  // signed before its space existed: to a new space of its tenant, as a
+  // cover), and to its own service or product or one not yet made.
+  if (isVendorKind(input.kind)) {
+    if (file.eventId !== null || input.eventId !== null) return false;
+    const space = input.vendorSpaceId ?? null;
+    const spaceMatches = input.kind === 'VENDOR_SPACE'
+      ? file.vendorSpaceId === null || file.vendorSpaceId === space
+      : space !== null && file.vendorSpaceId === space;
+    if (!spaceMatches) return false;
+    if (input.kind === 'VENDOR_SPACE') return file.vendorServiceId === null && file.productId === null;
+    const service = input.vendorServiceId ?? null;
+    if (input.kind === 'VENDOR_SERVICE') return file.productId === null && (file.vendorServiceId === null || file.vendorServiceId === service);
+    return service !== null && file.vendorServiceId === service && (file.productId === null || file.productId === (input.productId ?? null));
+  }
   // A cover signed before its event existed may be saved to any event of
   // its tenant; every other file only to the event it was signed for.
   if (input.kind === 'COVER') return file.eventId === null || file.eventId === input.eventId;
@@ -244,6 +306,9 @@ export const storedFileService = {
       uploadedByUserId: 'userId' in input.uploadedBy ? input.uploadedBy.userId : null,
       uploadedByInviteId: 'inviteId' in input.uploadedBy ? input.uploadedBy.inviteId : null,
       starterId: input.starterId ?? null,
+      vendorSpaceId: input.vendorSpaceId ?? null,
+      vendorServiceId: input.vendorServiceId ?? null,
+      productId: input.productId ?? null,
     }, db);
 
     const signed: Record<string, string | number> = {
@@ -321,10 +386,15 @@ export const storedFileService = {
   attach: async (
     db: Db,
     fileId: string,
-    owner: { eventId: string | null; draftId?: string | null; fromDraftId?: string | null },
+    owner: { eventId: string | null; draftId?: string | null; fromDraftId?: string | null; vendor?: VendorFileOwner | null },
     now: Date = new Date()
   ): Promise<void> => {
-    const attached = await storedFileRepository.attach(fileId, { eventId: owner.eventId, draftId: owner.draftId ?? null, fromDraftId: owner.fromDraftId ?? null }, now, db);
+    const attached = await storedFileRepository.attach(
+      fileId,
+      { eventId: owner.eventId, draftId: owner.draftId ?? null, fromDraftId: owner.fromDraftId ?? null, vendor: owner.vendor ?? null },
+      now,
+      db
+    );
     if (!attached) {
       throw new HttpError(409, 'This upload has already been saved.', STORAGE_ERROR_CODES.UPLOAD_ALREADY_USED);
     }
@@ -397,6 +467,19 @@ export const storedFileService = {
   // the change that made the files unwanted, so the two land together.
   requestDeletion: (db: Db, where: Prisma.StoredFileWhereInput, now: Date = new Date()): Promise<number> =>
     storedFileRepository.requestDeletion(where, now, db),
+
+  // An archived vendor owner's images (storage retention, rule 6): every
+  // vendor file of that space, service or product still kept, requested in
+  // the claim's transaction. Returns their ids, for an immediate delete.
+  requestVendorFiles: async (
+    db: Db,
+    owner: { tenantId: string; vendorSpaceId?: string; vendorServiceId?: string; productId?: string },
+    now: Date = new Date()
+  ): Promise<string[]> => {
+    const ids = await storedFileRepository.findIdsOpenForDeletion({ ...owner, kind: { in: [...VENDOR_FILE_KINDS] } }, db);
+    if (ids.length > 0) await storedFileRepository.requestDeletion({ id: { in: ids } }, now, db);
+    return ids;
+  },
 
   // Memory Hub items whose files are to go (an archived event's purge, the
   // 7-day rule for rejected and removed items): each item's StoredFile

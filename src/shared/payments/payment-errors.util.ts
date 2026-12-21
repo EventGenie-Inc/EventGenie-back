@@ -50,7 +50,7 @@ export const NO_ORGANISATION_MESSAGE = "Your account isn't part of an organisati
 //  to payments release 1), as `details.pending`, so the page can say what
 //  was started, offer its checkout link, and say when another choice can be
 //  made, without reading the message:
-//    product            EVENT_PASS | SMS_BUNDLE | SUBSCRIPTION
+//    product            EVENT_PASS | SMS_BUNDLE | SUBSCRIPTION | CREDITS
 //    purchaseId         the pass or bundle purchase (null for a subscription)
 //    passTier           EVENT_PASS only, else null
 //    smsCount           SMS_BUNDLE only, else null
@@ -63,9 +63,14 @@ export const NO_ORGANISATION_MESSAGE = "Your account isn't part of an organisati
 //                       reuse window, pending-checkout.util.ts)
 //    authorizationUrl   its Paystack checkout, to finish paying (null while
 //                       it is still being set up, and for a plan change)
+//    credits            CREDITS only (Ticket 14, Round 7): the priced lines
+//                       of the pending order
+//    onceOffTier        ONCE_OFF only (Ticket 14, Round 8): the tier of the
+//                       pending once-off
 // ─────────────────────────────────────────
 export interface PendingPurchaseDetails {
-  product: 'EVENT_PASS' | 'SMS_BUNDLE' | 'SUBSCRIPTION';
+  product: 'EVENT_PASS' | 'SMS_BUNDLE' | 'SUBSCRIPTION' | 'CREDITS' | 'ONCE_OFF';
+  onceOffTier?: string;
   purchaseId: string | null;
   passTier: string | null;
   smsCount: number | null;
@@ -75,6 +80,7 @@ export interface PendingPurchaseDetails {
   startedAt: Date | null;
   canStartAnotherAt: Date | null;
   authorizationUrl: string | null;
+  credits?: unknown[];
 }
 
 export const alreadyPendingError = (message: string, pending: PendingPurchaseDetails): HttpError =>

@@ -7,6 +7,7 @@ import { eventRepository } from '../../src/modules/event/event.repository.js';
 import { eventDraftService } from '../../src/modules/event-draft/event-draft.service.js';
 import { eventDraftRepository } from '../../src/modules/event-draft/event-draft.repository.js';
 import { userService } from '../../src/modules/user/user.service.js';
+import { saveTierConfigs, writeTierConfig } from '../helpers/tier-config.js';
 import { rsvpService } from '../../src/modules/rsvp/rsvp.service.js';
 import { inviteDispatchService, SMS_UNAVAILABLE_REASON, SMS_UNAVAILABLE_CODE } from '../../src/modules/invite/invite-dispatch.service.js';
 import { guestRepository } from '../../src/modules/guest/guest.repository.js';
@@ -97,7 +98,7 @@ const setup = async () => {
   return { tenant, organiser, draftEvent, publish, materialize };
 };
 
-// SPARK, the fixture tenant's plan, allows neither PUBLIC nor PAID, so with
+// FREE, the fixture tenant's plan, allows neither PUBLIC nor PAID, so with
 // the flag ON these get the plan's 403. With it OFF they must get the 422
 // instead: the flag is checked first, and no upgrade pitch for a feature
 // that isn't on offer reaches the tenant.
@@ -156,8 +157,16 @@ describe('vendors off — creating an EVENT_VENDOR user', () => {
     vi.stubEnv('FEATURES_DISABLED', 'vendors');
     await expect(create()).rejects.toMatchObject({ statusCode: 422, message: expect.stringMatching(/Vendor accounts aren't available yet/) });
 
+    // While on, on a plan with the vendor marketplace (a vendor admin needs it
+    // since 2026-12-14; tests/vendor/vendor-admins.test.ts).
     vi.stubEnv('FEATURES_DISABLED', '');
-    await expect(create()).resolves.toMatchObject({ role: 'EVENT_VENDOR' });
+    const restoreTiers = await saveTierConfigs(['FREE']);
+    try {
+      await writeTierConfig('FREE', { vendorMarketplace: true });
+      await expect(create()).resolves.toMatchObject({ role: 'EVENT_VENDOR' });
+    } finally {
+      await restoreTiers();
+    }
   }, 60000);
 });
 

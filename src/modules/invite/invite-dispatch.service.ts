@@ -40,6 +40,11 @@ import { formatEarliestDay } from '../../shared/utils/guest-date.util.js';
 import { assertEventIsPublished } from '../event/event-status.util.js';
 import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
 import { sortOutUnsendable, describeUnsendable, type UnsendableGuest, type UnsendableReason } from './invite-selection.util.js';
+import { messageCreditService, creditRefusal } from '../message-credit/message-credit.service.js';
+import { type ChannelQuote, type CreditQuote } from '../message-credit/message-credit.types.js';
+import { emailSendRepository } from '../email-send/email-send.repository.js';
+import { DUPLICATE_SEND_WINDOW_MS } from '../email-send/email-send.service.js';
+import prisma from '../../shared/prisma/prisma.client.js';
 
 // Bulk invite orchestrator — knows guests/invites/tiers and routes each
 // guest to whichever engine matches their contact. Kept separate from
@@ -353,8 +358,8 @@ const buildEmailFor = async (kind: DispatchKind, ctx: DispatchContext, invite: D
 // rather than re-derived when it goes, so the log can never disagree with
 // what was actually enforced.
 const queueItems = (email: DispatchableInvite[], sms: DispatchableInvite[], smsSource: SmsSendPool) => [
-  ...email.map((i) => ({ inviteId: i.id, channel: 'EMAIL' as const })),
-  ...sms.map((i) => ({ inviteId: i.id, channel: 'SMS' as const, smsSource })),
+  ...email.map((i) => ({ inviteId: i.id, guestId: i.guestId, channel: 'EMAIL' as const })),
+  ...sms.map((i) => ({ inviteId: i.id, guestId: i.guestId, channel: 'SMS' as const, smsSource })),
 ];
 
 // The invites an enqueue left out, as the organiser sees them.
@@ -423,13 +428,49 @@ export const inviteDispatchService = {
   // Marks the invite delivered the first time a send succeeds, exactly as
   // a sent invitation does, so the guest counts as invited everywhere else.
   // Sent in the request (one email, sendEmail), not queued.
+  //
+  // Ticket 14, Round 5: every one of these emails uses an email credit,
+  // reserved before it goes (message-credit.service.ts). Out of credits the
+  // email is skipped, never the registration (decision 11): nothing is
+  // sent, a shortfall is recorded for the organiser, and `skipped` says
+  // NO_CREDITS. An email the provider refuses gives its credit back.
+  // Round 5b: an email that goes resolves the guest's skipped ones (their
+  // open shortfall rows on the event), so they're no longer owed.
   sendRegistrationEmail: async (
     event: Parameters<typeof buildDispatchContext>[0],
-    invite: { id: string; token: string; deliveredAt: Date | null },
+    invite: { id: string; token: string; deliveredAt: Date | null; guestId?: string },
     to: string,
     days: InviteDayLine[],
     // REGISTRATION_RESEND: the same email registering again.
     kind: 'REGISTRATION' | 'REGISTRATION_RESEND' | 'INVITE'
+  ): Promise<{ ok: boolean; skipped?: 'NO_CREDITS' }> => {
+    const credit = await messageCreditService.chargeRegistration({
+      tenantId: event.tenantId,
+      eventId: event.id,
+      guestId: invite.guestId ?? null,
+      inviteId: invite.id,
+    });
+    if (!credit.charged) {
+      console.warn(`[registration] email to invite ${invite.id} skipped: the organisation is out of email credits`);
+      return { ok: false, skipped: 'NO_CREDITS' };
+    }
+    return inviteDispatchService.deliverRegistrationEmail(event, invite, to, days, kind, credit.useId);
+  },
+
+  // The registration email itself, its credit already reserved (`useId`):
+  // sendRegistrationEmail above, and the organiser's send-skipped
+  // (registration-email.service.ts), which reserves a whole batch first. A
+  // provider refusal (or a throw) gives the credit back; a sent email marks
+  // the invite delivered and resolves the guest's skipped ones.
+  // `resolvedBy`: the organiser whose send this is, if any.
+  deliverRegistrationEmail: async (
+    event: Parameters<typeof buildDispatchContext>[0],
+    invite: { id: string; token: string; deliveredAt: Date | null; guestId?: string },
+    to: string,
+    days: InviteDayLine[],
+    kind: 'REGISTRATION' | 'REGISTRATION_RESEND' | 'INVITE',
+    useId: string,
+    resolvedBy: string | null = null
   ): Promise<{ ok: boolean }> => {
     const ctx = await buildDispatchContext(event);
     const input = {
@@ -447,14 +488,22 @@ export const inviteDispatchService = {
       kind === 'REGISTRATION' ? buildRegistrationEmail(input)
       : kind === 'REGISTRATION_RESEND' ? buildRegistrationResendEmail(input)
       : buildInviteEmail(input);
-    const result = await sendEmail({ to, ...email });
+    let result: Awaited<ReturnType<typeof sendEmail>>;
+    try {
+      result = await sendEmail({ to, ...email });
+    } catch (err) {
+      await messageCreditService.refundUse(useId);
+      throw err;
+    }
     if (!result.ok) {
       // The provider's reason stays in the log; the registrant is told
-      // only that the email didn't go.
+      // only that the email didn't go. It didn't: its credit comes back.
       console.error(`[registration] email to invite ${invite.id} failed: ${result.reason ?? 'unknown reason'}`);
+      await messageCreditService.refundUse(useId);
       return { ok: false };
     }
     if (!invite.deliveredAt) await inviteRepository.markDelivered(invite.id);
+    if (invite.guestId) await messageCreditService.resolveSentForGuest(event.id, invite.guestId, resolvedBy);
     return { ok: true };
   },
 
@@ -521,17 +570,23 @@ export const inviteDispatchService = {
     // Also resolves WHICH pool (bundle vs quota) this whole batch draws
     // from — see sms-tier-enforcement.util.ts's header comment on why
     // that decision is made once per batch, never per guest.
-    const { source: smsSource } = await assertSmsSendable(event, sms.length);
+    // Invitation texts are counted by credits (Ticket 14, Round 5), not the
+    // monthly quota: this checks SMS is on for the event and, for an event
+    // with an active Event Pass, its own bundle (which stays its own).
+    const { source: smsSource } = await assertSmsSendable(event, sms.length, 'invite');
 
     // Emails and texts are queued together, under one send (the email daily
     // limit claimed in the same transaction, all or nothing) and sent by
     // the worker; a guest whose invitation is already on its way, or went
     // in the last few minutes, isn't queued again.
+    // One invitation credit per message queued, all or nothing, in the same
+    // transaction (email-send.service.ts, message-credit.service.ts).
     const queued = await emailSendService.enqueue({
       eventId: event.id,
       kind: 'INVITATION',
       createdBy: userId,
       items: queueItems(email, sms, smsSource),
+      credits: { reason: 'INVITATION' },
     });
 
     const failures = refused.map((r) => r.failure);
@@ -594,12 +649,14 @@ export const inviteDispatchService = {
       return { ...outcome, status: 'FAILED', sendId: null, reason, ...(code ? { code } : {}) };
     }
     // A resend still costs a real SMS — the tier rules for a batch of one.
-    const smsSource: SmsSendPool = sms.length ? (await assertSmsSendable(event, 1)).source : 'QUOTA';
+    // Its credit is charged when it is queued (RESEND), as for a batch.
+    const smsSource: SmsSendPool = sms.length ? (await assertSmsSendable(event, 1, 'invite')).source : 'QUOTA';
     const queued = await emailSendService.enqueue({
       eventId: event.id,
       kind: 'INVITATION',
       createdBy: userId,
       items: queueItems(email, sms, smsSource),
+      credits: { reason: 'RESEND' },
     });
     const notQueued = queued.notQueued.get(invite.id);
     return notQueued
@@ -607,11 +664,153 @@ export const inviteDispatchService = {
       : { ...outcome, status: 'QUEUED', sendId: queued.sendId };
   },
 
+  // POST .../invites/credit-quote (Ticket 14, Round 5): what a send or a
+  // resend would need in credits, per channel, against what the
+  // organisation has, before anything is sent. The same gates and the same
+  // leaving-out as the send itself (unsendable guests, texts that can't go,
+  // messages already on their way or sent minutes ago), so the numbers are
+  // the ones the send would charge. Nothing is written and no lock is
+  // taken: the send still decides, under its lock.
+  //
+  // REMIND (Ticket 14, Round 6): what POST .../invites/remind would use,
+  // with the same `guestIds` (or none: everyone still waiting), the same
+  // gates and the same leaving-out (replied, not invited, the 24-hour
+  // cooldown, texts that can't go, reminders already on their way): one
+  // reminder round if any email would go (`reminderRound`), and an SMS
+  // credit per text. Its emails use no email credits (`email.needed` 0).
+  quoteCredits: async (
+    eventId: string,
+    body: { action?: unknown; guestIds?: unknown; inviteId?: unknown },
+    requestingRole: PlatformRole,
+    tenantId: string | null
+  ): Promise<CreditQuote> => {
+    const action = body.action;
+    if (action !== 'SEND' && action !== 'RESEND' && action !== 'REMIND') {
+      throw new HttpError(
+        422,
+        "action must be 'SEND' (with guestIds), 'RESEND' (with inviteId) or 'REMIND' (with guestIds, or none for everyone waiting).",
+        'CREDIT_QUOTE_INVALID'
+      );
+    }
+
+    let event: Awaited<ReturnType<typeof eventService.getById>>;
+    let invites: DispatchableInvite[];
+    if (action === 'REMIND') {
+      const guestIds = body.guestIds;
+      if (guestIds !== undefined && (!Array.isArray(guestIds) || !guestIds.length || guestIds.some((id) => typeof id !== 'string'))) {
+        throw new HttpError(422, 'guestIds must be a non-empty list of guest ids, or left out for every guest still waiting.', 'CREDIT_QUOTE_INVALID');
+      }
+      event = await eventService.getById(eventId, requestingRole, tenantId);
+      assertEventIsPublished(event.status, 'sending reminders');
+      assertEventAcceptsInvites(event.visibility);
+      assertRsvpDeadlineNotPassed(event.rsvpDeadline);
+      const selectedIds = guestIds ? [...new Set(guestIds as string[])] : undefined;
+      const candidates = (await inviteRepository.findReminderCandidates(eventId, selectedIds)) as (ReminderInvite & DispatchableInvite)[];
+      if (selectedIds) {
+        const found = new Set(candidates.map((i) => i.guestId));
+        await sortOutUnsendable(event, selectedIds.filter((id) => !found.has(id)), requestingRole, tenantId);
+      }
+      // Per guest, as remindBulk: the invite each would be reminded on.
+      const byGuest = new Map<string, (ReminderInvite & DispatchableInvite)[]>();
+      for (const invite of candidates) byGuest.set(invite.guestId, [...(byGuest.get(invite.guestId) ?? []), invite]);
+      const now = new Date();
+      invites = [];
+      for (const group of byGuest.values()) {
+        const verdict = classifyGuestForReminder(group, now);
+        if ('remind' in verdict) invites.push(verdict.remind as ReminderInvite & DispatchableInvite);
+      }
+    } else if (action === 'SEND') {
+      const guestIds = body.guestIds;
+      if (!Array.isArray(guestIds) || !guestIds.length || guestIds.some((id) => typeof id !== 'string')) {
+        throw new HttpError(422, 'guestIds must be a non-empty list of guest ids.', 'CREDIT_QUOTE_INVALID');
+      }
+      event = await eventService.getById(eventId, requestingRole, tenantId);
+      assertEventIsPublished(event.status);
+      assertEventAcceptsInvites(event.visibility);
+      const selectedIds = [...new Set(guestIds as string[])];
+      invites = (await inviteRepository.findByGuestIds(eventId, selectedIds)) as DispatchableInvite[];
+      // An id outside the caller's reach refuses the quote whole, as the send.
+      const found = new Set(invites.map((i) => i.guestId));
+      await sortOutUnsendable(event, selectedIds.filter((id) => !found.has(id)), requestingRole, tenantId);
+    } else {
+      if (typeof body.inviteId !== 'string' || !body.inviteId) {
+        throw new HttpError(422, 'inviteId is required to quote a resend.', 'CREDIT_QUOTE_INVALID');
+      }
+      const invite = (await inviteService.getById(eventId, body.inviteId, requestingRole, tenantId)) as DispatchableInvite & { eventId: string };
+      if (invite.guest.hostGuestId) {
+        throw new HttpError(400, "This invitation belongs to a plus-one. Their host's RSVP covers them, so there's nothing to resend.");
+      }
+      event = await eventService.getById(invite.eventId, requestingRole, tenantId);
+      assertEventIsPublished(event.status);
+      assertEventAcceptsInvites(event.visibility);
+      invites = [invite];
+    }
+
+    // Texts that can't go cost nothing; nor does a message already queued
+    // or sent in the last few minutes (it wouldn't be queued again).
+    const { email, sms } = sortByChannel(invites);
+    const blocked = new Set(
+      (
+        await emailSendRepository.findBlocking(
+          prisma,
+          [...email, ...sms].map((i) => i.id),
+          action === 'REMIND' ? 'REMINDER' : 'INVITATION',
+          new Date(Date.now() - DUPLICATE_SEND_WINDOW_MS)
+        )
+      ).map((row) => row.inviteId)
+    );
+    const emailsQueued = email.filter((i) => !blocked.has(i.id)).length;
+    const smsNeeded = sms.filter((i) => !blocked.has(i.id)).length;
+    // A reminder's emails use one round, never email credits.
+    const emailNeeded = action === 'REMIND' ? 0 : emailsQueued;
+    const roundNeeded = action === 'REMIND' && emailsQueued > 0 ? 1 : 0;
+
+    // An event with an active Event Pass texts from its own bundle.
+    const bundle = smsNeeded ? await messageCreditService.eventBundleRemaining(event) : null;
+    // Round 7: a bought round covers a reminder reaching up to its own guest
+    // count (the round's emails).
+    const { shortages, balances, plan } = await messageCreditService.check(
+      event.tenantId,
+      event,
+      { EMAIL: emailNeeded, SMS: bundle === null ? smsNeeded : 0, REMINDER_ROUND: roundNeeded },
+      undefined,
+      { REMINDER_ROUND: emailsQueued }
+    );
+
+    const creditQuote = (type: 'EMAIL' | 'SMS' | 'REMINDER_ROUND', needed: number): ChannelQuote => {
+      const balance = balances[type];
+      return {
+        needed,
+        available: balance.available,
+        unlimited: balance.unlimited,
+        missing: shortages.find((s) => s.type === type)?.missing ?? 0,
+        source: 'CREDITS',
+      };
+    };
+    const smsQuote: ChannelQuote =
+      bundle === null
+        ? creditQuote('SMS', smsNeeded)
+        : { needed: smsNeeded, available: bundle, unlimited: false, missing: Math.max(0, smsNeeded - bundle), source: 'EVENT_BUNDLE' };
+    const refusal = shortages.length ? creditRefusal(shortages, plan) : null;
+
+    return {
+      eventId: event.id,
+      action,
+      guests: emailsQueued + smsNeeded,
+      email: creditQuote('EMAIL', emailNeeded),
+      sms: smsQuote,
+      ...(action === 'REMIND' ? { reminderRound: creditQuote('REMINDER_ROUND', roundNeeded) } : {}),
+      fits: shortages.length === 0 && smsQuote.missing === 0,
+      refusal: refusal ? { code: refusal.code!, message: refusal.message, shortages } : null,
+    };
+  },
+
   // Manual "chase the non-responders" — the organiser presses the button;
-  // there is deliberately no scheduler. An SMS reminder is counted and
-  // gated exactly like an SMS invitation (assertSmsSendable: the same
-  // never-pooled bundle/quota rule, the same all-or-nothing refusal); an
-  // email reminder is queued and sent by the worker.
+  // scheduled ones are reminder-schedule.worker.ts. An SMS reminder is gated
+  // exactly like an SMS invitation (assertSmsSendable: the same never-pooled
+  // bundle rule) and uses an SMS credit; the emails together use one
+  // reminder round (Ticket 14, Round 6), all reserved when queued, all or
+  // nothing. The worker sends them.
   //
   // guestIds omitted  -> every guest still waiting on a reminder.
   // guestIds given    -> only those guests (e.g. one table). A guest who
@@ -731,8 +930,10 @@ export const inviteDispatchService = {
 
     // Tier check — all-or-nothing, on the guests who would ACTUALLY be
     // texted (not those skipped or refused above), before anything is
-    // queued. Same function invitations use, so the bundle and the monthly
-    // quota can never pool here either.
+    // queued. Same function invitations use: SMS on for the event, and an
+    // active pass's own bundle. Texts on the organisation's SMS credits are
+    // reserved when queued (Ticket 14, Round 6), so the bundle and the
+    // credits never pool here either.
     const { source: smsSource } = await assertSmsSendable(
       event,
       remindable.filter((i) => i.deliveryMethod !== 'EMAIL').length,
@@ -768,7 +969,10 @@ export const inviteDispatchService = {
     // limit claimed in the same transaction. Refused, nobody is reminded
     // and every cooldown just claimed is given back; one the queue already
     // holds is given back too.
-    const toItem = (i: (typeof claimed)[number]) => ({ inviteId: i.id, remindedAt: claimedAt, previousRemindedAt: i.lastRemindedAt });
+    // Ticket 14, Round 6: one reminder round for the emails (however many)
+    // and one SMS credit per text, reserved in the same transaction, all or
+    // nothing (CREDITS_INSUFFICIENT or CREDITS_NOT_IN_PLAN, nothing queued).
+    const toItem = (i: (typeof claimed)[number]) => ({ inviteId: i.id, guestId: i.guestId, remindedAt: claimedAt, previousRemindedAt: i.lastRemindedAt });
     let queued: EnqueueResult;
     try {
       queued = await emailSendService.enqueue({
@@ -778,6 +982,7 @@ export const inviteDispatchService = {
         items: claimed.map((i) =>
           i.deliveryMethod === 'EMAIL' ? { ...toItem(i), channel: 'EMAIL' as const } : { ...toItem(i), channel: 'SMS' as const, smsSource }
         ),
+        credits: { reason: 'REMINDER' },
       });
     } catch (err) {
       await inviteRepository.releaseReminderClaims(claimed.map((i) => ({ id: i.id, previous: i.lastRemindedAt })), claimedAt);

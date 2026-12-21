@@ -1,6 +1,7 @@
 import prisma from '../../shared/prisma/prisma.client.js';
 import { type Prisma } from '@prisma/client';
 import { GUEST_NOT_AWAITING_APPROVAL } from '../registration-approval/registration-approval-gate.util.js';
+import { PLACES_FROM_RSVP } from '../ticket-order/buyer-guest-where.util.js';
 
 // One shape for every read here, so a roster row always looks the same
 // whether it came from the whole list or from a single guest. Attendance is
@@ -29,10 +30,14 @@ export type RosterInvite = Prisma.InviteGetPayload<{ select: ReturnType<typeof r
 // "Invited to this day" means the invite has an InviteEventDay row for it.
 // Live means neither the invite nor its guest is archived. A registration
 // awaiting approval isn't on the door list (registration-approval-gate.util.ts).
+// Nor is a guest whose places come from tickets (Ticket 9, Round A:
+// PLACES_FROM_RSVP): their tickets are on the list (`tickets`), each checked
+// in on its own, so they aren't a second, guest row too. An invited guest
+// whose tickets were all voided is back on it with their own answer.
 const liveInvitedToDay = (eventId: string, eventDayId: string): Prisma.InviteWhereInput => ({
   eventId,
   isArchived: false,
-  guest: { isArchived: false, ...GUEST_NOT_AWAITING_APPROVAL },
+  guest: { isArchived: false, ...GUEST_NOT_AWAITING_APPROVAL, ...PLACES_FROM_RSVP },
   inviteEventDay: { some: { eventDayId } },
 });
 

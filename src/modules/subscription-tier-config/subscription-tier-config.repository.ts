@@ -8,13 +8,15 @@ import { type SubscriptionTier, type SubscriptionTierConfig } from '@prisma/clie
 // carrying a config would be a 500) and can't be compared with the
 // number of bytes in use. A number holds whole bytes exactly up to 8 PB.
 // dragDropBuilder, a setting nothing ever used, is left out (its column
-// stays until the design clean-up migration drops it).
-export type TierConfigRow = Omit<SubscriptionTierConfig, 'maxMemoryHubBytesPerEvent' | 'maxDocumentBytesPerEvent' | 'dragDropBuilder'> & {
+// stays until the design clean-up migration drops it). So is
+// maxGuestsPerEvent (Ticket 14, Round 7: it limits nothing; never returned
+// or written; its column is dropped after go-live).
+export type TierConfigRow = Omit<SubscriptionTierConfig, 'maxMemoryHubBytesPerEvent' | 'maxDocumentBytesPerEvent' | 'dragDropBuilder' | 'maxGuestsPerEvent'> & {
   maxMemoryHubBytesPerEvent: number | null;
   maxDocumentBytesPerEvent: number | null;
 };
 
-const toPlain = ({ dragDropBuilder: _unused, ...row }: SubscriptionTierConfig): TierConfigRow => ({
+const toPlain = ({ dragDropBuilder: _unused, maxGuestsPerEvent: _gone, ...row }: SubscriptionTierConfig): TierConfigRow => ({
   ...row,
   maxMemoryHubBytesPerEvent: row.maxMemoryHubBytesPerEvent === null ? null : Number(row.maxMemoryHubBytesPerEvent),
   maxDocumentBytesPerEvent: row.maxDocumentBytesPerEvent === null ? null : Number(row.maxDocumentBytesPerEvent),
@@ -42,12 +44,15 @@ export const subscriptionTierConfigRepository = {
       data: {
         tier: data.tier,
         maxEvents: data.maxEvents ?? null,
-        maxGuestsPerEvent: data.maxGuestsPerEvent ?? null,
         maxSmsPerMonth: data.maxSmsPerMonth ?? null,
         maxVendorSpaces: data.maxVendorSpaces ?? null,
         maxMemoryHubBytesPerEvent: data.maxMemoryHubBytesPerEvent ?? null,
         maxDocumentBytesPerEvent: data.maxDocumentBytesPerEvent ?? null,
         maxDocumentBytesPerFile: data.maxDocumentBytesPerFile ?? null,
+        maxSeats: data.maxSeats ?? null,
+        emailCredits: data.emailCredits ?? null,
+        reminderRoundsPerPeriod: data.reminderRoundsPerPeriod ?? null,
+        announcementsPerPeriod: data.announcementsPerPeriod ?? null,
         emailEnabled: data.emailEnabled,
         smsEnabled: data.smsEnabled,
         vendorMarketplace: data.vendorMarketplace,
@@ -59,6 +64,8 @@ export const subscriptionTierConfigRepository = {
         vendorPriorityPlacement: data.vendorPriorityPlacement ?? false,
         qrCheckInEnabled: data.qrCheckInEnabled ?? true,
         invitationDesignsEnabled: data.invitationDesignsEnabled ?? false,
+        eventCalendarEnabled: data.eventCalendarEnabled ?? false,
+        ...(data.ticketCommissionBps !== undefined && { ticketCommissionBps: data.ticketCommissionBps }),
       },
     }).then(toPlain),
 
@@ -67,12 +74,15 @@ export const subscriptionTierConfigRepository = {
       where: { tier },
       data: {
         ...(data.maxEvents !== undefined && { maxEvents: data.maxEvents ?? null }),
-        ...(data.maxGuestsPerEvent !== undefined && { maxGuestsPerEvent: data.maxGuestsPerEvent ?? null }),
         ...(data.maxSmsPerMonth !== undefined && { maxSmsPerMonth: data.maxSmsPerMonth ?? null }),
         ...(data.maxVendorSpaces !== undefined && { maxVendorSpaces: data.maxVendorSpaces ?? null }),
         ...(data.maxMemoryHubBytesPerEvent !== undefined && { maxMemoryHubBytesPerEvent: data.maxMemoryHubBytesPerEvent ?? null }),
         ...(data.maxDocumentBytesPerEvent !== undefined && { maxDocumentBytesPerEvent: data.maxDocumentBytesPerEvent ?? null }),
         ...(data.maxDocumentBytesPerFile !== undefined && { maxDocumentBytesPerFile: data.maxDocumentBytesPerFile ?? null }),
+        ...(data.maxSeats !== undefined && { maxSeats: data.maxSeats ?? null }),
+        ...(data.emailCredits !== undefined && { emailCredits: data.emailCredits ?? null }),
+        ...(data.reminderRoundsPerPeriod !== undefined && { reminderRoundsPerPeriod: data.reminderRoundsPerPeriod ?? null }),
+        ...(data.announcementsPerPeriod !== undefined && { announcementsPerPeriod: data.announcementsPerPeriod ?? null }),
         ...(data.emailEnabled !== undefined && { emailEnabled: data.emailEnabled }),
         ...(data.smsEnabled !== undefined && { smsEnabled: data.smsEnabled }),
         ...(data.vendorMarketplace !== undefined && { vendorMarketplace: data.vendorMarketplace }),
@@ -84,6 +94,8 @@ export const subscriptionTierConfigRepository = {
         ...(data.vendorPriorityPlacement !== undefined && { vendorPriorityPlacement: data.vendorPriorityPlacement }),
         ...(data.qrCheckInEnabled !== undefined && { qrCheckInEnabled: data.qrCheckInEnabled }),
         ...(data.invitationDesignsEnabled !== undefined && { invitationDesignsEnabled: data.invitationDesignsEnabled }),
+        ...(data.eventCalendarEnabled !== undefined && { eventCalendarEnabled: data.eventCalendarEnabled }),
+        ...(data.ticketCommissionBps !== undefined && { ticketCommissionBps: data.ticketCommissionBps }),
         ...(data.isAvailable !== undefined && { isAvailable: data.isAvailable }),
       },
     }).then(toPlain),

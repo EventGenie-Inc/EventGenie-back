@@ -411,7 +411,7 @@ describe('scanning', () => {
     expect(results.map((r) => r.body.data.result)).toEqual(['GREEN', 'AMBER', 'RED', 'RED']);
     for (const res of results) {
       expect(Object.keys(res.body.data).sort()).toEqual(['checkedInAt', 'checkedInBy', 'day', 'message', 'person', 'reason', 'result', 'table']);
-      if (res.body.data.person) expect(Object.keys(res.body.data.person).sort()).toEqual(['detail', 'guestId', 'guestOf', 'isPlusOne', 'name', 'ticketId', 'ticketNumber']);
+      if (res.body.data.person) expect(Object.keys(res.body.data.person).sort()).toEqual(['detail', 'guestId', 'guestOf', 'isPlusOne', 'name', 'ticketId', 'ticketName', 'ticketNumber']);
       const text = JSON.stringify(res.body);
       for (const secret of [f.guest.email!, f.guest.phoneNumber!, '821234567', 'Vegetarian', f.invite.token]) expect(text).not.toContain(secret);
     }
