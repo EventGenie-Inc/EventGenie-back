@@ -229,7 +229,8 @@ describe('prices (from the settings; defaults are Part E\'s numbers)', () => {
     expect(q.ok).toBe(false);
     expect(q.problems).toEqual([expect.objectContaining({ code: 'LINE_BELOW_MINIMUM', type: 'SMS', message: 'Buy at least 25 SMS credits.' })]);
     expect(q.after.email).toEqual({ adding: 100, guests: null, unlimited: false, boughtNow: 0, boughtAfter: 100, availableNow: 10, availableAfter: 110 });
-    expect(q.after.sms).toMatchObject({ adding: 24, unlimited: true, availableNow: null, availableAfter: null, boughtAfter: 24 });
+    // Round 9: SMS bought is held (processing) until fulfilled, never usable at once.
+    expect(q.after.sms).toMatchObject({ adding: 24, unlimited: true, availableNow: null, availableAfter: null, boughtAfter: 0, processingNow: 0, processingAfter: 24 });
     expect(q.after.reminderRounds).toEqual({ adding: 1, guests: 200, unlimited: false, boughtNow: 0, boughtAfter: 1, availableNow: 1, availableAfter: 2 });
     expect(q.after.announcements).toMatchObject({ adding: 0, guests: null });
   });

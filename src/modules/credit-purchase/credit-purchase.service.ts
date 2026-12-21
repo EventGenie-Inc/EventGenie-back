@@ -139,6 +139,12 @@ export interface CreditAfterPurchase {
   // unlimited).
   availableNow: number | null;
   availableAfter: number | null;
+  // Round 9, SMS only: shown but not usable yet ("Processing"), now and
+  // after. SMS bought is always held (Round 7b: a purchase with SMS creates
+  // a PROCESSING request), so it is added here, never to boughtAfter or
+  // availableAfter.
+  processingNow?: number;
+  processingAfter?: number;
 }
 
 export interface CreditPurchaseQuote extends PricedOrder {
@@ -153,6 +159,21 @@ export interface CreditPurchaseQuote extends PricedOrder {
 const afterOf = (balance: ChannelBalance, lines: PricedLine[], type: CreditType): CreditAfterPurchase => {
   const line = lines.find((l) => l.creditType === type);
   const adding = line?.credits ?? 0;
+  if (type === 'SMS') {
+    // Held until fulfilled (Round 7b): usable now and after are the same.
+    const processingNow = balance.processing ?? 0;
+    return {
+      adding,
+      guests: line?.guests ?? null,
+      unlimited: balance.unlimited,
+      boughtNow: balance.bought,
+      boughtAfter: balance.bought,
+      availableNow: balance.available,
+      availableAfter: balance.available,
+      processingNow,
+      processingAfter: processingNow + adding,
+    };
+  }
   return {
     adding,
     guests: line?.guests ?? null,
