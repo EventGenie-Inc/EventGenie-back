@@ -332,6 +332,9 @@ describe('refunds and chargebacks', () => {
     expect(await prisma.event.findUnique({ where: { id: t.eventId } })).not.toBeNull();
     const refund = await prisma.paymentLedgerEntry.findFirstOrThrow({ where: { tenantId: t.tenantId, type: 'REFUND_ISSUED' } });
     expect(refund.payload).toMatchObject({ product: 'SUBSCRIPTION', effect: 'SUBSCRIPTION_ENDED' });
+    // The tier change, from the shared end-now path (end-subscription-now.ts).
+    const change = await prisma.paymentLedgerEntry.findFirstOrThrow({ where: { tenantId: t.tenantId, type: 'SUBSCRIPTION_TIER_CHANGED' }, orderBy: { createdAt: 'desc' } });
+    expect(change.payload).toMatchObject({ to: { tier: 'FREE', period: null }, reason: 'REFUNDED' });
     const history = await request(app).get('/api/billing-history').set(headersFor(t.admin));
     expect(history.body.data.some((h: { description: string }) => h.description === 'Refund: Subscription')).toBe(true);
   }, 60000);
