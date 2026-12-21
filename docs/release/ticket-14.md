@@ -135,35 +135,62 @@ rounds and announcements.
   - an order at least R20.
 
   Save them once, even unchanged, so the numbers are on record.
-- **Ndofire Silent Moves:** create a custom tier matching Spark's numbers
-  and assign it, with an end date that is its notice period (super admin,
-  the organisation, Custom tier). Do this before the release script's
-  `--apply`. The script never moves Ndofire.
+- **Custom tiers first.** The release script never touches an
+  organisation on a current custom tier, and treats everyone else the same
+  (Ndofire Silent Moves included: there is no special case). Any
+  organisation that should keep more than Free needs its custom tier
+  assigned before the script's `--apply` (super admin, the organisation,
+  Custom tier).
 
 ## 6. Existing organisations: `prisma/release-ticket-14.ts`
 
-1. Dry run (changes nothing):
-   `NODE_ENV=production npx tsx prisma/release-ticket-14.ts`
-   For each organisation it lists:
-   - its plan now, its custom tier and any once-off;
-   - its active Event Passes and team size;
-   - what it becomes;
-   - whether anyone would be paused.
+Everyone moves to Free, subscriptions included, except:
 
-   Ndofire is reported with what Spark's seats would mean.
-2. Apply:
-   `NODE_ENV=production npx tsx prisma/release-ticket-14.ts --apply --actor <your super admin email>`
-   - Organisations on a tier other than Free, with no paid subscription,
-     move to Free.
-   - A live subscription, a paid period still running, the internal
-     organisation and Ndofire are left as they are.
-   - A current custom tier stays on top.
-   - Each move is audited as `RELEASE_MOVED_TO_FREE` by you, with the
-     billing state before.
+- organisations on a current custom tier: never touched, even when named
+  in `--end-now`;
+- the internal organisation: never touched.
+
+Everyone else is treated the same, Ndofire included.
+
+1. **Disable the subscriptions in Paystack.** In the Paystack dashboard,
+   disable every subscription that is to end (on production, only your
+   own organisation has one). Disabling only stops it at its period end;
+   step 3 ends it now on our side. The script never calls Paystack.
+2. **Dry run** (changes nothing):
+   `NODE_ENV=production npx tsx prisma/release-ticket-14.ts --end-now all-subscribed`
+   (PowerShell: `$env:NODE_ENV='production'; npx tsx prisma/release-ticket-14.ts --end-now all-subscribed`).
+   - `--end-now` takes `all-subscribed` (every organisation with a
+     subscription, but the two exclusions), or a comma-separated list of
+     organisation ids.
+   - For each organisation it lists:
+     - its plan now, its custom tier and any once-off;
+     - its active Event Passes and team size;
+     - what it becomes: subscription ended now, moves to Free, already on
+       Free, or "custom tier, unchanged";
+     - whether anyone would be paused.
+   - A named id that is excluded, or has nothing to end, is listed as
+     `end-now: skipped` with the reason. An id no organisation has is
+     refused.
+   - **`WARNING: … disable it in the Paystack dashboard first`** means our
+     records still show that subscription active at Paystack: Paystack
+     hasn't told us it was disabled. Go back to step 1 for it, wait a
+     minute for Paystack's webhook, and run the dry run again.
+3. **`--end-now` plus `--apply`:**
+   `NODE_ENV=production npx tsx prisma/release-ticket-14.ts --end-now all-subscribed --apply --actor <your super admin email>`
+   - Each chosen subscription ends at once on our side, with no refund and
+     no Paystack call (the refund's end-now path: a plan SMS hold still
+     processing is cancelled, and a ledger row records the change). The
+     organisation is then settled on Free. Each is audited as
+     `RELEASE_SUBSCRIPTION_ENDED` by you, with the billing state before.
+   - Organisations on a tier other than Free with no paid subscription
+     move to Free, audited as `RELEASE_MOVED_TO_FREE`.
+   - Without `--end-now`, running subscriptions are left until they end.
    - It refuses, and changes nothing, while any organisation would have
      members paused. Add `--allow-pause` only if that is intended: the
-     pauses are applied and audited as `TEAM_LOCKED_SEAT_DROP`.
-   - Running it a second time finds nothing to move.
+     pauses are applied and audited as `TEAM_LOCKED_SEAT_DROP`. A custom
+     tier organisation over its seats is reported, never paused by the
+     script.
+   - Running it a second time changes nothing.
 
 ## 7. Rollback
 
@@ -179,9 +206,11 @@ rounds and announcements.
   to the previous deploy. Anything written since the restore point is
   lost: sign-ups, purchases, RSVPs. Take it only for data damage.
 - **The release script:**
-  - Each move's audit entry holds the organisation's billing state before
-    it. Nobody pays yet, so a move only reset a tier set by hand; a super
-    admin can give an organisation a custom tier if it needs more.
+  - Each change's audit entry (`RELEASE_MOVED_TO_FREE`,
+    `RELEASE_SUBSCRIPTION_ENDED`) holds the organisation's billing state
+    before it. An ended subscription can't be restored by the script: the
+    organisation subscribes again, or a super admin gives it a custom tier
+    if it needs more.
   - Paused members can be reinstated by any of their organisation's
     tenant admins, or a super admin, once there are seats.
 - **After go-live, not now:** the `maxGuestsPerEvent` columns are dropped

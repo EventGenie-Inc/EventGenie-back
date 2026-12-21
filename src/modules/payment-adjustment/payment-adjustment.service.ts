@@ -19,7 +19,7 @@ import { type OriginalPayment, type TakeBackResult } from './payment-adjustment.
 import { seatLockoutService } from '../user/seat-lockout.service.js';
 import { creditPurchaseService } from '../credit-purchase/credit-purchase.service.js';
 import { onceOffService } from '../once-off/once-off.service.js';
-import { fulfilmentRequestService } from '../fulfilment-request/fulfilment-request.service.js';
+import { endSubscriptionNowWithinTransaction } from '../subscription/end-subscription-now.js';
 
 // ─────────────────────────────────────────
 //  REFUNDS, REVERSALS AND CHARGEBACKS (payments release 1)
@@ -171,31 +171,13 @@ const takeBack = async (
     if (!tenant) return { effect: 'NOTHING_WAS_GRANTED', details: {} };
     if (tenant.subscriptionTier === 'FREE') return { effect: 'ALREADY_TAKEN_BACK', details: {} };
 
-    await subscriptionRepository.endSubscriptionNow(tenant.id, tx);
-    // Round 7b: a plan subscribe or upgrade still PROCESSING is CANCELLED
-    // (its held plan SMS goes with the plan).
-    await fulfilmentRequestService.cancelPlanHolds(tx, tenant.id);
+    // On Free at once, a PROCESSING plan hold cancelled (Round 7b), the
+    // ledger row: the shared end-now path (end-subscription-now.ts).
+    await endSubscriptionNowWithinTransaction(tx, tenant, status === 'REFUNDED' ? 'REFUNDED' : 'CHARGEBACK_LOST');
     // On Free at once: the drop rule once committed (Ticket 14, Round 4).
     ctx.after(async () => {
       await seatLockoutService.applySeatDropSafely(tenant.id);
     });
-    await paymentLedgerService.record(
-      {
-        type: 'SUBSCRIPTION_TIER_CHANGED',
-        amountCents: 0,
-        currency: 'ZAR',
-        tenantId: tenant.id,
-        paystackReference: tenant.paystackSubscriptionCode,
-        relatedType: 'Tenant',
-        relatedId: tenant.id,
-        payload: {
-          from: { tier: tenant.subscriptionTier, period: tenant.subscriptionPeriod },
-          to: { tier: 'FREE', period: null },
-          reason: status === 'REFUNDED' ? 'REFUNDED' : 'CHARGEBACK_LOST',
-        } as unknown as Prisma.InputJsonValue,
-      },
-      tx
-    );
 
     const code = tenant.paystackSubscriptionCode;
     const token = tenant.paystackSubscriptionEmailToken;

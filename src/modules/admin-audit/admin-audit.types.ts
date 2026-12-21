@@ -21,6 +21,12 @@ export const ADMIN_AUDIT_ACTIONS = {
   // Details: { release, before: the billing state, after, planBefore,
   // planAfter }; never a Paystack code or token.
   RELEASE_MOVED_TO_FREE: 'RELEASE_MOVED_TO_FREE',
+  // Ticket 14, Round 9b: the release script's --end-now ended an
+  // organisation's subscription at once on our side (no refund, no Paystack
+  // call) and settled it on Free. Details: { release, before: the billing
+  // state, after, planBefore, planAfter, paystackStillActive }; never a
+  // Paystack code or token.
+  RELEASE_SUBSCRIPTION_ENDED: 'RELEASE_SUBSCRIPTION_ENDED',
   // Custom tiers on a tenant
   CUSTOM_TIER_ASSIGNED: 'CUSTOM_TIER_ASSIGNED',
   CUSTOM_TIER_REMOVED: 'CUSTOM_TIER_REMOVED',
