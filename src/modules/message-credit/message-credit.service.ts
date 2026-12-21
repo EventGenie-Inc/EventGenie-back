@@ -326,6 +326,18 @@ export const creditRefusal = (shortages: CreditShortage[], plan: ResolvedPlan): 
   // Fewer guests helps only with per-message credits: a round or an
   // announcement is one however many guests (Round 6).
   const perMessage = shortages.every((s) => s.type === 'EMAIL' || s.type === 'SMS');
+  // Round 9: short only of SMS that is still being set up (processing,
+  // Round 7b): buying more or sending to fewer isn't the answer, waiting is.
+  // The same words on every plan and with payments on or off; never how the
+  // SMS is set up. The code is the one it would otherwise have been.
+  if (shortages.length && shortages.every((s) => s.type === 'SMS' && s.processing)) {
+    return new HttpError(
+      403,
+      `Not enough SMS credits yet, so nothing was sent: this needs ${needs}. Your SMS credits are being set up and will be ready soon.`,
+      notInPlan.length ? CREDITS_NOT_IN_PLAN : CREDITS_INSUFFICIENT,
+      details
+    );
+  }
   if (notInPlan.length) {
     const what = notInPlan.map((s) => TYPE_LABEL[s.type].replace('(s)', 's')).join(' or ');
     return new HttpError(

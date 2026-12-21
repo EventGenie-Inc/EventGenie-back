@@ -16,6 +16,11 @@ export const ADMIN_AUDIT_ACTIONS = {
   // nobody triggered (the hourly job, a webhook) has no actor and isn't
   // recorded here; the members' lockedAt and lockedReason record it.
   TEAM_LOCKED_SEAT_DROP: 'TEAM_LOCKED_SEAT_DROP',
+  // Ticket 14, Round 9: the release script (prisma/release-ticket-14.ts)
+  // moved an organisation to Free, by the super admin named with --actor.
+  // Details: { release, before: the billing state, after, planBefore,
+  // planAfter }; never a Paystack code or token.
+  RELEASE_MOVED_TO_FREE: 'RELEASE_MOVED_TO_FREE',
   // Custom tiers on a tenant
   CUSTOM_TIER_ASSIGNED: 'CUSTOM_TIER_ASSIGNED',
   CUSTOM_TIER_REMOVED: 'CUSTOM_TIER_REMOVED',
