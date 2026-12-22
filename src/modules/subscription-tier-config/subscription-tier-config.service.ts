@@ -13,7 +13,6 @@ const TIER_CAPABILITY_LABELS: Record<TierCapability, string> = {
   publicEventsEnabled: 'Public events',
   paidTicketingEnabled: 'Paid ticketing',
   customRsvpFieldsEnabled: 'Additional fields',
-  vendorPriorityPlacement: 'Vendor priority placement',
   qrCheckInEnabled: 'QR check-in',
   eventCalendarEnabled: 'Events calendar',
 };

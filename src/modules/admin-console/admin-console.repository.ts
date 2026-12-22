@@ -2,6 +2,7 @@ import { Prisma, type InviteStatus, type PlatformRole } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { type ConsoleEventStatus } from './admin-console.types.js';
 import { GUEST_TICKET_ORDERS_INCLUDE } from '../guest/guest-export.util.js';
+import { eventStateWhere } from '../event/event-state-where.util.js';
 
 // ─────────────────────────────────────────
 //  THE SUPER ADMIN CONSOLE's reads (STEERING "Super admin console"). Read
@@ -12,38 +13,11 @@ import { GUEST_TICKET_ORDERS_INCLUDE } from '../guest/guest-export.util.js';
 // Any event but a template (the internal organisation's).
 const NOT_TEMPLATE: Prisma.EventWhereInput = { tenant: { isInternal: false } };
 
-const utcMidnight = (d: Date): Date => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
-
-// A live day that hasn't ended: its endTime still ahead, or with none, its
-// date today or later. event-status.util.ts's rule (a day without an
-// endTime ends at the end of its UTC date), as a query.
-const unfinishedDay = (now: Date): Prisma.EventDayWhereInput => ({
-  isArchived: false,
-  OR: [{ endTime: { gte: now } }, { endTime: null, date: { gte: utcMidnight(now) } }],
-});
-
-// The console's status as a query. ARCHIVED is any deleted event; the others
-// are live (not archived) events by their effective status: a published
-// event is FINISHED once all of its days have ended (resolveEffectiveStatus),
-// LIVE while one hasn't or it has none.
-export const consoleStatusWhere = (status: ConsoleEventStatus, now: Date): Prisma.EventWhereInput => {
-  switch (status) {
-    case 'ARCHIVED':
-      return { isArchived: true };
-    case 'DRAFT':
-      return { isArchived: false, status: 'DRAFT' };
-    case 'CANCELLED':
-      return { isArchived: false, status: 'CANCELLED' };
-    case 'LIVE':
-      return {
-        isArchived: false,
-        status: 'PUBLISHED',
-        OR: [{ eventDays: { none: { isArchived: false } } }, { eventDays: { some: unfinishedDay(now) } }],
-      };
-    case 'FINISHED':
-      return { isArchived: false, status: 'PUBLISHED', eventDays: { some: { isArchived: false }, none: unfinishedDay(now) } };
-  }
-};
+// The console's status as a query: the shared rule (event-state-where.util.ts,
+// also the organisation's own event list's since Ticket 16). ARCHIVED is any
+// deleted event; the others are live (not archived) events by their
+// effective status.
+export const consoleStatusWhere = (status: ConsoleEventStatus, now: Date): Prisma.EventWhereInput => eventStateWhere(status, now);
 
 // Every word must match one of the fields (any order, any case).
 const searchWhere = <W>(terms: string[], fields: string[]): W[] =>

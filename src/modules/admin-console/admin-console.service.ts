@@ -41,14 +41,15 @@ type Query = Record<string, unknown>;
 
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-const one = (query: Query, key: string): string | undefined => {
+export const one = (query: Query, key: string): string | undefined => {
   const v = query[key];
   if (v === undefined) return undefined;
   if (typeof v !== 'string') throw new HttpError(400, `${key} must be given once.`);
   return v;
 };
 
-const parsePaging = (query: Query): { page: number; pageSize: number; skip: number } => {
+// Shared with the super admin's vendor list (vendor-admin.service.ts).
+export const parsePaging = (query: Query): { page: number; pageSize: number; skip: number } => {
   const rawPage = one(query, 'page');
   const rawSize = one(query, 'pageSize');
   const page = rawPage === undefined ? 1 : Number(rawPage);
@@ -60,10 +61,10 @@ const parsePaging = (query: Query): { page: number; pageSize: number; skip: numb
 };
 
 // The search's words (blank: none).
-const parseSearch = (query: Query): string[] =>
+export const parseSearch = (query: Query): string[] =>
   (one(query, 'search') ?? '').slice(0, MAX_SEARCH_CHARS).trim().split(/\s+/).filter(Boolean);
 
-const parseId = (query: Query, key: string): string | null => {
+export const parseId = (query: Query, key: string): string | null => {
   const v = one(query, key)?.trim();
   return v ? v : null;
 };

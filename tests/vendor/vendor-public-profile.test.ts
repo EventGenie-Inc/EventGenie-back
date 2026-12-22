@@ -21,7 +21,7 @@ const get = (actor: Actor, path: string) => request(app).get(path).set(headersFo
 const profile = (actor: Actor, id: string) => get(actor, `/api/vendors/discover/${id}`);
 
 // The search listing's keys (vendor-admins.test.ts), without distanceKm.
-const SPACE_KEYS = ['id', 'name', 'description', 'area', 'latitude', 'longitude', 'isVerified', 'imageUrls', 'isPriority', 'vendorServices'];
+const SPACE_KEYS = ['id', 'name', 'description', 'area', 'latitude', 'longitude', 'isVerified', 'imageUrls', 'vendorServices']; // no isPriority (Ticket 16)
 const CONTACT_KEYS = ['email', 'phoneNumber', 'website'];
 
 let restoreTiers: (() => Promise<void>) | null = null;
@@ -83,7 +83,7 @@ describe('GET /api/vendors/discover/:id: one public profile', () => {
     expect(Object.keys(found).sort()).toEqual([...SPACE_KEYS].sort());
     expect(found).toMatchObject({
       id: space.id, name: space.name, description: 'Flowers for weddings', area: 'Gardens, Cape Town',
-      latitude: -33.93, longitude: 18.41, isVerified: false, isPriority: true, // ELEVATE ranks first
+      latitude: -33.93, longitude: 18.41, isVerified: false,
       imageUrls: ['https://res.cloudinary.com/x/image/upload/v1/test/profile.jpg'],
     });
     expect(found.vendorServices).toHaveLength(1);

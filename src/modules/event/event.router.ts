@@ -6,24 +6,20 @@ import { authenticate } from '../../shared/middleware/auth.middleware.js';
 import { requireEventAdmin, requireEventAdminOrVendor, requireSuperAdmin } from '../../shared/middleware/role.middleware.js';
 import { requireFeature } from '../../shared/middleware/feature.middleware.js';
 import { type AuthenticatedRequest } from '../../shared/types/common.types.js';
-import { HttpError } from '../../shared/errors/http-error.js';
+import { parseEventListState } from './event-list-state.util.js';
 
 const router = Router();
 
-// GET /api/events?archived=true — the archived events instead of the live
-// ones: read-only, for the organiser's Archived list and its countdown to
-// the Memory Hub purge (archivedAt, mediaPurgeAt).
-const parseArchivedFlag = (raw: unknown): boolean => {
-  if (raw === undefined || raw === 'false') return false;
-  if (raw === 'true') return true;
-  throw new HttpError(400, 'archived must be true or false.');
-};
-
+// GET /api/events?state=ACTIVE|DRAFT|PUBLISHED|COMPLETED|CANCELLED|ARCHIVED|ALL
+// (Ticket 16, Round 1: the filter pill, ACTIVE by default;
+// event-list-state.util.ts). The older ?archived=true is ARCHIVED: read-only,
+// for the organiser's Archived list and its countdown to the Memory Hub
+// purge (archivedAt, mediaPurgeAt). Each event carries cardImageUrl and
+// cardImageSource (event-card-image.util.ts).
 router.get('/', authenticate, requireEventAdminOrVendor, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;
-    const archived = parseArchivedFlag(req.query['archived']);
-    const events = await eventService.getAll(auth.user.role, auth.user.tenantId, { archived });
+    const events = await eventService.getAll(auth.user.role, auth.user.tenantId, { state: parseEventListState(req.query) });
     res.status(200).json({ status: 'ok', data: events });
   } catch (err) { next(err); }
 });

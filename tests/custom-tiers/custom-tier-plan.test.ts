@@ -9,7 +9,6 @@ import {
   resolvePlanIdentity,
   resolveTenantPlan,
   resolveStandardPlan,
-  plansWithCapability,
 } from '../../src/modules/subscription-tier-config/effective-plan.util.js';
 import { assertEventCreatable, assertWithinEventLimit } from '../../src/modules/subscription-tier-config/event-tier-enforcement.util.js';
 import { resolveGuestLimit, assertGuestsCreatable } from '../../src/modules/subscription-tier-config/guest-tier-enforcement.util.js';
@@ -19,7 +18,6 @@ import { assertMemoryHubAccessible, getMemoryHubQuotaBytes } from '../../src/mod
 import { resolveDocumentLimits } from '../../src/modules/guest-document/guest-document-allowance.util.js';
 import { assertTenantReadyToSellTickets } from '../../src/modules/payment-account/payment-account-readiness.util.js';
 import { assertVendorMarketplaceAccessible, resolveVendorSpaceLimit } from '../../src/modules/vendor/vendor-tier-enforcement.util.js';
-import { isPriorityPlan } from '../../src/modules/vendor/vendor-priority.util.js';
 import { TIER_VALUES, TRIAL_VALUES, writeTierConfigs, restoreTierConfigs, createCustomTier, onCustomTier, deleteCustomTierFixtures } from './custom-tier-fixtures.js';
 
 // ─────────────────────────────────────────
@@ -167,12 +165,11 @@ describe('a tenant on a custom tier gets its limits everywhere', () => {
     expect(sms.message).toContain(`on your ${trialName} plan`);
   });
 
-  it('vendors: the marketplace, the space limit and priority placement follow the custom tier', async () => {
+  // (Priority placement is gone: Ticket 16, Round 1.)
+  it('vendors: the marketplace and the space limit follow the custom tier', async () => {
     const tenant = await reload(customTenantId);
     await expect(assertVendorMarketplaceAccessible(tenant.id)).resolves.toBeUndefined();
     expect((await resolveVendorSpaceLimit(tenant)).limit).toBe(1);
-    const plans = await plansWithCapability('vendorPriorityPlacement');
-    expect(isPriorityPlan(resolvePlanIdentity(tenant), plans)).toBe(true);
   });
 });
 
@@ -203,12 +200,18 @@ describe('a custom tier and an Event Pass: per setting, the more generous wins',
     expect(await resolveGuestLimit(event)).toMatchObject({ limit: null, passCap: 50, boundByPass: false });
   });
 
-  it("a Large pass's unlimited Memory Hub (Elevate) beats the trial's 1000 bytes; the trial keeps its own priority placement", async () => {
+  it("a Large pass's unlimited Memory Hub (Elevate) beats the trial's 1000 bytes; the trial keeps its own guest export", async () => {
     const event = await eventOf(customTenantId, customAdmin.id, { pass: 'LARGE' });
     expect(await getMemoryHubQuotaBytes(event)).toBeNull();
-    const plan = await resolveEventPlan(await reload(customTenantId), event);
-    expect(plan.values.vendorPriorityPlacement).toBe(true); // Elevate's is off; the trial's is on
-    expect(plan.name).toBe(trialName);
+    // Elevate's switched off for this test only; the trial's is on.
+    await prisma.subscriptionTierConfig.update({ where: { tier: 'ELEVATE' }, data: { guestExportEnabled: false } });
+    try {
+      const plan = await resolveEventPlan(await reload(customTenantId), event);
+      expect(plan.values.guestExportEnabled).toBe(true);
+      expect(plan.name).toBe(trialName);
+    } finally {
+      await prisma.subscriptionTierConfig.update({ where: { tier: 'ELEVATE' }, data: { guestExportEnabled: TIER_VALUES.ELEVATE.guestExportEnabled === true } });
+    }
   });
 
   it("a pass's SMS (Celebrate) is added to a trial without it; paid ticketing likewise", async () => {
@@ -233,9 +236,15 @@ describe('a tenant on a standard tier is unaffected', () => {
   it("Celebrate with a Large pass: Elevate's settings whole (the pass rule by rank), not merged", async () => {
     const { tenantId, admin } = await standardTenant('CELEBRATE');
     const event = await eventOf(tenantId, admin.id, { pass: 'LARGE' });
-    const plan = await resolveEventPlan(await reload(tenantId), event);
-    expect(plan.name).toBe('ELEVATE');
-    expect(plan.values.vendorPriorityPlacement).toBe(false); // Elevate's, though Celebrate's is on
+    // Elevate's guest export switched off for this test only; Celebrate's is on.
+    await prisma.subscriptionTierConfig.update({ where: { tier: 'ELEVATE' }, data: { guestExportEnabled: false } });
+    try {
+      const plan = await resolveEventPlan(await reload(tenantId), event);
+      expect(plan.name).toBe('ELEVATE');
+      expect(plan.values.guestExportEnabled).toBe(false); // Elevate's, though Celebrate's is on
+    } finally {
+      await prisma.subscriptionTierConfig.update({ where: { tier: 'ELEVATE' }, data: { guestExportEnabled: TIER_VALUES.ELEVATE.guestExportEnabled === true } });
+    }
   });
 
   it('Celebrate with a Small pass: its own plan (the pass ranks no higher)', async () => {
@@ -243,7 +252,7 @@ describe('a tenant on a standard tier is unaffected', () => {
     const event = await eventOf(tenantId, admin.id, { pass: 'SMALL' });
     const plan = await resolveEventPlan(await reload(tenantId), event);
     expect(plan.name).toBe('CELEBRATE');
-    expect(plan.values.vendorPriorityPlacement).toBe(true);
+    expect(plan.values.maxEvents).toBe(TIER_VALUES.CELEBRATE.maxEvents);
     expect(await resolveGuestLimit(event)).toMatchObject({ limit: null });
   });
 

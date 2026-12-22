@@ -8,6 +8,7 @@ import { eventAssignmentRepository } from '../event-assignment/event-assignment.
 import { MEDIA_PURGES_INCLUDE } from './event-media-retention.util.js';
 import { PLACES_FROM_RSVP } from '../ticket-order/buyer-guest-where.util.js';
 import { eventFinishesAt, type StatusDerivableEvent } from './event-status.util.js';
+import { CARD_DESIGN_INCLUDE } from './event-card-image.util.js';
 
 // resolveEffectiveStatus's rule (COMPLETED once its finish has passed), at a
 // given instant.
@@ -99,6 +100,21 @@ export const eventRepository = {
         // list shows, now that the venue belongs to the day — is stable.
         include: { eventDays: { where: { isArchived: false }, orderBy: { date: 'asc' } }, ...MEDIA_PURGES_INCLUDE },
         orderBy: { createdAt: 'desc' },
+      })
+    ).map(withPlainCoordinates),
+
+  // The organisation's list (GET /api/events, Ticket 16): findAll's rows,
+  // filtered by state (event-list-state.util.ts's where), each with its
+  // active design's card fields for the card's picture
+  // (event-card-image.util.ts).
+  findList: async (tenantId: string | undefined, stateWhere: Prisma.EventWhereInput, eventIds?: string[]) =>
+    (
+      await prisma.event.findMany({
+        where: {
+          AND: [stateWhere, ...(tenantId ? [{ tenantId }] : []), ...(eventIds ? [{ id: { in: eventIds } }] : [])],
+        },
+        include: { eventDays: { where: { isArchived: false }, orderBy: { date: 'asc' } }, ...MEDIA_PURGES_INCLUDE, ...CARD_DESIGN_INCLUDE },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       })
     ).map(withPlainCoordinates),
 

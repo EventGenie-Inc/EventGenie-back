@@ -40,7 +40,6 @@ export const TIER_VALUES: Record<FixtureTier, Omit<Prisma.SubscriptionTierConfig
     publicEventsEnabled: false,
     paidTicketingEnabled: false,
     customRsvpFieldsEnabled: false,
-    vendorPriorityPlacement: false,
   },
   CELEBRATE: {
     ...base,
@@ -56,11 +55,6 @@ export const TIER_VALUES: Record<FixtureTier, Omit<Prisma.SubscriptionTierConfig
     publicEventsEnabled: true,
     paidTicketingEnabled: true,
     customRsvpFieldsEnabled: true,
-    // On here and off on Elevate, on purpose: a standard tier with a pass
-    // takes the pass's tier WHOLE (the rule before custom tiers), so a
-    // Celebrate tenant with a Large pass has no priority placement, where a
-    // per-setting merge would have given it.
-    vendorPriorityPlacement: true,
   },
   ELEVATE: {
     ...base,
@@ -76,7 +70,6 @@ export const TIER_VALUES: Record<FixtureTier, Omit<Prisma.SubscriptionTierConfig
     publicEventsEnabled: true,
     paidTicketingEnabled: true,
     customRsvpFieldsEnabled: true,
-    vendorPriorityPlacement: false,
   },
 };
 
@@ -118,7 +111,6 @@ export const TRIAL_VALUES = {
   publicEventsEnabled: true,
   paidTicketingEnabled: false,
   customRsvpFieldsEnabled: true,
-  vendorPriorityPlacement: true,
   qrCheckInEnabled: true,
   invitationDesignsEnabled: false,
   eventCalendarEnabled: true,

@@ -1,6 +1,6 @@
 import { type SubscriptionTier } from '@prisma/client';
 import { subscriptionTierConfigRepository, type TierConfigRow } from './subscription-tier-config.repository.js';
-import { resolveTierCapability, tiersWithCapability, type TierCapability } from './tier-capabilities.util.js';
+import { resolveTierCapability, type TierCapability } from './tier-capabilities.util.js';
 import { resolveEffectiveTier, type TenantSubscriptionState } from '../subscription/effective-tier.util.js';
 import { resolveStandardTier, type OnceOffState } from '../subscription/once-off-state.util.js';
 import {
@@ -95,7 +95,9 @@ export const PLAN_SWITCH_KEYS = [
   'publicEventsEnabled',
   'paidTicketingEnabled',
   'customRsvpFieldsEnabled',
-  'vendorPriorityPlacement',
+  // vendorPriorityPlacement: gone (Ticket 16, Round 1): there is no
+  // prioritisation rule yet. Never read, returned or written; its columns
+  // are dropped later, like maxGuestsPerEvent.
   'qrCheckInEnabled',
   // The invitation design editor (CANVAS designs). A setting like the rest:
   // the super admin switches it per standard or custom tier; a grant may
@@ -144,7 +146,6 @@ const CAPABILITIES: readonly TierCapability[] = [
   'publicEventsEnabled',
   'paidTicketingEnabled',
   'customRsvpFieldsEnabled',
-  'vendorPriorityPlacement',
   'qrCheckInEnabled',
   'eventCalendarEnabled',
 ];
@@ -264,17 +265,6 @@ const withInternalDesigns = (tenant: TenantPlanState, plan: ResolvedPlan): Resol
   tenant.isInternal === true && !plan.values.invitationDesignsEnabled
     ? { ...plan, values: { ...plan.values, invitationDesignsEnabled: true } }
     : plan;
-
-// Every plan that has a capability, standard and custom, from one read of
-// each table — for a caller that judges many tenants at once (vendor
-// discovery's priority placement, with resolvePlanIdentity per tenant).
-// Retired custom tiers count: their tenants keep them until moved.
-export const plansWithCapability = async (
-  capability: TierCapability
-): Promise<{ tiers: ReadonlySet<SubscriptionTier>; customTierIds: ReadonlySet<string> }> => ({
-  tiers: await tiersWithCapability(capability),
-  customTierIds: new Set((await customTierRepository.findAll()).filter((row) => row[capability]).map((row) => row.id)),
-});
 
 export const resolveEventPlan = async (
   tenant: TenantPlanState,

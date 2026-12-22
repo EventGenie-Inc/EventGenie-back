@@ -377,7 +377,7 @@ describe('a vendor admin reaches only their linked spaces, in their own organisa
     expect((await get(vendor, `/api/vendors/${foreign.id}/services`)).status).toBe(404);
     expect((await request(app).put(`/api/vendors/${foreign.id}`).set(headersFor(vendor)).send({ name: 'Taken' })).status).toBe(404);
     expect((await get(vendor, '/api/vendors/mine')).body.data).toEqual([]);
-    expect((await get(vendor, `/api/vendors/${foreign.id}/restore-eligibility`)).status).toBe(404);
+    expect((await get(vendor, '/api/vendors?state=ALL')).body.data).toEqual([]);
   }, 60_000);
 });
 
@@ -407,7 +407,7 @@ describe('Memory Hub and guest export refusals name no plan (wording chore)', ()
 
 describe('marketplace search returns the public listing only (vendor admins may use it)', () => {
   const CONTACT_KEYS = ['email', 'phoneNumber', 'website'];
-  const SPACE_KEYS = ['id', 'name', 'description', 'area', 'latitude', 'longitude', 'isVerified', 'imageUrls', 'isPriority', 'vendorServices'];
+  const SPACE_KEYS = ['id', 'name', 'description', 'area', 'latitude', 'longitude', 'isVerified', 'imageUrls', 'vendorServices']; // no isPriority (Ticket 16)
 
   // A listed organisation's space made through the API (so its area is
   // derived as a tenant admin's create derives it), with contact details, a

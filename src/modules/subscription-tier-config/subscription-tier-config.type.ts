@@ -32,7 +32,8 @@ export interface CreateSubscriptionTierConfigDto {
   publicEventsEnabled?: boolean;
   paidTicketingEnabled?: boolean;
   customRsvpFieldsEnabled?: boolean;
-  vendorPriorityPlacement?: boolean;
+  // vendorPriorityPlacement: no longer accepted (Ticket 16, Round 1); sent,
+  // it is ignored.
   qrCheckInEnabled?: boolean;
   invitationDesignsEnabled?: boolean;
   // The events calendar. Optional on create: an omitted one is on except on Free
@@ -64,7 +65,6 @@ export interface UpdateSubscriptionTierConfigDto {
   publicEventsEnabled?: boolean;
   paidTicketingEnabled?: boolean;
   customRsvpFieldsEnabled?: boolean;
-  vendorPriorityPlacement?: boolean;
   qrCheckInEnabled?: boolean;
   invitationDesignsEnabled?: boolean;
   eventCalendarEnabled?: boolean;

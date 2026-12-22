@@ -3,19 +3,29 @@ import { vendorService, type VendorRouteScope } from './vendor.service.js';
 import { authenticate } from '../../shared/middleware/auth.middleware.js';
 import {
   requireEventAdminOrVendor,
-  requireRole,
   requireTenantAdmin,
   requireVendorSpaceAccess,
   requireVendorSpaceOwner,
 } from '../../shared/middleware/role.middleware.js';
-import { vendorRestoreRequestLimiter } from '../../shared/middleware/rate-limit.middleware.js';
-import { PlatformRole } from '@prisma/client';
-import { vendorRestoreService } from './vendor-restore.service.js';
 import { requireFeature } from '../../shared/middleware/feature.middleware.js';
+import { VENDOR_SPACE_STATES, type VendorSpaceState } from './vendor.repository.js';
 import { type AuthenticatedRequest } from '../../shared/types/common.types.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 
 const router = Router();
+
+// The list's state (Ticket 16, Round 1: the filter pill, ACTIVE by default;
+// vendor.repository.ts's vendorSpaceStateWhere). The older
+// includeArchived=true still means ALL when no state is sent.
+const parseSpaceState = (query: Request['query']): VendorSpaceState => {
+  const raw = query['state'];
+  if (raw === undefined) return query['includeArchived'] === 'true' ? 'ALL' : 'ACTIVE';
+  const state = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  if (!(VENDOR_SPACE_STATES as readonly string[]).includes(state)) {
+    throw new HttpError(400, `state must be one of ${VENDOR_SPACE_STATES.join(', ')}.`);
+  }
+  return state as VendorSpaceState;
+};
 
 // The URL's space (and service) a service or product must belong to.
 const spaceScope = (req: Request): VendorRouteScope => ({ vendorSpaceId: req.params['vendorSpaceId'] as string });
@@ -40,15 +50,16 @@ router.param('vendorSpaceId', requireVendorSpaceAccess);
 //  Base: /api/vendors
 // ─────────────────────────────────────────
 
-// GET /api/vendors?includeArchived=true
-// SUPER_ADMIN sees all, others see their own tenant's vendors —
-// includeArchived lets a tenant admin see (and then restore) their own
-// archived spaces, same pattern as guest-event.router.ts's list route.
+// GET /api/vendors?state=ACTIVE|LISTED|HIDDEN|ARCHIVED|ALL
+// SUPER_ADMIN sees all, others see their own tenant's vendors (a vendor
+// admin, the spaces they are linked to). Each space carries its state
+// (LISTED, HIDDEN or ARCHIVED) and cardImageUrl (its first image, else
+// null: the default card). An archived space is shown, never restored
+// here: the organisation asks support (Ticket 16).
 router.get('/', requireEventAdminOrVendor, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;
-    const includeArchived = req.query['includeArchived'] === 'true';
-    const spaces = await vendorService.getAllSpaces(auth.user.role, auth.user.tenantId, includeArchived, auth.user.id);
+    const spaces = await vendorService.getAllSpaces(auth.user.role, auth.user.tenantId, parseSpaceState(req.query), auth.user.id);
     res.status(200).json({ status: 'ok', data: spaces });
   } catch (err) { next(err); }
 });
@@ -167,44 +178,11 @@ router.delete('/:id', requireVendorSpaceOwner('id'), async (req: Request, res: R
   } catch (err) { next(err); }
 });
 
-// ─────────────────────────────────────────
-//  RESTORING AN ARCHIVED SPACE (vendor-restore.service.ts)
-//
-//  A tenant admin, an event admin or a member vendor asks; a super admin
-//  approves or rejects (/api/admin/vendor-restore-requests, or restores
-//  directly with POST /api/admin/vendors/:id/reactivate). Not behind
-//  requireVendorSpaceOwner, whose lookup hides archived spaces: the service
-//  holds each caller to their organisation's spaces, a vendor to the ones
-//  they are a member of (404 otherwise).
-//
-//  GET    /:id/restore-eligibility     whether restoring would fit the plan now
-//  POST   /:id/restore-request         { message? } 201 new, 200 the pending one
-//  POST   /:id/cancel-restore-request  the pending request, cancelled
-// ─────────────────────────────────────────
-const requireRestoreRequester = requireRole(PlatformRole.TENANT_ADMIN, PlatformRole.EVENT_ADMIN, PlatformRole.EVENT_VENDOR);
-
-router.get('/:id/restore-eligibility', requireRestoreRequester, async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const auth = req as AuthenticatedRequest;
-    res.status(200).json({ status: 'ok', data: await vendorRestoreService.eligibility(req.params['id'] as string, auth.user) });
-  } catch (err) { next(err); }
-});
-
-router.post('/:id/restore-request', requireRestoreRequester, vendorRestoreRequestLimiter, async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const auth = req as AuthenticatedRequest;
-    const result = await vendorRestoreService.request(req.params['id'] as string, auth.user, req.body);
-    res.status(result.created ? 201 : 200).json({ status: 'ok', data: result.request });
-  } catch (err) { next(err); }
-});
-
-router.post('/:id/cancel-restore-request', requireRestoreRequester, async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const auth = req as AuthenticatedRequest;
-    await vendorRestoreService.cancel(req.params['id'] as string, auth.user);
-    res.status(200).json({ status: 'ok', data: null });
-  } catch (err) { next(err); }
-});
+// RESTORING AN ARCHIVED SPACE: there is no request any more (Ticket 16,
+// Round 1; Levy, 22 Dec). The organisation contacts support, and a super
+// admin restores it (POST /api/admin/vendors/:id/reactivate). The old
+// /:id/restore-eligibility, /:id/restore-request and
+// /:id/cancel-restore-request routes are gone (the global 404).
 
 // ─────────────────────────────────────────
 //  VENDOR ADMINS OF A SPACE (vendor admins, 2026-12-14)

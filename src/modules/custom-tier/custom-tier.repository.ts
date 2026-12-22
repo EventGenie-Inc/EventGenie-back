@@ -8,7 +8,7 @@ type Db = Prisma.TransactionClient | typeof prisma;
 // CustomTierRow). dragDropBuilder, a setting nothing ever used, is left out
 // (its column stays until the design clean-up migration drops it). Read
 // custom tiers only through this repository.
-const toPlain = ({ dragDropBuilder: _unused, maxGuestsPerEvent: _gone, ...row }: CustomTier): CustomTierRow => ({
+const toPlain = ({ dragDropBuilder: _unused, maxGuestsPerEvent: _gone, vendorPriorityPlacement: _noRule, ...row }: CustomTier): CustomTierRow => ({
   ...row,
   maxMemoryHubBytesPerEvent: row.maxMemoryHubBytesPerEvent === null ? null : Number(row.maxMemoryHubBytesPerEvent),
   maxDocumentBytesPerEvent: row.maxDocumentBytesPerEvent === null ? null : Number(row.maxDocumentBytesPerEvent),

@@ -54,7 +54,6 @@ const FREE_CONFIG = {
   publicEventsEnabled: false,
   paidTicketingEnabled: false,
   customRsvpFieldsEnabled: false,
-  vendorPriorityPlacement: false,
   qrCheckInEnabled: true,
   invitationDesignsEnabled: false,
   eventCalendarEnabled: false,
@@ -85,7 +84,6 @@ export const TIER_CONFIGS = [
     publicEventsEnabled: true,
     paidTicketingEnabled: true,
     customRsvpFieldsEnabled: true,
-    vendorPriorityPlacement: false,
     qrCheckInEnabled: true,
     invitationDesignsEnabled: false,
     // The events calendar: Celebrate and above (20261207090000_event_calendar_setting).
@@ -112,7 +110,6 @@ export const TIER_CONFIGS = [
     publicEventsEnabled: true,
     paidTicketingEnabled: true,
     customRsvpFieldsEnabled: true,
-    vendorPriorityPlacement: true,
     qrCheckInEnabled: true,
     // The invitation design editor: Elevate only (20261126090000_canvas_designs).
     invitationDesignsEnabled: true,
