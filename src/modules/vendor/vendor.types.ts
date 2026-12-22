@@ -19,9 +19,10 @@ export interface CreateVendorSpaceDto {
   showEmail?: boolean;
   showPhone?: boolean;
   showWebsite?: boolean;
-  // Both or neither (vendor-images.service.ts): the listing's images.
-  imageUrls?: string[];
-  imagePublicIds?: string[];
+  // Both or neither (vendor-images.service.ts): the listing's ONE image
+  // (Ticket 16, Round 4); both null removes it.
+  imageUrl?: string | null;
+  imagePublicId?: string | null;
 }
 
 export interface UpdateVendorSpaceDto {
@@ -42,8 +43,8 @@ export interface UpdateVendorSpaceDto {
   showEmail?: boolean;
   showPhone?: boolean;
   showWebsite?: boolean;
-  imageUrls?: string[];
-  imagePublicIds?: string[];
+  imageUrl?: string | null;
+  imagePublicId?: string | null;
 }
 
 // ── Vendor Service ────────────────────────
@@ -54,8 +55,8 @@ export interface CreateVendorServiceDto {
   description?: string;
   operatingDays?: string;
   operatingHours?: string;
-  imageUrls?: string[];
-  imagePublicIds?: string[];
+  imageUrl?: string | null;
+  imagePublicId?: string | null;
 }
 
 export interface UpdateVendorServiceDto {
@@ -64,8 +65,8 @@ export interface UpdateVendorServiceDto {
   description?: string;
   operatingDays?: string;
   operatingHours?: string;
-  imageUrls?: string[];
-  imagePublicIds?: string[];
+  imageUrl?: string | null;
+  imagePublicId?: string | null;
 }
 
 // ── Product ───────────────────────────────
@@ -75,8 +76,8 @@ export interface CreateProductDto {
   description?: string;
   price?: number;
   currency?: string;
-  imageUrls?: string[];
-  imagePublicIds?: string[];
+  imageUrl?: string | null;
+  imagePublicId?: string | null;
 }
 
 export interface UpdateProductDto {
@@ -84,8 +85,8 @@ export interface UpdateProductDto {
   description?: string;
   price?: number;
   currency?: string;
-  imageUrls?: string[];
-  imagePublicIds?: string[];
+  imageUrl?: string | null;
+  imagePublicId?: string | null;
   isAvailable?: boolean;
 }
 // ── Error codes ───────────────────────────
@@ -100,10 +101,10 @@ export const VENDOR_ERROR_CODES = {
   UPLOADS_UNAVAILABLE: 'VENDOR_UPLOADS_UNAVAILABLE',
   // 422, a vendor image signature missing what it needs (a space, a service).
   UPLOAD_INVALID: 'VENDOR_UPLOAD_INVALID',
-  // 422, images that don't make a valid set (arrays, pairs, duplicates, links).
+  // 422, an image that isn't valid: imageUrl without imagePublicId (or the
+  // other way round), a link that isn't the upload's own, or the old lists
+  // (imageUrls, imagePublicIds; one image since Ticket 16, Round 4).
   MEDIA_INVALID: 'VENDOR_MEDIA_INVALID',
-  // 422, more than VENDOR_MEDIA_MAX_IMAGES.
-  MEDIA_TOO_MANY: 'VENDOR_MEDIA_TOO_MANY',
   // 422, an image over VENDOR_MEDIA_MAX_BYTES (requested for deletion).
   MEDIA_TOO_LARGE: 'VENDOR_MEDIA_TOO_LARGE',
   // 403, inviting a vendor admin (or resending the invitation) on a plan

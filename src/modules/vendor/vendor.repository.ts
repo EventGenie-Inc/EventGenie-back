@@ -13,15 +13,25 @@ import {
 type Db = Prisma.TransactionClient | typeof prisma;
 type Tx = Prisma.TransactionClient;
 
-// A listing's, service's or product's images: what a save writes, both
-// arrays together (vendor-images.service.ts decides them).
-export interface VendorImages {
-  imageUrls: string[];
-  imagePublicIds: string[];
+// A listing's, service's or product's ONE image (Ticket 16, Round 4): what a
+// save writes, both fields together (vendor-images.service.ts decides it;
+// both null: no image).
+export interface VendorImage {
+  imageUrl: string | null;
+  imagePublicId: string | null;
 }
 
-const imagesData = (images: VendorImages | undefined) =>
-  images ? { imageUrls: images.imageUrls, imagePublicIds: images.imagePublicIds } : {};
+const imageData = (image: VendorImage | undefined) =>
+  image ? { imageUrl: image.imageUrl, imagePublicId: image.imagePublicId } : {};
+
+// The old image lists (imageUrls, imagePublicIds; replaced by imageUrl and
+// imagePublicId in Ticket 16, Round 4): left out of every vendor read, so
+// no response carries them and no code can read them. Their columns stay
+// until a later clean-up drops them.
+export const OLD_IMAGE_LISTS = { imageUrls: true, imagePublicIds: true } as const;
+
+// A record's image cleared (the archived-images purge).
+const NO_IMAGE = { imageUrl: null, imagePublicId: null };
 
 // What a space's response says about each linked person: never their
 // Firebase uid or anything else of the User row.
@@ -86,11 +96,11 @@ export const vendorSpaceStateWhere = (state: VendorSpaceState): Prisma.VendorSpa
 export const vendorSpaceStateOf = (space: { isArchived: boolean; isActive: boolean }): VendorSpaceItemState =>
   space.isArchived ? 'ARCHIVED' : space.isActive ? 'LISTED' : 'HIDDEN';
 
-// The card's picture (Ticket 16): the space's own first image, else null
-// (the frontend shows its default card). Never a public id.
-export const vendorCardImageUrl = (space: { imageUrls: string[] }): string | null => space.imageUrls[0] ?? null;
+// The card's picture (Ticket 16): the space's own image (imageUrl, Round
+// 4), else null (the frontend shows its default card). Never a public id.
+export const vendorCardImageUrl = (space: { imageUrl: string | null }): string | null => space.imageUrl ?? null;
 
-const withCardImage = <T extends { isArchived: boolean; isActive: boolean; imageUrls: string[] }>(space: T) => ({
+const withCardImage = <T extends { isArchived: boolean; isActive: boolean; imageUrl: string | null }>(space: T) => ({
   ...space,
   state: vendorSpaceStateOf(space),
   cardImageUrl: vendorCardImageUrl(space),
@@ -135,8 +145,8 @@ const withPlainPrice = <T extends { price: Prisma.Decimal | null }>(
 //  area (suburb and city, never the street address), coordinates rounded to
 //  2 places (distanceKm is worked out from the exact ones and sent in whole
 //  kilometres), verified mark,
-//  listing images, its active services with their active products
-//  and images, and each of email, phone number and website only when the
+//  listing image (imageUrl), its active services with their active products
+//  and their images, and each of email, phone number and website only when the
 //  space switches it on (showEmail, showPhone, showWebsite; Levy,
 //  2026-12-14). Never: a user record, the owning organisation's id or plan,
 //  who created or edited it, Cloudinary public ids, or status timestamps.
@@ -154,7 +164,7 @@ const publicListingSelect = {
   latitude: true,
   longitude: true,
   isVerified: true,
-  imageUrls: true,
+  imageUrl: true,
   // Contact fields: in the response only when the space's switch is on.
   email: true,
   phoneNumber: true,
@@ -172,11 +182,11 @@ const publicListingSelect = {
       description: true,
       operatingDays: true,
       operatingHours: true,
-      imageUrls: true,
+      imageUrl: true,
       products: {
         where: { isArchived: false },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        select: { id: true, name: true, description: true, price: true, currency: true, isAvailable: true, imageUrls: true },
+        select: { id: true, name: true, description: true, price: true, currency: true, isAvailable: true, imageUrl: true },
       },
     },
   },
@@ -260,9 +270,10 @@ export const vendorRepository = {
         ...vendorSpaceStateWhere(state),
         ...(tenantId ? { tenantId } : {}),
       },
+      omit: OLD_IMAGE_LISTS,
       include: {
         vendorSpaceUsers: { where: { user: { isArchived: false } }, include: { user: { select: vendorMemberUserSelect } } },
-        vendorServices: { where: { isArchived: false } },
+        vendorServices: { where: { isArchived: false }, omit: OLD_IMAGE_LISTS },
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
@@ -279,11 +290,13 @@ export const vendorRepository = {
         ...(includeArchived ? {} : { isArchived: false }),
         ...(tenantId ? { tenantId } : {}),
       },
+      omit: OLD_IMAGE_LISTS,
       include: {
         vendorSpaceUsers: { where: { user: { isArchived: false } }, include: { user: { select: vendorMemberUserSelect } } },
         vendorServices: {
           where: { isArchived: false },
-          include: { products: { where: { isArchived: false } } },
+          omit: OLD_IMAGE_LISTS,
+          include: { products: { where: { isArchived: false }, omit: OLD_IMAGE_LISTS } },
         },
       },
     });
@@ -315,7 +328,7 @@ export const vendorRepository = {
   findSpaceRow: (id: string, db: Db = prisma) =>
     db.vendorSpace.findUnique({
       where: { id },
-      select: { id: true, tenantId: true, name: true, isArchived: true, archivedAt: true, imageUrls: true, imagePublicIds: true },
+      select: { id: true, tenantId: true, name: true, isArchived: true, archivedAt: true, imageUrl: true, imagePublicId: true },
     }),
 
   findServiceInSpace: (id: string, vendorSpaceId: string) =>
@@ -395,10 +408,11 @@ export const vendorRepository = {
     return space ? toPublicListing(space) : null;
   },
 
-  createSpace: async (userId: string, data: CreateVendorSpaceDto, images?: VendorImages, db: Db = prisma) => {
+  createSpace: async (userId: string, data: CreateVendorSpaceDto, image?: VendorImage, db: Db = prisma) => {
     const space = await db.vendorSpace.create({
+      omit: OLD_IMAGE_LISTS,
       data: {
-        ...imagesData(images),
+        ...imageData(image),
         name: data.name,
         description: data.description ?? null,
         email: data.email,
@@ -422,11 +436,12 @@ export const vendorRepository = {
     return withPlainCoords(space);
   },
 
-  updateSpace: async (id: string, userId: string, data: UpdateVendorSpaceDto, images?: VendorImages, db: Db = prisma) => {
+  updateSpace: async (id: string, userId: string, data: UpdateVendorSpaceDto, image?: VendorImage, db: Db = prisma) => {
     const space = await db.vendorSpace.update({
       where: { id },
+      omit: OLD_IMAGE_LISTS,
       data: {
-        ...imagesData(images),
+        ...imageData(image),
         ...(data.name !== undefined && { name: data.name }),
         ...(data.description !== undefined && { description: data.description ?? null }),
         ...(data.email !== undefined && { email: data.email }),
@@ -452,6 +467,7 @@ export const vendorRepository = {
   archiveSpace: (id: string, userId: string, now: Date, db: Db = prisma) =>
     db.vendorSpace.update({
       where: { id },
+      omit: OLD_IMAGE_LISTS,
       data: { isArchived: true, archivedAt: now, updatedBy: userId },
     }),
 
@@ -529,7 +545,8 @@ export const vendorRepository = {
   findSpacesForUser: async (actor: VendorAdminActor, state: VendorSpaceState = 'ACTIVE') => {
     const spaces = await prisma.vendorSpace.findMany({
       where: { ...vendorAdminSpaceWhere(actor, true), ...vendorSpaceStateWhere(state) },
-      include: { vendorServices: { where: { isArchived: false } } },
+      omit: OLD_IMAGE_LISTS,
+      include: { vendorServices: { where: { isArchived: false }, omit: OLD_IMAGE_LISTS } },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
     return spaces.map((space) => withCardImage(withPlainCoords(space)));
@@ -544,20 +561,23 @@ export const vendorRepository = {
   findAllServices: (vendorSpaceId: string, includeArchived = false) =>
     prisma.vendorService.findMany({
       where: { vendorSpaceId, ...(includeArchived ? {} : { isArchived: false }) },
-      include: { products: { where: { isArchived: false } } },
+      omit: OLD_IMAGE_LISTS,
+      include: { products: { where: { isArchived: false }, omit: OLD_IMAGE_LISTS } },
       orderBy: { createdAt: 'desc' },
     }),
 
   findServiceById: (id: string, includeArchived = false) =>
     prisma.vendorService.findFirst({
       where: { id, ...(includeArchived ? {} : { isArchived: false }) },
-      include: { products: { where: { isArchived: false } } },
+      omit: OLD_IMAGE_LISTS,
+      include: { products: { where: { isArchived: false }, omit: OLD_IMAGE_LISTS } },
     }),
 
-  createService: (vendorSpaceId: string, userId: string, data: CreateVendorServiceDto, images?: VendorImages, db: Db = prisma) =>
+  createService: (vendorSpaceId: string, userId: string, data: CreateVendorServiceDto, image?: VendorImage, db: Db = prisma) =>
     db.vendorService.create({
+      omit: OLD_IMAGE_LISTS,
       data: {
-        ...imagesData(images),
+        ...imageData(image),
         vendorSpaceId,
         name: data.name,
         category: data.category,
@@ -570,11 +590,12 @@ export const vendorRepository = {
       },
     }),
 
-  updateService: (id: string, userId: string, data: UpdateVendorServiceDto, images?: VendorImages, db: Db = prisma) =>
+  updateService: (id: string, userId: string, data: UpdateVendorServiceDto, image?: VendorImage, db: Db = prisma) =>
     db.vendorService.update({
       where: { id },
+      omit: OLD_IMAGE_LISTS,
       data: {
-        ...imagesData(images),
+        ...imageData(image),
         ...(data.name !== undefined && { name: data.name }),
         ...(data.category !== undefined && { category: data.category }),
         ...(data.description !== undefined && { description: data.description ?? null }),
@@ -587,12 +608,14 @@ export const vendorRepository = {
   archiveService: (id: string, userId: string, now: Date, db: Db = prisma) =>
     db.vendorService.update({
       where: { id },
+      omit: OLD_IMAGE_LISTS,
       data: { isArchived: true, archivedAt: now, updatedBy: userId },
     }),
 
   reactivateService: (id: string, userId: string) =>
     prisma.vendorService.update({
       where: { id },
+      omit: OLD_IMAGE_LISTS,
       data: { isArchived: false, archivedAt: null, updatedBy: userId },
     }),
 
@@ -605,6 +628,7 @@ export const vendorRepository = {
   findAllProducts: async (vendorServiceId: string, includeArchived = false) => {
     const products = await prisma.product.findMany({
       where: { vendorServiceId, ...(includeArchived ? {} : { isArchived: false }) },
+      omit: OLD_IMAGE_LISTS,
       orderBy: { createdAt: 'desc' },
     });
     return products.map(withPlainPrice);
@@ -613,20 +637,21 @@ export const vendorRepository = {
   findProductById: async (id: string, includeArchived = false) => {
     const product = await prisma.product.findFirst({
       where: { id, ...(includeArchived ? {} : { isArchived: false }) },
+      omit: OLD_IMAGE_LISTS,
     });
     return product ? withPlainPrice(product) : null;
   },
 
-  createProduct: async (vendorServiceId: string, userId: string, data: CreateProductDto, images?: VendorImages, db: Db = prisma) => {
+  createProduct: async (vendorServiceId: string, userId: string, data: CreateProductDto, image?: VendorImage, db: Db = prisma) => {
     const product = await db.product.create({
+      omit: OLD_IMAGE_LISTS,
       data: {
+        ...imageData(image),
         vendorServiceId,
         name: data.name,
         description: data.description ?? null,
         price: data.price ?? null,
         currency: data.currency ?? 'ZAR',
-        imageUrls: images?.imageUrls ?? [],
-        imagePublicIds: images?.imagePublicIds ?? [],
         isAvailable: true,
         isArchived: false,
         createdBy: userId,
@@ -636,11 +661,12 @@ export const vendorRepository = {
     return withPlainPrice(product);
   },
 
-  updateProduct: async (id: string, userId: string, data: UpdateProductDto, images?: VendorImages, db: Db = prisma) => {
+  updateProduct: async (id: string, userId: string, data: UpdateProductDto, image?: VendorImage, db: Db = prisma) => {
     const product = await db.product.update({
       where: { id },
+      omit: OLD_IMAGE_LISTS,
       data: {
-        ...imagesData(images),
+        ...imageData(image),
         ...(data.name !== undefined && { name: data.name }),
         ...(data.description !== undefined && { description: data.description ?? null }),
         ...(data.price !== undefined && { price: data.price ?? null }),
@@ -655,24 +681,28 @@ export const vendorRepository = {
   archiveProduct: (id: string, userId: string, now: Date, db: Db = prisma) =>
     db.product.update({
       where: { id },
+      omit: OLD_IMAGE_LISTS,
       data: { isArchived: true, archivedAt: now, updatedBy: userId },
     }),
 
   reactivateProduct: (id: string, userId: string) =>
     prisma.product.update({
       where: { id },
+      omit: OLD_IMAGE_LISTS,
       data: { isArchived: false, archivedAt: null, updatedBy: userId },
     }),
 
   // ── Archived images (storage-retention.service.ts, rule 6) ─────────
   //
   //  What is due: spaces, services and products archived at or before the
-  //  cutoff that still show an image, on themselves or below them (a
-  //  space's services and products go with it). Cleared by the purge, so
-  //  each is found once.
+  //  cutoff that still have an uploaded image (imagePublicId), on
+  //  themselves or below them (a space's services and products go with
+  //  it). Cleared by the purge, so each is found once. The purge requests
+  //  every vendor file of the owner (requestVendorFiles), not only the one
+  //  on the record.
 
   findArchivedWithImages: async (cutoff: Date, take: number) => {
-    const hasImages = { imagePublicIds: { isEmpty: false } };
+    const hasImages = { imagePublicId: { not: null } };
     const archivedBy = { isArchived: true, archivedAt: { lte: cutoff } };
     const [spaces, services, products] = await Promise.all([
       prisma.vendorSpace.findMany({
@@ -705,22 +735,22 @@ export const vendorRepository = {
   // archive, since it was read is left alone). The row stays locked to the
   // end of the transaction, so a restore racing it waits. True when claimed.
   claimArchivedSpaceImages: async (tx: Tx, id: string, archivedAt: Date): Promise<boolean> => {
-    const { count } = await tx.vendorSpace.updateMany({ where: { id, isArchived: true, archivedAt }, data: { imageUrls: [], imagePublicIds: [] } });
+    const { count } = await tx.vendorSpace.updateMany({ where: { id, isArchived: true, archivedAt }, data: NO_IMAGE });
     if (count !== 1) return false;
-    await tx.vendorService.updateMany({ where: { vendorSpaceId: id }, data: { imageUrls: [], imagePublicIds: [] } });
-    await tx.product.updateMany({ where: { vendorService: { vendorSpaceId: id } }, data: { imageUrls: [], imagePublicIds: [] } });
+    await tx.vendorService.updateMany({ where: { vendorSpaceId: id }, data: NO_IMAGE });
+    await tx.product.updateMany({ where: { vendorService: { vendorSpaceId: id } }, data: NO_IMAGE });
     return true;
   },
 
   claimArchivedServiceImages: async (tx: Tx, id: string, archivedAt: Date): Promise<boolean> => {
-    const { count } = await tx.vendorService.updateMany({ where: { id, isArchived: true, archivedAt }, data: { imageUrls: [], imagePublicIds: [] } });
+    const { count } = await tx.vendorService.updateMany({ where: { id, isArchived: true, archivedAt }, data: NO_IMAGE });
     if (count !== 1) return false;
-    await tx.product.updateMany({ where: { vendorServiceId: id }, data: { imageUrls: [], imagePublicIds: [] } });
+    await tx.product.updateMany({ where: { vendorServiceId: id }, data: NO_IMAGE });
     return true;
   },
 
   claimArchivedProductImages: async (tx: Tx, id: string, archivedAt: Date): Promise<boolean> =>
-    (await tx.product.updateMany({ where: { id, isArchived: true, archivedAt }, data: { imageUrls: [], imagePublicIds: [] } })).count === 1,
+    (await tx.product.updateMany({ where: { id, isArchived: true, archivedAt }, data: NO_IMAGE })).count === 1,
 
   withTransaction: <T>(fn: (tx: Tx) => Promise<T>): Promise<T> => prisma.$transaction(fn, { maxWait: 10_000, timeout: 30_000 }),
 };

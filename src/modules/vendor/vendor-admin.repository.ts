@@ -1,6 +1,6 @@
 import { type Prisma } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
-import { vendorMemberUserSelect, vendorSpaceStateWhere, type VendorSpaceState } from './vendor.repository.js';
+import { OLD_IMAGE_LISTS, vendorMemberUserSelect, vendorSpaceStateWhere, type VendorSpaceState } from './vendor.repository.js';
 
 // ─────────────────────────────────────────
 //  THE SUPER ADMIN'S VENDOR READS (Ticket 16, Round 1). Prisma queries
@@ -25,17 +25,19 @@ const spacesWhere = (f: AdminVendorFilters): Prisma.VendorSpaceWhereInput => ({
 });
 
 // What the list shows of a space: never its exact address or coordinates,
-// its users or its public ids (one click away, in the detail).
+// its users or its public id (one click away, in the detail). Its image
+// only as cardImageUrl (vendor-admin.service.ts).
 const LIST_SELECT = {
   id: true,
   name: true,
   email: true,
+  website: true,
   area: true,
   isActive: true,
   isArchived: true,
   isVerified: true,
   archivedAt: true,
-  imageUrls: true,
+  imageUrl: true,
   createdAt: true,
   updatedAt: true,
   tenant: { select: { id: true, name: true } },
@@ -64,12 +66,14 @@ export const vendorAdminRepository = {
   findSpace: (id: string) =>
     prisma.vendorSpace.findUnique({
       where: { id },
+      omit: OLD_IMAGE_LISTS,
       include: {
         tenant: TENANT,
         vendorSpaceUsers: { include: { user: { select: vendorMemberUserSelect } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
         vendorServices: {
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-          include: { products: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] } },
+          omit: OLD_IMAGE_LISTS,
+          include: { products: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], omit: OLD_IMAGE_LISTS } },
         },
       },
     }),
@@ -78,6 +82,7 @@ export const vendorAdminRepository = {
   findServices: (vendorSpaceId: string) =>
     prisma.vendorService.findMany({
       where: { vendorSpaceId },
+      omit: OLD_IMAGE_LISTS,
       include: { _count: { select: { products: { where: { isArchived: false } } } } },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     }),
@@ -88,5 +93,5 @@ export const vendorAdminRepository = {
 
   // A service's products, archived ones included.
   findProducts: (vendorServiceId: string) =>
-    prisma.product.findMany({ where: { vendorServiceId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
+    prisma.product.findMany({ where: { vendorServiceId }, omit: OLD_IMAGE_LISTS, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
 };

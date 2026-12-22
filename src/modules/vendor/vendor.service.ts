@@ -274,8 +274,8 @@ export const vendorService = {
     // lock, where it counts.
     await assertVendorSpaceCreatable(resolvedTenantId);
 
-    // Listing images: accepted first, outside the transaction (Cloudinary).
-    const images = await vendorImagesService.planImages(data, { kind: 'VENDOR_SPACE', tenantId: resolvedTenantId, vendorSpaceId: null }, null);
+    // The listing's image: accepted first, outside the transaction (Cloudinary).
+    const change = await vendorImagesService.planImage(data, { kind: 'VENDOR_SPACE', tenantId: resolvedTenantId, vendorSpaceId: null }, null);
     const now = new Date();
 
     // Under the organisation's vendor-space lock, as restoring takes it, so
@@ -289,10 +289,10 @@ export const vendorService = {
       const space = await vendorRepository.createSpace(
         userId,
         { ...withoutListingFields(data), ...listing, ...(resolvedTenantId !== null && { tenantId: resolvedTenantId }) },
-        images?.images,
+        change?.image,
         tx
       );
-      if (images) await vendorImagesService.applyImages(tx, images, 'VENDOR_SPACE', resolvedTenantId, { vendorSpaceId: space.id }, now);
+      if (change) await vendorImagesService.applyImage(tx, change, 'VENDOR_SPACE', resolvedTenantId, { vendorSpaceId: space.id }, now);
       return space;
     });
   },
@@ -300,11 +300,11 @@ export const vendorService = {
   updateSpace: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: UpdateVendorSpaceDto) => {
     const current = await vendorService.getSpaceById(id, requestingRole, tenantId); // throws 404 if wrong tenant
     const fields = { ...withoutListingFields(data), ...listingFields(data, current) };
-    const images = await vendorImagesService.planImages(data, { kind: 'VENDOR_SPACE', tenantId: current.tenantId, vendorSpaceId: id }, current);
-    if (!images) return vendorRepository.updateSpace(id, userId, fields);
+    const change = await vendorImagesService.planImage(data, { kind: 'VENDOR_SPACE', tenantId: current.tenantId, vendorSpaceId: id }, current);
+    if (!change) return vendorRepository.updateSpace(id, userId, fields);
     return vendorRepository.withTransaction(async (tx) => {
-      const space = await vendorRepository.updateSpace(id, userId, fields, images.images, tx);
-      await vendorImagesService.applyImages(tx, images, 'VENDOR_SPACE', current.tenantId, { vendorSpaceId: id });
+      const space = await vendorRepository.updateSpace(id, userId, fields, change.image, tx);
+      await vendorImagesService.applyImage(tx, change, 'VENDOR_SPACE', current.tenantId, { vendorSpaceId: id });
       return space;
     });
   },
@@ -458,11 +458,11 @@ export const vendorService = {
 
   createService: async (vendorSpaceId: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: CreateVendorServiceDto) => {
     const space = await vendorService.getSpaceById(vendorSpaceId, requestingRole, tenantId);
-    const images = await vendorImagesService.planImages(data, { kind: 'VENDOR_SERVICE', tenantId: space.tenantId, vendorSpaceId, vendorServiceId: null }, null);
-    if (!images) return vendorRepository.createService(vendorSpaceId, userId, data);
+    const change = await vendorImagesService.planImage(data, { kind: 'VENDOR_SERVICE', tenantId: space.tenantId, vendorSpaceId, vendorServiceId: null }, null);
+    if (!change) return vendorRepository.createService(vendorSpaceId, userId, data);
     return vendorRepository.withTransaction(async (tx) => {
-      const service = await vendorRepository.createService(vendorSpaceId, userId, data, images.images, tx);
-      await vendorImagesService.applyImages(tx, images, 'VENDOR_SERVICE', space.tenantId, { vendorSpaceId, vendorServiceId: service.id });
+      const service = await vendorRepository.createService(vendorSpaceId, userId, data, change.image, tx);
+      await vendorImagesService.applyImage(tx, change, 'VENDOR_SERVICE', space.tenantId, { vendorSpaceId, vendorServiceId: service.id });
       return service;
     });
   },
@@ -470,15 +470,15 @@ export const vendorService = {
   updateService: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: UpdateVendorServiceDto, scope?: VendorRouteScope) => {
     const current = await vendorService.getServiceById(id, requestingRole, tenantId, false, scope);
     const ownerTenantId = await spaceTenantId(current.vendorSpaceId);
-    const images = await vendorImagesService.planImages(
+    const change = await vendorImagesService.planImage(
       data,
       { kind: 'VENDOR_SERVICE', tenantId: ownerTenantId, vendorSpaceId: current.vendorSpaceId, vendorServiceId: id },
       current
     );
-    if (!images) return vendorRepository.updateService(id, userId, data);
+    if (!change) return vendorRepository.updateService(id, userId, data);
     return vendorRepository.withTransaction(async (tx) => {
-      const service = await vendorRepository.updateService(id, userId, data, images.images, tx);
-      await vendorImagesService.applyImages(tx, images, 'VENDOR_SERVICE', ownerTenantId, { vendorSpaceId: current.vendorSpaceId, vendorServiceId: id });
+      const service = await vendorRepository.updateService(id, userId, data, change.image, tx);
+      await vendorImagesService.applyImage(tx, change, 'VENDOR_SERVICE', ownerTenantId, { vendorSpaceId: current.vendorSpaceId, vendorServiceId: id });
       return service;
     });
   },
@@ -521,20 +521,20 @@ export const vendorService = {
     return product;
   },
 
-  // A product's images come only from our uploader (imageUrls with their
-  // imagePublicIds); a bare list of links is no longer saved.
+  // A product's image comes only from our uploader (imageUrl with its
+  // imagePublicId); a bare link is not saved.
   createProduct: async (vendorServiceId: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: CreateProductDto, scope?: VendorRouteScope) => {
     const service = await vendorService.getServiceById(vendorServiceId, requestingRole, tenantId, false, scope);
     const ownerTenantId = await spaceTenantId(service.vendorSpaceId);
-    const images = await vendorImagesService.planImages(
+    const change = await vendorImagesService.planImage(
       data,
       { kind: 'VENDOR_PRODUCT', tenantId: ownerTenantId, vendorSpaceId: service.vendorSpaceId, vendorServiceId, productId: null },
       null
     );
-    if (!images) return vendorRepository.createProduct(vendorServiceId, userId, data);
+    if (!change) return vendorRepository.createProduct(vendorServiceId, userId, data);
     return vendorRepository.withTransaction(async (tx) => {
-      const product = await vendorRepository.createProduct(vendorServiceId, userId, data, images.images, tx);
-      await vendorImagesService.applyImages(tx, images, 'VENDOR_PRODUCT', ownerTenantId, { vendorSpaceId: service.vendorSpaceId, vendorServiceId, productId: product.id });
+      const product = await vendorRepository.createProduct(vendorServiceId, userId, data, change.image, tx);
+      await vendorImagesService.applyImage(tx, change, 'VENDOR_PRODUCT', ownerTenantId, { vendorSpaceId: service.vendorSpaceId, vendorServiceId, productId: product.id });
       return product;
     });
   },
@@ -544,11 +544,11 @@ export const vendorService = {
     const service = await vendorService.getServiceById(current.vendorServiceId, requestingRole, tenantId, false, scope);
     const ownerTenantId = await spaceTenantId(service.vendorSpaceId);
     const owner = { vendorSpaceId: service.vendorSpaceId, vendorServiceId: current.vendorServiceId, productId: id };
-    const images = await vendorImagesService.planImages(data, { kind: 'VENDOR_PRODUCT', tenantId: ownerTenantId, ...owner }, current);
-    if (!images) return vendorRepository.updateProduct(id, userId, data);
+    const change = await vendorImagesService.planImage(data, { kind: 'VENDOR_PRODUCT', tenantId: ownerTenantId, ...owner }, current);
+    if (!change) return vendorRepository.updateProduct(id, userId, data);
     return vendorRepository.withTransaction(async (tx) => {
-      const product = await vendorRepository.updateProduct(id, userId, data, images.images, tx);
-      await vendorImagesService.applyImages(tx, images, 'VENDOR_PRODUCT', ownerTenantId, owner);
+      const product = await vendorRepository.updateProduct(id, userId, data, change.image, tx);
+      await vendorImagesService.applyImage(tx, change, 'VENDOR_PRODUCT', ownerTenantId, owner);
       return product;
     });
   },

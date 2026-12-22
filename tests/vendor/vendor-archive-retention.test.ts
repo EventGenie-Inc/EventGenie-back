@@ -68,8 +68,8 @@ const spaceWithImage = async (opts: { archivedAt?: Date } = {}) => {
   const updated = await prisma.vendorSpace.update({
     where: { id: space.id },
     data: {
-      imageUrls: [upload.url],
-      imagePublicIds: [upload.publicId],
+      imageUrl: upload.url,
+      imagePublicId: upload.publicId,
       ...(opts.archivedAt && { isArchived: true, archivedAt: opts.archivedAt }),
     },
   });
@@ -89,7 +89,7 @@ describe('archiving records archivedAt', () => {
     expect(row.isArchived).toBe(true);
     expect(row.archivedAt).not.toBeNull();
     expect(row.archivedAt!.getTime()).toBeGreaterThanOrEqual(before - 1000);
-    expect(row.imagePublicIds).toEqual([saved.publicId]);
+    expect(row.imagePublicId).toBe(saved.publicId);
     expect((await storedFile(saved.publicId)).status).toBe('ATTACHED');
     expect((await storedFile(unsaved.publicId)).deleteRequestedAt).not.toBeNull();
   });
@@ -97,7 +97,7 @@ describe('archiving records archivedAt', () => {
   it('archives a service and a product with archivedAt', async () => {
     const space = await createSpace(org.tenantId, org.admin.id);
     const service = await createService(space.id, org.admin.id);
-    const product = await prisma.product.create({ data: { vendorServiceId: service.id, name: 'Cake', imageUrls: [], createdBy: org.admin.id, updatedBy: org.admin.id } });
+    const product = await prisma.product.create({ data: { vendorServiceId: service.id, name: 'Cake', createdBy: org.admin.id, updatedBy: org.admin.id } });
     const vendor = await createVendor(org.tenantId, [space.id], org.admin.id);
 
     const p = await request(app).delete(`/api/vendors/${space.id}/services/${service.id}/products/${product.id}`).set(headersFor(vendor));
@@ -117,8 +117,8 @@ describe('storage retention, rule 6: archived vendor images 30 days after archiv
     const result = await sweep(now);
     expect(result.vendorImagePurges).toContainEqual({ owner: 'SPACE', id: space.id, requestedCount: 1 });
     const row = await prisma.vendorSpace.findUniqueOrThrow({ where: { id: space.id } });
-    expect(row.imageUrls).toEqual([]);
-    expect(row.imagePublicIds).toEqual([]);
+    expect(row.imageUrl).toBeNull();
+    expect(row.imagePublicId).toBeNull();
     expect(row.isArchived).toBe(true);
     expect((await storedFile(upload.publicId)).deleteRequestedAt).not.toBeNull();
   });
@@ -129,7 +129,7 @@ describe('storage retention, rule 6: archived vendor images 30 days after archiv
 
     const result = await sweep(now);
     expect(result.vendorImagePurges.map((p) => p.id)).not.toContain(space.id);
-    expect((await prisma.vendorSpace.findUniqueOrThrow({ where: { id: space.id } })).imagePublicIds).toEqual([upload.publicId]);
+    expect((await prisma.vendorSpace.findUniqueOrThrow({ where: { id: space.id } })).imagePublicId).toBe(upload.publicId);
     expect((await storedFile(upload.publicId)).status).toBe('ATTACHED');
   });
 
@@ -152,7 +152,7 @@ describe('storage retention, rule 6: archived vendor images 30 days after archiv
     vi.stubEnv('FEATURES_DISABLED', 'storageRetention');
 
     await sweep(now);
-    expect((await prisma.vendorSpace.findUniqueOrThrow({ where: { id: space.id } })).imagePublicIds).toEqual([upload.publicId]);
+    expect((await prisma.vendorSpace.findUniqueOrThrow({ where: { id: space.id } })).imagePublicId).toBe(upload.publicId);
     expect((await storedFile(upload.publicId)).status).toBe('ATTACHED');
   });
 });

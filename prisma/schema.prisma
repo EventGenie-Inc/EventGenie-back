@@ -1332,6 +1332,11 @@ model VendorSpace {
   updatedAt   DateTime @updatedAt
   createdBy   String
   updatedBy   String
+  // Ticket 16, Round 4 (Levy): ONE image, as Event.coverImageUrl. The
+  // lists below are no longer read or written (20261222200000 filled these
+  // from their first item); dropped in a later clean-up.
+  imageUrl        String?
+  imagePublicId   String?
   imageUrls       String[] @default([])
   imagePublicIds  String[] @default([])
   // The public location (vendor admins, Levy 2026-12-14): suburb and city,
@@ -1393,6 +1398,9 @@ model VendorService {
   updatedAt      DateTime       @updatedAt
   createdBy      String
   updatedBy      String
+  // One image (Ticket 16, Round 4); the lists are unused, dropped later.
+  imageUrl       String?
+  imagePublicId  String?
   imageUrls      String[] @default([])
   imagePublicIds String[] @default([])
 
@@ -1411,6 +1419,9 @@ model Product {
   description     String?
   price           Decimal? @db.Decimal(10, 2)
   currency        String   @default("ZAR")
+  // One image (Ticket 16, Round 4); the lists are unused, dropped later.
+  imageUrl        String?
+  imagePublicId   String?
   imageUrls       String[] @default([])
   imagePublicIds  String[] @default([])
   isAvailable     Boolean  @default(true)
