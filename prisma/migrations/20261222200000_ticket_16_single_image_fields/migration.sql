@@ -4,9 +4,19 @@
 --
 -- Additive: imageUrl and imagePublicId (nullable) on VendorSpace,
 -- VendorService and Product, filled from the first item of each list. The
--- old list columns (imageUrls, imagePublicIds) stay, unused by the code, to
--- be dropped in a later clean-up with maxGuestsPerEvent and the priority
--- columns.
+-- columns are added only where missing: dev already has them on VendorSpace
+-- and Product (added by hand, text, with data in them; Levy, 2026-12-22).
+--
+-- EXISTING SINGLE VALUES WIN (Levy, 2026-12-22): a row whose imageUrl or
+-- imagePublicId is already set is never overwritten; only a row with both
+-- empty is filled from its lists. Whatever is in a row's lists that isn't
+-- its single image is an extra, retired below, even when the single image
+-- differs from the lists. A single imagePublicId with no StoredFile row is
+-- left as it is: nothing is created or deleted for it.
+--
+-- The old list columns (imageUrls, imagePublicIds) stay, unused by the
+-- code, to be dropped in a later clean-up with maxGuestsPerEvent and the
+-- priority columns.
 --
 -- The first public id is taken only when the two lists are the same length,
 -- so a URL is never paired with another image's id: an older product whose
@@ -25,27 +35,29 @@
 -- retirement land together.
 
 -- AlterTable
-ALTER TABLE "VendorSpace" ADD COLUMN "imageUrl" TEXT, ADD COLUMN "imagePublicId" TEXT;
-ALTER TABLE "VendorService" ADD COLUMN "imageUrl" TEXT, ADD COLUMN "imagePublicId" TEXT;
-ALTER TABLE "Product" ADD COLUMN "imageUrl" TEXT, ADD COLUMN "imagePublicId" TEXT;
+ALTER TABLE "VendorSpace" ADD COLUMN IF NOT EXISTS "imageUrl" TEXT, ADD COLUMN IF NOT EXISTS "imagePublicId" TEXT;
+ALTER TABLE "VendorService" ADD COLUMN IF NOT EXISTS "imageUrl" TEXT, ADD COLUMN IF NOT EXISTS "imagePublicId" TEXT;
+ALTER TABLE "Product" ADD COLUMN IF NOT EXISTS "imageUrl" TEXT, ADD COLUMN IF NOT EXISTS "imagePublicId" TEXT;
 
--- Backfill: the first item of each list.
+-- Backfill: the first item of each list, only where no single image is set.
 UPDATE "VendorSpace"
 SET "imageUrl" = "imageUrls"[1],
     "imagePublicId" = CASE WHEN cardinality("imageUrls") = cardinality("imagePublicIds") THEN "imagePublicIds"[1] END
-WHERE cardinality("imageUrls") > 0;
+WHERE cardinality("imageUrls") > 0 AND "imageUrl" IS NULL AND "imagePublicId" IS NULL;
 
 UPDATE "VendorService"
 SET "imageUrl" = "imageUrls"[1],
     "imagePublicId" = CASE WHEN cardinality("imageUrls") = cardinality("imagePublicIds") THEN "imagePublicIds"[1] END
-WHERE cardinality("imageUrls") > 0;
+WHERE cardinality("imageUrls") > 0 AND "imageUrl" IS NULL AND "imagePublicId" IS NULL;
 
 UPDATE "Product"
 SET "imageUrl" = "imageUrls"[1],
     "imagePublicId" = CASE WHEN cardinality("imageUrls") = cardinality("imagePublicIds") THEN "imagePublicIds"[1] END
-WHERE cardinality("imageUrls") > 0;
+WHERE cardinality("imageUrls") > 0 AND "imageUrl" IS NULL AND "imagePublicId" IS NULL;
 
--- Retire every other image's file.
+-- Retire every other image's file: everything in the lists but the row's
+-- single image. Never a file some record's single image is (its public id,
+-- or the public id inside its URL: a hand-set imageUrl with no public id).
 WITH extras AS (
   SELECT 'VENDOR_SPACE'::"StoredFileKind" AS kind, s."tenantId" AS tenant_id, s."id" AS space_id, p.public_id
   FROM "VendorSpace" s
@@ -78,4 +90,7 @@ WHERE f."publicId" = e.public_id
   AND f."status" IN ('SIGNED', 'UPLOADED', 'ATTACHED')
   AND NOT EXISTS (SELECT 1 FROM "VendorSpace" k WHERE k."imagePublicId" = f."publicId")
   AND NOT EXISTS (SELECT 1 FROM "VendorService" k WHERE k."imagePublicId" = f."publicId")
-  AND NOT EXISTS (SELECT 1 FROM "Product" k WHERE k."imagePublicId" = f."publicId");
+  AND NOT EXISTS (SELECT 1 FROM "Product" k WHERE k."imagePublicId" = f."publicId")
+  AND NOT EXISTS (SELECT 1 FROM "VendorSpace" k WHERE strpos(k."imageUrl", f."publicId") > 0)
+  AND NOT EXISTS (SELECT 1 FROM "VendorService" k WHERE strpos(k."imageUrl", f."publicId") > 0)
+  AND NOT EXISTS (SELECT 1 FROM "Product" k WHERE strpos(k."imageUrl", f."publicId") > 0);

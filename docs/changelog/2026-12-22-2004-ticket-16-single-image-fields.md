@@ -346,10 +346,110 @@ known `tests/auth/db-guard.test.ts` pair (`DATABASE_URL` unset locally).
   products have `imageUrl`/`imagePublicId` instead of the lists.
 - `VENDOR_MEDIA_TOO_MANY` no longer exists.
 
+## Follow-up: dev's hand-added single columns (2026-12-22)
+
+Levy found that dev already has `imageUrl` and `imagePublicId` (text) on
+`VendorSpace` and `Product`, added by hand with data in them: VendorSpace
+7 rows, 2 with `imageUrl` set; Product 4 rows, all 4 with `imageUrl` set.
+`VendorService` has neither column. Production has no vendor data (ignored).
+As first written, the migration would have failed on dev (`ADD COLUMN` of
+an existing column) and its backfill would have overwritten those values.
+
+**Decisions (Levy, 2026-12-22)**, added to decisions 1 to 9, replacing none:
+
+10. **Existing single values win**: a row whose `imageUrl` or
+    `imagePublicId` is already set is never overwritten; only a row with
+    both empty is filled from its lists.
+11. **A row whose single image differs from its lists**: everything in the
+    lists that isn't the single image is an extra and is retired. The file
+    the single field points to is never retired (matched by its public id,
+    or by the public id inside its URL, for a hand-set link with no public
+    id).
+12. **A single `imagePublicId` with no StoredFile row** is left alone:
+    nothing is created or deleted for it. It is listed for Levy to decide
+    (see the query: `single_has_stored_file = false`).
+
+**Changes.** The migration: `ADD COLUMN IF NOT EXISTS` (checked: the three
+statements succeed where the columns already exist and change nothing);
+each backfill `UPDATE` only where `imageUrl` and `imagePublicId` are
+both null; the retirement also skips any file whose public id appears
+inside some record's `imageUrl`. No StoredFile row is ever inserted. The
+code is unchanged.
+
+**For Levy, on dev, before deploying (read-only).** The first query
+compares, per row, the existing single image with the first list item
+(`same`, `different`, `list empty`, or `single empty`, which the
+migration fills) and says whether the single public id has a StoredFile
+row and its status. The second lists what the migration will retire: each
+list image, whether it is the row's single image (kept), and its file's
+status (only SIGNED, UPLOADED or ATTACHED files are requested).
+
+```sql
+-- Read-only, for dev BEFORE the Round 4 migration (VendorSpace and Product only:
+-- dev's VendorService has no single columns yet). Per row: the existing single
+-- image against the first list item, and the single public id's StoredFile.
+SELECT r.model, r.id,
+       r."imageUrl", r."imagePublicId",
+       r."imageUrls"[1]       AS first_list_url,
+       r."imagePublicIds"[1]  AS first_list_public_id,
+       coalesce(cardinality(r."imageUrls"), 0) AS list_count,
+       CASE
+         WHEN coalesce(cardinality(r."imageUrls"), 0) = 0 THEN 'list empty'
+         WHEN r."imageUrl" IS NULL AND r."imagePublicId" IS NULL THEN 'single empty (filled from the list)'
+         WHEN r."imageUrl" IS NOT DISTINCT FROM r."imageUrls"[1]
+          AND r."imagePublicId" IS NOT DISTINCT FROM r."imagePublicIds"[1] THEN 'same'
+         ELSE 'different'
+       END AS single_vs_first,
+       CASE WHEN r."imagePublicId" IS NULL THEN NULL ELSE f."id" IS NOT NULL END AS single_has_stored_file,
+       f."status" AS single_file_status
+FROM (
+  SELECT 'VendorSpace' AS model, "id", "imageUrl", "imagePublicId", "imageUrls", "imagePublicIds" FROM "VendorSpace"
+  UNION ALL
+  SELECT 'Product', "id", "imageUrl", "imagePublicId", "imageUrls", "imagePublicIds" FROM "Product"
+) r
+LEFT JOIN "StoredFile" f ON f."publicId" = r."imagePublicId"
+ORDER BY r.model, r.id;
+
+-- Read-only: what the migration will retire on dev, per list image. A list
+-- image is kept when it is the row's single image (its public id, or inside
+-- its URL); otherwise its StoredFile, if it has one and it is still kept, is
+-- requested for deletion.
+SELECT r.model, r.id, l.public_id, l.ord AS position,
+       (l.public_id IS NOT DISTINCT FROM r."imagePublicId" OR strpos(coalesce(r."imageUrl", ''), l.public_id) > 0) AS is_single_image,
+       f."status" AS file_status
+FROM (
+  SELECT 'VendorSpace' AS model, "id", "imageUrl", "imagePublicId", "imagePublicIds" FROM "VendorSpace"
+  UNION ALL
+  SELECT 'Product', "id", "imageUrl", "imagePublicId", "imagePublicIds" FROM "Product"
+) r
+CROSS JOIN LATERAL unnest(r."imagePublicIds") WITH ORDINALITY AS l(public_id, ord)
+LEFT JOIN "StoredFile" f ON f."publicId" = l.public_id
+ORDER BY r.model, r.id, l.ord;
+```
+
+**Single public ids with no StoredFile row on dev: not known from here**
+(no access to dev). The first query's `single_has_stored_file = false`
+rows are the list; nothing in the migration touches them.
+
+**Tests.** `ticket-16-single-image-backfill.test.ts` gains "keeps an
+existing single image that differs from its lists, and retires the list
+images": a space whose single image (its own file) differs from its two
+list images keeps it, its file stays ATTACHED and both list files are
+DELETE_REQUESTED; a product with a hand-set `imageUrl` only, equal to its
+second list image, keeps it (public id still null) and that file stays
+ATTACHED while the first list image is retired; a space whose single
+public id has no StoredFile row keeps it, gets no row created, and its list
+image is retired. Three more mutations, all caught: the space backfill
+overwriting a single image; the product backfill overwriting one; the
+"public id inside a single image's URL" guard dropped. `db:check-drift`:
+no drift. Vendor and storage suites: 153 passed. The full suite was not
+rerun: only the migration's SQL and one test changed, no application code.
+
 ## Open items / next
 
-- Levy: run the two audit queries on dev and production **before**
-  deploying, and fill the table above.
+- Levy: run the two audit queries and the two follow-up queries on dev
+  **before** deploying (production has no vendor data), and decide on any
+  single public id with no StoredFile row.
 - Deploy with the frontend change (decision 3).
 - The later clean-up: drop `imageUrls` and `imagePublicIds` from the three
   tables, with `maxGuestsPerEvent` and the priority columns.

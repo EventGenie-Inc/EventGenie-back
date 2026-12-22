@@ -68,6 +68,19 @@ const savedFile = async (
   return upload;
 };
 
+// The migration's data statements, then fn, in one transaction rolled back
+// at the end (fn's own failures still fail the test).
+const inRolledBackRun = async (fn: (tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0]) => Promise<void>) => {
+  const outcome = await prisma
+    .$transaction(async (tx) => {
+      for (const statement of dataStatements()) await tx.$executeRawUnsafe(statement);
+      await fn(tx);
+      throw ROLLBACK;
+    }, { timeout: 60_000 })
+    .catch((err: unknown) => err);
+  expect(outcome).toBe(ROLLBACK);
+};
+
 describe('the single image migration (Ticket 16, Round 4)', () => {
   it('takes the first image of each list, and retires the files of the images beyond it', async () => {
     const admin = org.admin.id;
@@ -147,5 +160,58 @@ describe('the single image migration (Ticket 16, Round 4)', () => {
     // Rolled back: the shared database is as it was.
     expect((await prisma.vendorSpace.findUniqueOrThrow({ where: { id: space.id } })).imageUrl).toBeNull();
     expect((await prisma.storedFile.findUniqueOrThrow({ where: { publicId: s[1]!.publicId } })).status).toBe('ATTACHED');
+  });
+
+  // Dev (Levy, 2026-12-22): VendorSpace and Product already had the single
+  // columns, added by hand, with data. Existing single values win; whatever
+  // the lists hold that isn't the single image is retired; the single
+  // image's own file never is; a single public id with no StoredFile row
+  // gets nothing created or deleted.
+  it('keeps an existing single image that differs from its lists, and retires the list images', async () => {
+    const admin = org.admin.id;
+    const space = await createSpace(org.tenantId, admin);
+    const single = await savedFile('VENDOR_SPACE', org.tenantId, { vendorSpaceId: space.id }, admin);
+    const listed = await Promise.all([1, 2].map(() => savedFile('VENDOR_SPACE', org.tenantId, { vendorSpaceId: space.id }, admin)));
+    await prisma.vendorSpace.update({
+      where: { id: space.id },
+      data: { imageUrl: single.url, imagePublicId: single.publicId, imageUrls: listed.map((u) => u.url), imagePublicIds: listed.map((u) => u.publicId) },
+    });
+
+    // A hand-set link only (no public id) that is one of its list images:
+    // that image's file is the single image's, so it stays.
+    const service = await createService(space.id, admin);
+    const product = await prisma.product.create({ data: { vendorServiceId: service.id, name: 'Cake', createdBy: admin, updatedBy: admin } });
+    const q = await Promise.all([1, 2].map(() => savedFile('VENDOR_PRODUCT', org.tenantId, { vendorSpaceId: space.id, vendorServiceId: service.id, productId: product.id }, admin)));
+    await prisma.product.update({
+      where: { id: product.id },
+      data: { imageUrl: q[1]!.url, imageUrls: q.map((u) => u.url), imagePublicIds: q.map((u) => u.publicId) },
+    });
+
+    // A single public id with no StoredFile row.
+    const orphanId = `test/t/no-stored-file-${space.id}`;
+    const orphanSpace = await createSpace(org.tenantId, admin);
+    const orphanListed = await savedFile('VENDOR_SPACE', org.tenantId, { vendorSpaceId: orphanSpace.id }, admin);
+    await prisma.vendorSpace.update({
+      where: { id: orphanSpace.id },
+      data: { imageUrl: `https://res.cloudinary.com/x/image/upload/v1/${orphanId}.jpg`, imagePublicId: orphanId, imageUrls: [orphanListed.url], imagePublicIds: [orphanListed.publicId] },
+    });
+
+    await inRolledBackRun(async (tx) => {
+      const status = async (publicId: string) => (await tx.storedFile.findUniqueOrThrow({ where: { publicId } })).status;
+
+      // Never overwritten.
+      expect(await tx.vendorSpace.findUniqueOrThrow({ where: { id: space.id }, select: { imageUrl: true, imagePublicId: true } }))
+        .toEqual({ imageUrl: single.url, imagePublicId: single.publicId });
+      expect(await tx.product.findUniqueOrThrow({ where: { id: product.id }, select: { imageUrl: true, imagePublicId: true } }))
+        .toEqual({ imageUrl: q[1]!.url, imagePublicId: null });
+      expect(await tx.vendorSpace.findUniqueOrThrow({ where: { id: orphanSpace.id }, select: { imagePublicId: true } })).toEqual({ imagePublicId: orphanId });
+
+      // The single images' files kept; everything else in the lists retired.
+      expect(await status(single.publicId)).toBe('ATTACHED');
+      expect(await status(q[1]!.publicId)).toBe('ATTACHED');
+      for (const extra of [listed[0]!, listed[1]!, q[0]!, orphanListed]) expect(await status(extra.publicId), extra.publicId).toBe('DELETE_REQUESTED');
+      // Nothing created for the single public id with no row.
+      expect(await tx.storedFile.count({ where: { publicId: orphanId } })).toBe(0);
+    });
   });
 });
