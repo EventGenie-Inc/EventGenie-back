@@ -22,7 +22,8 @@ import {
 //  FREE PILOT — features that were tied to a tier by name in code are now
 //  SubscriptionTierConfig settings a SUPER_ADMIN can switch on for any
 //  tier, the free one included: public events, paid ticketing, custom RSVP
-//  questions, and vendor priority placement. Each one is switched here on
+//  questions (vendor priority placement was one, until Ticket 16 Round 1
+//  removed it: see the test below). Each one is switched here on
 //  FREE and shown to change access. A tier with no config row keeps the
 //  old in-code rule.
 //
@@ -35,6 +36,8 @@ import {
 const TIERS: SubscriptionTier[] = ['FREE', 'CELEBRATE', 'ELEVATE'];
 let savedConfigs: SubscriptionTierConfig[] = [];
 
+// vendorPriorityPlacement: only its column is left (Ticket 16, Round 1), set
+// here straight on the row to show it no longer does anything.
 const setFree = (values: Partial<Record<'publicEventsEnabled' | 'paidTicketingEnabled' | 'customRsvpFieldsEnabled' | 'vendorPriorityPlacement', boolean>>) =>
   prisma.subscriptionTierConfig.upsert({
     where: { tier: 'FREE' },
@@ -126,17 +129,13 @@ describe('each new tier setting changes access', () => {
     expect(await statusOf(() => assertEventUpdatable(event(), { hasCustomRsvpFields: true }))).toBe('ok');
   }, 30000);
 
-  it('vendorPriorityPlacement: a FREE tenant’s vendor space ranks as priority only while FREE has it', async () => {
+  it('vendorPriorityPlacement is gone (Ticket 16): its column switched on changes nothing a search returns', async () => {
     const space = await createTestVendorSpace(tenantId, userId);
     try {
-      const isPriority = async () => {
-        const spaces = await vendorService.getBrowseVendors(null);
-        return spaces.find((s) => s.id === space.id)?.isPriority;
-      };
-      await setFree({ vendorPriorityPlacement: false });
-      expect(await isPriority()).toBe(false);
+      const listing = async () => (await vendorService.getBrowseVendors(null)).find((s) => s.id === space.id);
       await setFree({ vendorPriorityPlacement: true });
-      expect(await isPriority()).toBe(true);
+      expect(await listing()).toBeDefined();
+      expect(await listing()).not.toHaveProperty('isPriority');
     } finally {
       await deleteTestVendorSpace(space.id);
     }
@@ -175,8 +174,8 @@ describe('the super admin tier screen reads and writes the settings', () => {
         customRsvpFieldsEnabled: true,
         publicEventsEnabled: false,
         paidTicketingEnabled: false,
-        vendorPriorityPlacement: false,
       });
+      expect(res.body.data).not.toHaveProperty('vendorPriorityPlacement');
 
       const bad = await request(app)
         .put('/api/subscription-tiers/FREE')

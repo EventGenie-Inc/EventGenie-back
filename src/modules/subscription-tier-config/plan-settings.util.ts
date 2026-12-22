@@ -45,7 +45,7 @@ export interface PlanSettings {
   publicEventsEnabled?: boolean;
   paidTicketingEnabled?: boolean;
   customRsvpFieldsEnabled: boolean;
-  vendorPriorityPlacement?: boolean;
+  // vendorPriorityPlacement: gone (Ticket 16, Round 1).
   // QR check-in at the door (qrCheckIn). The guest-list check-in never
   // depends on it.
   qrCheckInEnabled?: boolean;
@@ -71,7 +71,6 @@ type FeatureSettingKey =
   | 'smsEnabled'
   | 'maxVendorSpaces'
   | 'vendorMarketplace'
-  | 'vendorPriorityPlacement'
   | 'publicEventsEnabled'
   | 'paidTicketingEnabled'
   | 'maxDocumentBytesPerEvent'
@@ -88,7 +87,6 @@ const SETTING_FEATURE: Record<FeatureSettingKey, FeatureName> = {
   smsEnabled: 'sms',
   maxVendorSpaces: 'vendors',
   vendorMarketplace: 'vendors',
-  vendorPriorityPlacement: 'vendors',
   publicEventsEnabled: 'publicEvents',
   paidTicketingEnabled: 'ticketing',
   maxDocumentBytesPerEvent: 'documentFields',
@@ -118,7 +116,6 @@ export const planSettingsFromValues = (values: PlanValues): PlanSettings => {
     publicEventsEnabled: values.publicEventsEnabled,
     paidTicketingEnabled: values.paidTicketingEnabled,
     customRsvpFieldsEnabled: values.customRsvpFieldsEnabled,
-    vendorPriorityPlacement: values.vendorPriorityPlacement,
     qrCheckInEnabled: values.qrCheckInEnabled,
     invitationDesignsEnabled: values.invitationDesignsEnabled,
     eventCalendarEnabled: values.eventCalendarEnabled,

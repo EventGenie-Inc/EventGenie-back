@@ -1,4 +1,4 @@
-import { vendorRepository } from './vendor.repository.js';
+import { vendorRepository, type VendorSpaceState } from './vendor.repository.js';
 import { userRepository } from '../user/user.repository.js';
 import { eventService } from '../event/event.service.js';
 import { assertVendorSpaceCreatable, assertVendorMarketplaceAccessible, assertEventVendorMarketplaceAccessible } from './vendor-tier-enforcement.util.js';
@@ -13,7 +13,6 @@ import {
 } from './vendor.types.js';
 import { type PlatformRole } from '@prisma/client';
 import { resolveTenantScope, isTenantScopeEmptyForList } from '../../shared/utils/tenant-scope.util.js';
-import { plansWithCapability } from '../subscription-tier-config/effective-plan.util.js';
 import { assertNotInternalTenant } from '../tenant/internal-tenant.util.js';
 import { vendorImagesService } from './vendor-images.service.js';
 import { deriveVendorArea, parseListingSwitch, parseVendorArea, parseVendorWebsite } from './vendor-area.util.js';
@@ -34,10 +33,6 @@ export interface VendorRouteScope {
 // space's (null for a platform-level space, which can't hold images).
 const spaceTenantId = async (vendorSpaceId: string): Promise<string | null> =>
   (await vendorRepository.findSpaceRow(vendorSpaceId))?.tenantId ?? null;
-
-// The tiers whose vendor spaces rank first in discovery: a tier setting
-// (vendorPriorityPlacement), read once per search.
-const priorityPlans = () => plansWithCapability('vendorPriorityPlacement');
 
 // ─────────────────────────────────────────
 //  VENDOR SERVICE
@@ -115,19 +110,21 @@ export const vendorService = {
   // A vendor admin gets only the spaces they are linked to in their own
   // organisation (the vendor admin rule, vendor.repository.ts), not every
   // space of it.
-  getAllSpaces: (requestingRole: PlatformRole, tenantId: string | null, includeArchived = false, userId?: string) => {
-    if (requestingRole === 'SUPER_ADMIN') return vendorRepository.findAllSpaces(undefined, includeArchived);
+  // state: the list's filter (Ticket 16; vendor.repository.ts's
+  // vendorSpaceStateWhere), ACTIVE (not archived) by default.
+  getAllSpaces: (requestingRole: PlatformRole, tenantId: string | null, state: VendorSpaceState = 'ACTIVE', userId?: string) => {
+    if (requestingRole === 'SUPER_ADMIN') return vendorRepository.findAllSpaces(undefined, state);
     if (requestingRole === 'EVENT_VENDOR') {
-      return userId ? vendorRepository.findSpacesForUser({ id: userId, tenantId }, includeArchived) : Promise.resolve([]);
+      return userId ? vendorRepository.findSpacesForUser({ id: userId, tenantId }, state) : Promise.resolve([]);
     }
     if (isTenantScopeEmptyForList(requestingRole, tenantId)) return Promise.resolve([]);
-    return vendorRepository.findAllSpaces(tenantId ?? undefined, includeArchived);
+    return vendorRepository.findAllSpaces(tenantId ?? undefined, state);
   },
 
-  // includeArchived is true only for the restore flow below (and a
-  // tenant admin explicitly browsing their own archived spaces via
-  // getAllSpaces) — every other call site relies on the default so an
-  // archived space stays a 404, cross-tenant-access included.
+  // includeArchived is never true here today: every caller relies on the
+  // default so an archived space stays a 404, cross-tenant access included
+  // (a tenant sees its archived spaces only in the list; a super admin
+  // restores one through vendor-admin.service.ts).
   //
   // Unchanged for every role, including EVENT_VENDOR — this is the
   // shared gate every write and every service/product lookup below
@@ -182,20 +179,18 @@ export const vendorService = {
     // a FREE tenant is blocked from the marketplace both as a vendor
     // (assertVendorSpaceCreatable) and as a searcher (here).
     await assertVendorMarketplaceAccessible(requestingTenantId);
-    return vendorRepository.findSpacesNearLocation(latitude, longitude, await priorityPlans(), radiusKm);
+    return vendorRepository.findSpacesNearLocation(latitude, longitude, radiusKm);
   },
 
   // ─────────────────────────────────────────
   //  GENERAL BROWSE — the third discovery surface. Cross-tenant, same
   //  gate as findNearbyVendors, but no location filter at all — "show
-  //  me the whole marketplace." isPriority is present here too, same as
-  //  the other two; a vendor being priority in nearby search but not in
-  //  browse (or vice versa) would be worse than no priority feature at
-  //  all.
+  //  me the whole marketplace", by name. (Priority placement is gone,
+  //  Ticket 16 Round 1: there is no ranking rule yet.)
   // ─────────────────────────────────────────
   getBrowseVendors: async (requestingTenantId: string | null) => {
     await assertVendorMarketplaceAccessible(requestingTenantId);
-    return vendorRepository.findSpacesForBrowse(await priorityPlans());
+    return vendorRepository.findSpacesForBrowse();
   },
 
   // ─────────────────────────────────────────
@@ -206,7 +201,7 @@ export const vendorService = {
   // ─────────────────────────────────────────
   getPublicVendor: async (id: string, requestingTenantId: string | null) => {
     await assertVendorMarketplaceAccessible(requestingTenantId);
-    const space = await vendorRepository.findPublicSpaceById(id, await priorityPlans());
+    const space = await vendorRepository.findPublicSpaceById(id);
     if (!space) throw new HttpError(404, 'Vendor space not found');
     return space;
   },
@@ -253,7 +248,7 @@ export const vendorService = {
     }
     const { latitude, longitude } = firstDay;
 
-    return vendorRepository.findSpacesNearLocation(latitude, longitude, await priorityPlans(), radiusKm);
+    return vendorRepository.findSpacesNearLocation(latitude, longitude, radiusKm);
   },
 
   createSpace: async (
@@ -316,8 +311,9 @@ export const vendorService = {
 
   // Archived, with archivedAt: its images go 30 days later (storage
   // retention, rule 6) unless it is restored first; its unsaved uploads go
-  // now. Restoring is a request a super admin decides, or a super admin's
-  // own restore (vendor-restore.service.ts).
+  // now. No email and no notification (Ticket 16): an organisation that
+  // wants it back asks support, and a super admin restores it
+  // (vendor-admin.service.ts).
   archiveSpace: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null) => {
     await vendorService.getSpaceById(id, requestingRole, tenantId);
     const now = new Date();

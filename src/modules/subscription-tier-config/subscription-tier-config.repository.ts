@@ -10,13 +10,18 @@ import { type SubscriptionTier, type SubscriptionTierConfig } from '@prisma/clie
 // dragDropBuilder, a setting nothing ever used, is left out (its column
 // stays until the design clean-up migration drops it). So is
 // maxGuestsPerEvent (Ticket 14, Round 7: it limits nothing; never returned
-// or written; its column is dropped after go-live).
-export type TierConfigRow = Omit<SubscriptionTierConfig, 'maxMemoryHubBytesPerEvent' | 'maxDocumentBytesPerEvent' | 'dragDropBuilder' | 'maxGuestsPerEvent'> & {
+// or written; its column is dropped after go-live), and
+// vendorPriorityPlacement (Ticket 16, Round 1: no prioritisation rule yet;
+// the same, its column dropped later).
+export type TierConfigRow = Omit<
+  SubscriptionTierConfig,
+  'maxMemoryHubBytesPerEvent' | 'maxDocumentBytesPerEvent' | 'dragDropBuilder' | 'maxGuestsPerEvent' | 'vendorPriorityPlacement'
+> & {
   maxMemoryHubBytesPerEvent: number | null;
   maxDocumentBytesPerEvent: number | null;
 };
 
-const toPlain = ({ dragDropBuilder: _unused, maxGuestsPerEvent: _gone, ...row }: SubscriptionTierConfig): TierConfigRow => ({
+const toPlain = ({ dragDropBuilder: _unused, maxGuestsPerEvent: _gone, vendorPriorityPlacement: _noRule, ...row }: SubscriptionTierConfig): TierConfigRow => ({
   ...row,
   maxMemoryHubBytesPerEvent: row.maxMemoryHubBytesPerEvent === null ? null : Number(row.maxMemoryHubBytesPerEvent),
   maxDocumentBytesPerEvent: row.maxDocumentBytesPerEvent === null ? null : Number(row.maxDocumentBytesPerEvent),
@@ -61,7 +66,6 @@ export const subscriptionTierConfigRepository = {
         publicEventsEnabled: data.publicEventsEnabled ?? false,
         paidTicketingEnabled: data.paidTicketingEnabled ?? false,
         customRsvpFieldsEnabled: data.customRsvpFieldsEnabled ?? false,
-        vendorPriorityPlacement: data.vendorPriorityPlacement ?? false,
         qrCheckInEnabled: data.qrCheckInEnabled ?? true,
         invitationDesignsEnabled: data.invitationDesignsEnabled ?? false,
         eventCalendarEnabled: data.eventCalendarEnabled ?? false,
@@ -91,7 +95,6 @@ export const subscriptionTierConfigRepository = {
         ...(data.publicEventsEnabled !== undefined && { publicEventsEnabled: data.publicEventsEnabled }),
         ...(data.paidTicketingEnabled !== undefined && { paidTicketingEnabled: data.paidTicketingEnabled }),
         ...(data.customRsvpFieldsEnabled !== undefined && { customRsvpFieldsEnabled: data.customRsvpFieldsEnabled }),
-        ...(data.vendorPriorityPlacement !== undefined && { vendorPriorityPlacement: data.vendorPriorityPlacement }),
         ...(data.qrCheckInEnabled !== undefined && { qrCheckInEnabled: data.qrCheckInEnabled }),
         ...(data.invitationDesignsEnabled !== undefined && { invitationDesignsEnabled: data.invitationDesignsEnabled }),
         ...(data.eventCalendarEnabled !== undefined && { eventCalendarEnabled: data.eventCalendarEnabled }),

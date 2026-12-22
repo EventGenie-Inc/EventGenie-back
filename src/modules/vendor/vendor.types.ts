@@ -106,16 +106,7 @@ export const VENDOR_ERROR_CODES = {
   MEDIA_TOO_MANY: 'VENDOR_MEDIA_TOO_MANY',
   // 422, an image over VENDOR_MEDIA_MAX_BYTES (requested for deletion).
   MEDIA_TOO_LARGE: 'VENDOR_MEDIA_TOO_LARGE',
-  // 422, a restore request's or a decision's text.
-  RESTORE_REQUEST_INVALID: 'VENDOR_RESTORE_REQUEST_INVALID',
-  // 404, no such restore request (or no pending one to cancel).
-  RESTORE_REQUEST_NOT_FOUND: 'VENDOR_RESTORE_REQUEST_NOT_FOUND',
-  // 409, approving or rejecting a request already decided or cancelled.
-  RESTORE_REQUEST_ALREADY_RESOLVED: 'VENDOR_RESTORE_REQUEST_ALREADY_RESOLVED',
   // 403, inviting a vendor admin (or resending the invitation) on a plan
   // without the vendor marketplace; the shared plan wording.
   MARKETPLACE_UNAVAILABLE: 'VENDOR_MARKETPLACE_UNAVAILABLE',
 } as const;
-
-// A restore request's message, a rejection's reason, an approval's note.
-export const RESTORE_REQUEST_TEXT_MAX_LENGTH = 500;

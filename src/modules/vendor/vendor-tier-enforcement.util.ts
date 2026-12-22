@@ -61,7 +61,7 @@ const marketplaceRefusal = (plan: ResolvedPlan, toDoWhat: string, code?: string)
     code
   );
 
-type SpaceAction = 'create' | 'restore' | 'restoreForOrganisation';
+type SpaceAction = 'create' | 'restore';
 
 const limitRefusal = (plan: ResolvedPlan, limit: number, action: SpaceAction): HttpError => {
   const what = `${limit} active vendor space(s)`;
@@ -71,17 +71,12 @@ const limitRefusal = (plan: ResolvedPlan, limit: number, action: SpaceAction): H
           `The ${plan.name} plan allows a maximum of ${what}. Archive an existing space or upgrade your plan to add another.`,
           launchLimitMessage(`You've reached the limit of ${what}`, 'Archive a space you no longer need'),
         ]
-      : action === 'restore'
-        ? [
-            `The ${plan.name} plan allows a maximum of ${what}. Archive another space or upgrade your plan to restore this one.`,
-            launchLimitMessage(`You've reached the limit of ${what}`, 'Archive another space to restore this one'),
-          ]
-        : // A super admin restoring it (approving a request, or directly), as
-          // an archived event's restore is worded (assertEventRestorable).
-          [
-            `This organisation's ${plan.name} plan allows a maximum of ${what}. Archive another of its spaces, then restore this one.`,
-            `This organisation has reached its limit of ${what} during its free trial. Archive another of its spaces, then restore this one.`,
-          ];
+      : // A super admin restoring it (the only way back since Ticket 16), as
+        // an archived event's restore is worded (assertEventRestorable).
+        [
+          `This organisation's ${plan.name} plan allows a maximum of ${what}. Archive another of its spaces, then restore this one.`,
+          `This organisation has reached its limit of ${what} during its free trial. Archive another of its spaces, then restore this one.`,
+        ];
   return new HttpError(403, tierRefusalMessage(planMessage, launchMessage, plan), VENDOR_ERROR_CODES.SPACE_LIMIT_REACHED);
 };
 
@@ -120,24 +115,22 @@ const assertVendorSpaceAvailable = async (tenantId: string | null, action: Space
 export const assertVendorSpaceCreatable = (tenantId: string | null, db?: Db): Promise<void> =>
   assertVendorSpaceAvailable(tenantId, 'create', db);
 
-// Before restoring an archived space, in its transaction: when a tenant
-// user asks (the request, worded for them) and when a super admin restores
-// it (approving the request, or directly: worded for the organisation).
-export const assertVendorSpaceRestorable = (tenantId: string | null, audience: 'tenant' | 'superAdmin', db?: Db): Promise<void> =>
-  assertVendorSpaceAvailable(tenantId, audience === 'tenant' ? 'restore' : 'restoreForOrganisation', db);
+// Before a super admin restores an archived space (vendor-admin.service.ts),
+// in its transaction: worded for the organisation.
+export const assertVendorSpaceRestorable = (tenantId: string | null, db?: Db): Promise<void> =>
+  assertVendorSpaceAvailable(tenantId, 'restore', db);
 
 // The same check, answered instead of thrown: whether restoring one more
-// space fits now, and the refusal's words when it doesn't. For the
-// restore-eligibility read and the super admin's request list.
+// space fits now, and the refusal's words when it doesn't. For the super
+// admin's view of one space (GET /api/admin/vendors/:id).
 export const vendorSpaceRestoreCheck = async (
-  tenantId: string,
-  audience: 'tenant' | 'superAdmin'
+  tenantId: string
 ): Promise<{ canRestore: boolean; activeVendorSpaces: number; maximumVendorSpaces: number | null; message: string | null }> => {
   const activeVendorSpaces = await vendorRepository.countActiveSpacesForTenant(tenantId);
   const tenant = await tenantRepository.findById(tenantId);
   const maximumVendorSpaces = tenant ? (await resolveVendorSpaceLimit(tenant)).limit : null;
   try {
-    await assertVendorSpaceRestorable(tenantId, audience);
+    await assertVendorSpaceRestorable(tenantId);
     return { canRestore: true, activeVendorSpaces, maximumVendorSpaces, message: null };
   } catch (err) {
     if (err instanceof HttpError && err.statusCode === 403) {

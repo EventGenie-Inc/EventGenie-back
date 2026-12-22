@@ -44,7 +44,6 @@ const SWITCH_LABELS: Record<(typeof PLAN_SWITCH_KEYS)[number], string> = {
   publicEventsEnabled: 'Public events',
   paidTicketingEnabled: 'Paid ticketing',
   customRsvpFieldsEnabled: 'Additional fields',
-  vendorPriorityPlacement: 'Vendor priority placement',
   qrCheckInEnabled: 'QR check-in',
   invitationDesignsEnabled: 'Invitation designs',
   eventCalendarEnabled: 'Events calendar',

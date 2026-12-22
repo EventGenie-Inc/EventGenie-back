@@ -26,7 +26,6 @@ import { resolveCreditPeriod } from '../../src/modules/subscription-tier-config/
 import { fulfilmentRequestService } from '../../src/modules/fulfilment-request/fulfilment-request.service.js';
 import { buildFulfilmentRequestEmail } from '../../src/modules/fulfilment-request/fulfilment-request-email.util.js';
 import { buildCustomTierRequestEmail } from '../../src/modules/custom-tier/custom-tier-email.util.js';
-import { buildVendorRestoreRequestEmail } from '../../src/modules/vendor/vendor-restore-email.util.js';
 import { buildPaymentAlertEmail, paymentAlertService } from '../../src/modules/payment-alert/payment-alert.service.js';
 import { parseAdminEmails, logAdminEmailConfig, resetAdminEmailWarnings } from '../../src/shared/messaging/admin-recipients.util.js';
 import { SUBSCRIPTION_PRICES_CENTS } from '../../src/modules/subscription/subscription-plans.config.js';
@@ -489,12 +488,11 @@ describe('a plan subscribe or upgrade', () => {
 describe('admin emails: ADMIN_EMAIL, with ADMIN_CC_EMAILS in CC', () => {
   const customPlan = () =>
     buildCustomTierRequestEmail({ organisationName: 'Org', needs: 'More', expectedEvents: 1, expectedGuests: 2, contactName: 'C', contactEmail: 'c@test.invalid', contactPhone: null });
-  const restoreRequest = () =>
-    buildVendorRestoreRequestEmail({ organisationName: 'Org', spaceName: 'Space', requesterName: 'R', requesterEmail: 'r@test.invalid', message: null });
   const alert = () => buildPaymentAlertEmail({ kind: 'REFUND', subject: 'S', lines: ['L'] });
   const fulfilment = () =>
     buildFulfilmentRequestEmail({ tenantId: 't1', organisationName: 'Org', kind: 'CREDIT_PURCHASE', status: 'PROCESSING', description: '30 SMS', amountCents: 4500, currency: 'ZAR', paymentRef: 'r', boughtBy: null });
-  const builders = { customPlan, restoreRequest, alert, fulfilment };
+  // (The vendor restore request's email is gone: Ticket 16, Round 1.)
+  const builders = { customPlan, alert, fulfilment };
 
   it('every admin email carries the CC; a malformed address is left out and logged', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -568,7 +566,6 @@ describe('admin emails: ADMIN_EMAIL, with ADMIN_CC_EMAILS in CC', () => {
         'modules/payment-account/payment-account-emails.ts',
         'modules/payment-alert/payment-alert.service.ts',
         'modules/ticket-order/ticket-order-emails.ts',
-        'modules/vendor/vendor-restore-email.util.ts',
         'server.ts',
       ].sort()
     );

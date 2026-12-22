@@ -8,8 +8,12 @@ import { type CustomTier, type CustomTierRequestStatus } from '@prisma/client';
 // numbers, like subscription-tier-config.repository.ts's TierConfigRow (a
 // bigint can't be written to JSON or compared with a byte count).
 // maxGuestsPerEvent is left out (Ticket 14, Round 7): never returned or
-// accepted; its column is dropped after go-live.
-export type CustomTierRow = Omit<CustomTier, 'maxMemoryHubBytesPerEvent' | 'maxDocumentBytesPerEvent' | 'dragDropBuilder' | 'maxGuestsPerEvent'> & {
+// accepted; its column is dropped after go-live. So is
+// vendorPriorityPlacement (Ticket 16, Round 1: no prioritisation rule yet).
+export type CustomTierRow = Omit<
+  CustomTier,
+  'maxMemoryHubBytesPerEvent' | 'maxDocumentBytesPerEvent' | 'dragDropBuilder' | 'maxGuestsPerEvent' | 'vendorPriorityPlacement'
+> & {
   maxMemoryHubBytesPerEvent: number | null;
   maxDocumentBytesPerEvent: number | null;
 };
@@ -40,7 +44,6 @@ export interface CustomTierInput {
   publicEventsEnabled?: unknown;
   paidTicketingEnabled?: unknown;
   customRsvpFieldsEnabled?: unknown;
-  vendorPriorityPlacement?: unknown;
   qrCheckInEnabled?: unknown;
   invitationDesignsEnabled?: unknown;
   eventCalendarEnabled?: unknown;

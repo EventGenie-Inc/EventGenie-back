@@ -1,8 +1,6 @@
 import prisma from '../../shared/prisma/prisma.client.js';
 import { type Prisma } from '@prisma/client';
-import { isPriorityPlan, type PriorityPlans } from './vendor-priority.util.js';
 import { publicVendorWebsite, roundPublicCoordinate } from './vendor-area.util.js';
-import { resolvePlanIdentity, type TenantPlanState } from '../subscription-tier-config/effective-plan.util.js';
 import {
   type CreateVendorSpaceDto,
   type UpdateVendorSpaceDto,
@@ -44,8 +42,8 @@ export const vendorMemberUserSelect = {
 //  tenantId is the user's; for a platform-level vendor both are null).
 //  Every vendor-admin check goes through this one where clause:
 //  requireVendorSpaceOwner and requireVendorSpaceAccess (role.middleware.ts),
-//  getSpaceForViewer and the space lists (vendor.service.ts), image signing
-//  (vendor-images.service.ts) and restore requests (vendor-restore.service.ts).
+//  getSpaceForViewer and the space lists (vendor.service.ts) and image
+//  signing (vendor-images.service.ts).
 // ─────────────────────────────────────────
 export interface VendorAdminActor {
   id: string;
@@ -56,6 +54,46 @@ export const vendorAdminSpaceWhere = (actor: VendorAdminActor, includeArchived =
   tenantId: actor.tenantId,
   ...(includeArchived ? {} : { isArchived: false }),
   vendorSpaceUsers: { some: { userId: actor.id } },
+});
+
+// ─────────────────────────────────────────
+//  A SPACE'S STATE (Ticket 16, Round 1: the lists' filter pill)
+//
+//  ACTIVE: not archived (the lists' default, as before). Within it, LISTED
+//  (isActive: shown in the marketplace) and HIDDEN (switched off by its
+//  owner). ARCHIVED: archived, whatever isActive says. ALL: everything.
+//  Each space in a list carries its own state: LISTED, HIDDEN or ARCHIVED.
+// ─────────────────────────────────────────
+export const VENDOR_SPACE_STATES = ['ACTIVE', 'LISTED', 'HIDDEN', 'ARCHIVED', 'ALL'] as const;
+export type VendorSpaceState = (typeof VENDOR_SPACE_STATES)[number];
+export type VendorSpaceItemState = 'LISTED' | 'HIDDEN' | 'ARCHIVED';
+
+export const vendorSpaceStateWhere = (state: VendorSpaceState): Prisma.VendorSpaceWhereInput => {
+  switch (state) {
+    case 'ACTIVE':
+      return { isArchived: false };
+    case 'LISTED':
+      return { isArchived: false, isActive: true };
+    case 'HIDDEN':
+      return { isArchived: false, isActive: false };
+    case 'ARCHIVED':
+      return { isArchived: true };
+    case 'ALL':
+      return {};
+  }
+};
+
+export const vendorSpaceStateOf = (space: { isArchived: boolean; isActive: boolean }): VendorSpaceItemState =>
+  space.isArchived ? 'ARCHIVED' : space.isActive ? 'LISTED' : 'HIDDEN';
+
+// The card's picture (Ticket 16): the space's own first image, else null
+// (the frontend shows its default card). Never a public id.
+export const vendorCardImageUrl = (space: { imageUrls: string[] }): string | null => space.imageUrls[0] ?? null;
+
+const withCardImage = <T extends { isArchived: boolean; isActive: boolean; imageUrls: string[] }>(space: T) => ({
+  ...space,
+  state: vendorSpaceStateOf(space),
+  cardImageUrl: vendorCardImageUrl(space),
 });
 
 // ─────────────────────────────────────────
@@ -88,23 +126,6 @@ const withPlainPrice = <T extends { price: Prisma.Decimal | null }>(
   price: product.price === null ? null : Number(product.price),
 });
 
-// Derives isPriority from the owning tenant's CURRENT EFFECTIVE tier
-// (Subscription Billing batch — a lapsed-to-FREE tenant's own vendor
-// space stops getting priority placement in search results; this is a
-// ranking preference recomputed on every search, not an access grant
-// tied to anything already committed, so there's no "breaking a live
-// event" risk in applying the derivation here) and drops the nested
-// tenant object from the response — callers get the boolean, not the
-// tenant's tier directly. A null tenant (platform-level, tenant-less
-// space) is never priority.
-const withPriority = <T extends { tenant: TenantPlanState | null }>(
-  space: T,
-  priorityPlans: PriorityPlans
-): Omit<T, 'tenant'> & { isPriority: boolean } => {
-  const { tenant, ...rest } = space;
-  return { ...rest, isPriority: isPriorityPlan(tenant ? resolvePlanIdentity(tenant) : null, priorityPlans) };
-};
-
 // ─────────────────────────────────────────
 //  THE PUBLIC LISTING (vendor admins, 2026-12-14; Levy)
 //
@@ -114,7 +135,7 @@ const withPriority = <T extends { tenant: TenantPlanState | null }>(
 //  area (suburb and city, never the street address), coordinates rounded to
 //  2 places (distanceKm is worked out from the exact ones and sent in whole
 //  kilometres), verified mark,
-//  listing images, priority, its active services with their active products
+//  listing images, its active services with their active products
 //  and images, and each of email, phone number and website only when the
 //  space switches it on (showEmail, showPhone, showWebsite; Levy,
 //  2026-12-14). Never: a user record, the owning organisation's id or plan,
@@ -141,21 +162,6 @@ const publicListingSelect = {
   showEmail: true,
   showPhone: true,
   showWebsite: true,
-  // For isPriority only; dropped by withPriority.
-  tenant: {
-    select: {
-      subscriptionTier: true,
-      subscriptionCancelAtPeriodEnd: true,
-      subscriptionCurrentPeriodEnd: true,
-      subscriptionGraceStartedAt: true,
-      customTierId: true,
-      customTierEndsAt: true,
-      // Ticket 14, Round 8: an active once-off is part of the plan.
-      onceOffTier: true,
-      onceOffStartsAt: true,
-      onceOffEndsAt: true,
-    },
-  },
   vendorServices: {
     where: { isArchived: false },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -183,8 +189,8 @@ type PublicListingRow = Prisma.VendorSpaceGetPayload<{ select: typeof publicList
 // themselves aren't sent. The website also only when it passes today's
 // rule (publicVendorWebsite; Levy, 2026-12-15), so an older saved value
 // that wouldn't is left out like an empty one.
-const toPublicListing = (space: PublicListingRow, priorityPlans: PriorityPlans) => {
-  const { email, phoneNumber, website: savedWebsite, showEmail, showPhone, showWebsite, ...rest } = withPriority(withPlainCoords(space), priorityPlans);
+const toPublicListing = (space: PublicListingRow) => {
+  const { email, phoneNumber, website: savedWebsite, showEmail, showPhone, showWebsite, ...rest } = withPlainCoords(space);
   const website = showWebsite ? publicVendorWebsite(savedWebsite) : null;
   return {
     ...rest,
@@ -233,40 +239,34 @@ const DEFAULT_RADIUS_KM = 50;
 const MAX_RADIUS_KM = 200;
 
 // ─────────────────────────────────────────
-//  RANKING — distance stays primary, priority breaks ties within a
-//  ~1km band. ORDER BY round(distanceKm) ASC, isPriority DESC,
-//  distanceKm ASC — implemented in JS since distance itself is computed
-//  in JS (see Haversine above). Math.round bands are centered on each
-//  integer km (2.4 and 2.5 both round to 2 and compete on priority;
-//  2.5 and 2.6 land in different bands, band always wins). A 30km
-//  ELEVATE vendor must never outrank a 2km CELEBRATE one — banding
-//  first, before priority, is what guarantees that.
+//  RANKING — nearest first, by the exact distance (computed in JS, see
+//  Haversine above), the name breaking a tie. Priority placement is gone
+//  (Ticket 16, Round 1; Levy, 22 Dec): there is no prioritisation rule
+//  yet, so no plan ranks a space higher. (Its column stays until it is
+//  dropped later, like maxGuestsPerEvent.)
 // ─────────────────────────────────────────
-const byBandedDistanceThenPriority = <T extends { distanceKm: number; isPriority: boolean }>(a: T, b: T): number => {
-  const bandA = Math.round(a.distanceKm);
-  const bandB = Math.round(b.distanceKm);
-  if (bandA !== bandB) return bandA - bandB;
-  if (a.isPriority !== b.isPriority) return a.isPriority ? -1 : 1;
-  return a.distanceKm - b.distanceKm;
-};
+const byDistanceThenName = <T extends { distanceKm: number; name: string }>(a: T, b: T): number =>
+  a.distanceKm - b.distanceKm || a.name.localeCompare(b.name);
 
 export const vendorRepository = {
 
   // ── Vendor Space ──────────────────────────
 
-  findAllSpaces: async (tenantId?: string, includeArchived = false) => {
+  // A list in one state (vendorSpaceStateWhere; ACTIVE by default), each
+  // space with its state and its card's picture (withCardImage).
+  findAllSpaces: async (tenantId?: string, state: VendorSpaceState = 'ACTIVE') => {
     const spaces = await prisma.vendorSpace.findMany({
       where: {
-        ...(includeArchived ? {} : { isArchived: false }),
+        ...vendorSpaceStateWhere(state),
         ...(tenantId ? { tenantId } : {}),
       },
       include: {
         vendorSpaceUsers: { where: { user: { isArchived: false } }, include: { user: { select: vendorMemberUserSelect } } },
         vendorServices: { where: { isArchived: false } },
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
-    return spaces.map(withPlainCoords);
+    return spaces.map((space) => withCardImage(withPlainCoords(space)));
   },
 
   // MANAGEMENT lookup — tenant-scoped like every other by-id method in
@@ -334,14 +334,7 @@ export const vendorRepository = {
   //  filter anywhere in this query, on purpose. isArchived/isActive ARE
   //  still applied — this is "cross-tenant", not "cross-status".
   // ─────────────────────────────────────────
-  // priorityPlans: the standard and custom tiers whose vendor spaces rank
-  // first (the setting vendorPriorityPlacement, read by vendor.service.ts).
-  findSpacesNearLocation: async (
-    latitude: number,
-    longitude: number,
-    priorityPlans: PriorityPlans,
-    radiusKm = DEFAULT_RADIUS_KM
-  ) => {
+  findSpacesNearLocation: async (latitude: number, longitude: number, radiusKm = DEFAULT_RADIUS_KM) => {
     const clampedRadiusKm = Math.min(radiusKm, MAX_RADIUS_KM);
     const latDelta = clampedRadiusKm / 111;
     const lngDelta = clampedRadiusKm / (111 * Math.cos((latitude * Math.PI) / 180));
@@ -358,13 +351,13 @@ export const vendorRepository = {
 
     return candidates
       .map((space) => {
-        const plain = toPublicListing(space, priorityPlans);
+        const plain = toPublicListing(space);
         // From the exact coordinates, server-side; the response's are rounded.
         const distanceKm = haversineDistanceKm(latitude, longitude, Number(space.latitude), Number(space.longitude));
         return { ...plain, distanceKm };
       })
       .filter((space) => space.distanceKm <= clampedRadiusKm)
-      .sort(byBandedDistanceThenPriority)
+      .sort(byDistanceThenName)
       // Levy, 14 Dec: the response carries whole kilometres. The exact
       // distance filters and sorts above and is never sent: exact distances
       // from three chosen search points would pinpoint a space despite the
@@ -375,22 +368,16 @@ export const vendorRepository = {
   // ─────────────────────────────────────────
   //  GENERAL BROWSE — the third discovery surface (Vendor Space
   //  Follow-up, Task 2). Cross-tenant, same as nearby search, but with
-  //  no location at all to compute a distance from — priority can
-  //  safely be the PRIMARY sort here (no "distant ELEVATE vendor beats
-  //  a near CELEBRATE one" risk exists without a distance signal).
+  //  no location at all to compute a distance from: by name (no
+  //  priority placement, Ticket 16).
   // ─────────────────────────────────────────
-  findSpacesForBrowse: async (priorityPlans: PriorityPlans) => {
+  findSpacesForBrowse: async () => {
     const spaces = await prisma.vendorSpace.findMany({
       where: { isArchived: false, isActive: true },
       select: publicListingSelect,
     });
 
-    return spaces
-      .map((space) => toPublicListing(space, priorityPlans))
-      .sort((a, b) => {
-        if (a.isPriority !== b.isPriority) return a.isPriority ? -1 : 1;
-        return a.name.localeCompare(b.name);
-      });
+    return spaces.map(toPublicListing).sort((a, b) => a.name.localeCompare(b.name));
   },
 
   // ─────────────────────────────────────────
@@ -400,12 +387,12 @@ export const vendorRepository = {
   //  response (toPublicListing), with no distance (there's no search point).
   //  null otherwise, which the service answers with a 404.
   // ─────────────────────────────────────────
-  findPublicSpaceById: async (id: string, priorityPlans: PriorityPlans) => {
+  findPublicSpaceById: async (id: string) => {
     const space = await prisma.vendorSpace.findFirst({
       where: { id, isArchived: false, isActive: true },
       select: publicListingSelect,
     });
-    return space ? toPublicListing(space, priorityPlans) : null;
+    return space ? toPublicListing(space) : null;
   },
 
   createSpace: async (userId: string, data: CreateVendorSpaceDto, images?: VendorImages, db: Db = prisma) => {
@@ -538,14 +525,14 @@ export const vendorRepository = {
 
   // "Which spaces does this vendor admin manage": GET /api/vendors/mine and
   // GET /api/vendors for a vendor. Only those the rule allows (linked, in
-  // their own organisation); archived ones only when asked.
-  findSpacesForUser: async (actor: VendorAdminActor, includeArchived = false) => {
+  // their own organisation), in the state asked (ACTIVE by default).
+  findSpacesForUser: async (actor: VendorAdminActor, state: VendorSpaceState = 'ACTIVE') => {
     const spaces = await prisma.vendorSpace.findMany({
-      where: vendorAdminSpaceWhere(actor, includeArchived),
+      where: { ...vendorAdminSpaceWhere(actor, true), ...vendorSpaceStateWhere(state) },
       include: { vendorServices: { where: { isArchived: false } } },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
-    return spaces.map(withPlainCoords);
+    return spaces.map((space) => withCardImage(withPlainCoords(space)));
   },
 
   // ── Vendor Service ────────────────────────

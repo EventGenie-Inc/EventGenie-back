@@ -33,10 +33,15 @@ export const ADMIN_AUDIT_ACTIONS = {
   // Events
   EVENT_RESTORED: 'EVENT_RESTORED',
   EVENT_MEDIA_PURGED: 'EVENT_MEDIA_PURGED',
-  // A super admin's decisions on vendor spaces only: a tenant's own restore
-  // requests, image edits and refusals are never logged here (Levy, 2026-12-13).
+  // A super admin's decisions on vendor spaces only: a tenant's own image
+  // edits and refusals are never logged here (Levy, 2026-12-13).
+  // The two request decisions are no longer written (Ticket 16, Round 1: the
+  // restore request is gone); kept so entries already in the log still read.
   VENDOR_RESTORE_REQUEST_APPROVED: 'VENDOR_RESTORE_REQUEST_APPROVED',
   VENDOR_RESTORE_REQUEST_REJECTED: 'VENDOR_RESTORE_REQUEST_REJECTED',
+  // A super admin restored an archived vendor space (vendor-admin.service.ts).
+  // Details: { vendorSpaceId, vendorSpaceName, activeCountBefore } (null for
+  // a platform-level space).
   VENDOR_SPACE_RESTORED: 'VENDOR_SPACE_RESTORED',
   EVENT_GRANTED: 'EVENT_GRANTED',
   // A grant made (platform-wide; each tenant's copy is its own EVENT_GRANTED).

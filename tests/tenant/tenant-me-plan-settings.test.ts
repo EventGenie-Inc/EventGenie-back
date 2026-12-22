@@ -55,7 +55,8 @@ afterEach(() => {
 
 // maxGuestsPerEvent is still a column (written below) but no longer returned
 // (Ticket 14, Round 7).
-const shown = <T extends Record<string, unknown>>({ maxGuestsPerEvent: _gone, ...rest }: T): Omit<T, 'maxGuestsPerEvent'> => rest;
+// So is vendorPriorityPlacement (Ticket 16, Round 1).
+const shown = <T extends Record<string, unknown>>({ maxGuestsPerEvent: _gone, vendorPriorityPlacement: _noRule, ...rest }: T): Omit<T, 'maxGuestsPerEvent' | 'vendorPriorityPlacement'> => rest;
 
 describe('GET /api/tenants/me — planSettings', () => {
   it('changing a setting for FREE changes what /me returns', async () => {
@@ -136,7 +137,6 @@ describe('GET /api/tenants/me — planSettings', () => {
       publicEventsEnabled: false,
       paidTicketingEnabled: false,
       customRsvpFieldsEnabled: false,
-      vendorPriorityPlacement: false,
       // QR check-in is on for every tier, a missing row included.
       qrCheckInEnabled: true,
       // Invitation designs: off without a row, like every newer switch.
@@ -150,12 +150,12 @@ describe('GET /api/tenants/me — planSettings', () => {
       publicEventsEnabled: true,
       paidTicketingEnabled: true,
       customRsvpFieldsEnabled: true,
-      vendorPriorityPlacement: true,
       // No tier is named in code: without its row, Elevate doesn't have it either.
       invitationDesignsEnabled: false,
       // The calendar has a no-row starting value: on except Free.
       eventCalendarEnabled: true,
     });
+    expect(await me()).not.toHaveProperty('vendorPriorityPlacement');
     await onTier('FREE');
   }, 60000);
 

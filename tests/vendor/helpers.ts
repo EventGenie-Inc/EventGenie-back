@@ -21,17 +21,27 @@ export const createVendorOrg = async (tenantIds: string[]): Promise<VendorOrg> =
 export const createSpace = (
   tenantId: string | null,
   userId: string,
-  opts: { isArchived?: boolean; archivedAt?: Date | null; imageUrls?: string[]; imagePublicIds?: string[] } = {}
+  opts: {
+    isArchived?: boolean;
+    archivedAt?: Date | null;
+    imageUrls?: string[];
+    imagePublicIds?: string[];
+    name?: string;
+    isActive?: boolean;
+    latitude?: number;
+    longitude?: number;
+  } = {}
 ) =>
   prisma.vendorSpace.create({
     data: {
       tenantId,
-      name: `Vendor ${randomUUID().slice(0, 8)}`,
+      name: opts.name ?? `Vendor ${randomUUID().slice(0, 8)}`,
       email: `vendor-${randomUUID()}@test.invalid`,
-      latitude: -33.9,
-      longitude: 18.4,
+      latitude: opts.latitude ?? -33.9,
+      longitude: opts.longitude ?? 18.4,
       createdBy: userId,
       updatedBy: userId,
+      isActive: opts.isActive ?? true,
       isArchived: opts.isArchived ?? false,
       archivedAt: opts.archivedAt ?? (opts.isArchived ? new Date() : null),
       imageUrls: opts.imageUrls ?? [],

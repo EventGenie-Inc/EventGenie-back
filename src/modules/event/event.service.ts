@@ -32,6 +32,8 @@ import { eventAssignmentLock, eventIdsFilter } from '../event-assignment/event-a
 import { eventAssignmentRepository } from '../event-assignment/event-assignment.repository.js';
 import { isRecordNotFound } from '../../shared/utils/prisma-error.util.js';
 import { feedbackRepository } from '../feedback/feedback.repository.js';
+import { eventListStateWhere, type EventListState } from './event-list-state.util.js';
+import { withCardImage } from './event-card-image.util.js';
 
 // WHO may look up an event, decided once for getById and the lean lookups
 // below: SUPER_ADMIN is unscoped (that is the role's purpose); everyone else
@@ -181,13 +183,18 @@ export const eventService = {
   // card's "How did it go?" prompt), read for the whole list in one query.
   // Left out while `feedback` is off, like the feature's routes.
   //
-  // archived: the caller's archived events instead (GET /api/events?archived=true),
-  // read-only, the same scope and lock. Every event carries archivedAt and
-  // when its Memory Hub media is deleted (withMediaRetention).
-  getAll: async (requestingRole: PlatformRole, tenantId: string | null, { archived = false }: { archived?: boolean } = {}) => {
+  // state: which events (Ticket 16, Round 1: the filter pill;
+  // event-list-state.util.ts), ACTIVE (not archived) by default; ARCHIVED is
+  // the older ?archived=true. Archived ones are read-only, the same scope and
+  // lock. Every event carries archivedAt and when its Memory Hub media is
+  // deleted (withMediaRetention), and its card's picture (cardImageUrl and
+  // cardImageSource: the cover, else the invitation design's card, else
+  // null for the default card; event-card-image.util.ts).
+  getAll: async (requestingRole: PlatformRole, tenantId: string | null, { state = 'ACTIVE' }: { state?: EventListState } = {}) => {
     if (isTenantScopeEmptyForList(requestingRole, tenantId)) return [];
     const scope = await resolveEventScope(requestingRole, tenantId);
-    const events = (await eventRepository.findAll(scope.tenantId, archived ? 'ARCHIVED' : 'LIVE', scope.eventIds))
+    const events = (await eventRepository.findList(scope.tenantId, eventListStateWhere(state, new Date()), scope.eventIds))
+      .map(withCardImage)
       .map(withEffectiveStatus)
       .map((event) => withMediaRetention(event));
     if (!isFeatureEnabled('feedback')) return events;
