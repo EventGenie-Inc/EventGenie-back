@@ -5,7 +5,8 @@ import { captureRawBody } from './shared/middleware/raw-body.middleware.js';
 import { rejectBodyParseErrors, REQUEST_BODY_LIMIT_MB } from './shared/middleware/body-parse-errors.middleware.js';
 import { assertFeatureConfigValid } from './shared/features/feature-flags.js';
 import { ROUTE_NOT_FOUND_BODY } from './shared/middleware/feature.middleware.js';
-import { assertFrontendUrlConfigured, frontendOrigin } from './shared/utils/frontend-url.util.js';
+import { assertFrontendUrlConfigured } from './shared/utils/frontend-url.util.js';
+import { isAllowedOrigin } from './shared/utils/allowed-origins.util.js';
 import { reportError, reportUnreportedServerErrors } from './shared/monitoring/error-reporting.js';
 
 // ─────────────────────────────────────────
@@ -31,6 +32,8 @@ import memoryHubDownloadRouter from './modules/memory-hub/memory-hub-download.ro
 import memoryHubPublicRouter from './modules/memory-hub/memory-hub-public.router.js';
 import vendorRouter from './modules/vendor/vendor.router.js';
 import vendorAdminRouter from './modules/vendor/vendor-admin.router.js';
+import apiKeyAdminRouter from './modules/api-key/api-key.router.js';
+import publicApiRouter from './modules/api-key/public-api.router.js';
 import subscriptionTierConfigRouter from './modules/subscription-tier-config/subscription-tier-config.router.js';
 import rsvpFieldRouter from './modules/rsvp-field/rsvp-field.router.js';
 import rsvpResponseRouter from './modules/rsvp-response/rsvp-response.router.js';
@@ -159,14 +162,8 @@ app.use(reportUnreportedServerErrors);
 // ─────────────────────────────────────────
 export const CORS_REFUSED_MESSAGE = "Requests from this website aren't allowed.";
 
-const isAllowedOrigin = (origin: string): boolean =>
-  origin === frontendOrigin() ||
-  (process.env.ALLOWED_ORIGINS ?? '')
-    .split(',')
-    .map(allowed => allowed.trim())
-    .filter(Boolean)
-    .includes(origin);
-
+// The rule itself (shared/utils/allowed-origins.util.ts) is shared with the
+// public API's keys: a publishable key may only name these origins.
 app.use(cors({
   origin: (origin, callback) => {
     if (!origin || isAllowedOrigin(origin)) {
@@ -465,6 +462,20 @@ app.use('/api/admin/event-templates', eventTemplateRouter);
 app.use('/api/admin/event-grants', eventGrantRouter);
 // Starter designs, made and published by the super admin (global 404 for anyone else).
 app.use('/api/admin/invitation-starters', adminInvitationStarterRouter);
+// The public API's keys (Ticket 18): made, listed and revoked by the super
+// admin, every change audited (global 404 for anyone else).
+app.use('/api/admin/api-keys', apiKeyAdminRouter);
+
+// ─────────────────────────────────────────
+//  THE PUBLIC API (Ticket 18; publicWebsite)
+//  /public/v1/* — e-velope's public website reads public data here with an
+//  API key (the X-Api-Key header), never by signing in. Every route is
+//  behind api-key.middleware.ts: a valid, unrevoked key, a publishable key
+//  only from its allowed origins, rate-limited per key. Browser calls also
+//  pass the CORS check above, so only e-velope's own sites reach it.
+//  Round 1 has only GET /public/v1/ping. Before the share links' root router.
+// ─────────────────────────────────────────
+app.use('/public/v1', publicApiRouter);
 
 // ─────────────────────────────────────────
 //  SHARE LINKS (the share host, SHARE_BASE_URL)

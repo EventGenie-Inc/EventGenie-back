@@ -24,6 +24,7 @@ import { type GuestLimitInfo } from './guest-tier-enforcement.util.js';
 //    says which; the bundle's credits are on the pass's own routes).
 //  maxEvents and eventCalendarEnabled are left out: they are the tenant's,
 //  not an event's (on /me); a pass never unlocks the calendar. So are
+//  Ticket 18's publicEventsOnWebsite and publicVendorListing, and
 //  Ticket 14's maxSeats, emailCredits, reminderRoundsPerPeriod and
 //  announcementsPerPeriod: the organisation's team and its credit period.
 // ─────────────────────────────────────────
@@ -32,6 +33,8 @@ import { type GuestLimitInfo } from './guest-tier-enforcement.util.js';
 type OrganisationSetting =
   | 'maxEvents'
   | 'eventCalendarEnabled'
+  | 'publicEventsOnWebsite'
+  | 'publicVendorListing'
   | 'maxSeats'
   | 'emailCredits'
   | 'reminderRoundsPerPeriod'
@@ -73,6 +76,8 @@ export const resolveEventPlanView = async (
   const {
     maxEvents: _maxEvents,
     eventCalendarEnabled: _calendar,
+    publicEventsOnWebsite: _eventsOnWebsite,
+    publicVendorListing: _vendorListing,
     maxSeats: _seats,
     emailCredits: _emailCredits,
     reminderRoundsPerPeriod: _reminderRounds,

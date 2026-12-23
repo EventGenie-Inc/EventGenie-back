@@ -21,7 +21,8 @@ export type TierCapability =
   | 'paidTicketingEnabled'
   | 'customRsvpFieldsEnabled'
   | 'qrCheckInEnabled'
-  | 'eventCalendarEnabled';
+  | 'eventCalendarEnabled'
+  | 'publicEventsOnWebsite';
 
 // Ticket 14 Round 2: FREE is the free plan (was SPARK). The paid SPARK plan
 // starts as a copy of FREE's settings, so without a row it defaults as FREE
@@ -38,6 +39,11 @@ const DEFAULT_WITHOUT_CONFIG: Record<TierCapability, (tier: SubscriptionTier) =>
   // The events calendar: Celebrate and above from the start
   // (20261207090000_event_calendar_setting), so a tier with no row too.
   eventCalendarEnabled: (tier) => !startsAsFree(tier),
+  // Events on e-velope's website (Ticket 18): Celebrate and above from the
+  // start (20261223203500_ticket_18_foundations), so a tier with no row too.
+  // (publicVendorListing, Elevate's at launch, is off without a row, like
+  // invitationDesignsEnabled: no tier is named in code.)
+  publicEventsOnWebsite: (tier) => !startsAsFree(tier),
 };
 
 export const resolveTierCapability = (

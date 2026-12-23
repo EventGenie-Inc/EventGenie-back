@@ -24,7 +24,10 @@ import { publicVendorWebsite, roundPublicCoordinate } from './vendor-area.util.j
 //     is found. This half is new in Round 6 (Levy, decision A): before it,
 //     only the searcher's plan was checked;
 //   - the vendors feature is on (a super admin's search goes on while it is
-//     off, as the routes let them: ignoreFeatureFlag).
+//     off, as the routes let them: ignoreFeatureFlag);
+//   - for the public website (audience WEBSITE, Ticket 18), also: the
+//     organisation's plan has publicVendorListing and publicWebsite is on;
+//     a space with no organisation isn't on the website.
 //
 //  INPUTS, all optional:
 //   - q: words, each matched (case and accent-insensitive, Postgres unaccent)
@@ -66,9 +69,18 @@ export interface DiscoveryQuery {
   spaceId?: string;
 }
 
+// Who the results are for (Ticket 18). APP (the default): signed-in
+// discovery, by the rules above. WEBSITE: e-velope's public website, the
+// same rules and, on top, the space's organisation's plan has
+// publicVendorListing (Levy, 23 Dec), with the publicWebsite feature on. A
+// space with no organisation has no plan to give it, so it isn't on the
+// website.
+export type DiscoveryAudience = 'APP' | 'WEBSITE';
+
 export interface DiscoveryOptions {
   // A super admin searching while the vendors feature is off.
   ignoreFeatureFlag?: boolean;
+  audience?: DiscoveryAudience;
   now?: Date;
 }
 
@@ -214,12 +226,47 @@ const findCandidates = (query: DiscoveryQuery, coords: { latitude: number; longi
     WHERE ${Prisma.join(where, ' AND ')}`;
 };
 
-// The organisations among the candidates whose plan has the marketplace.
-const planAllows = async (tenantIds: string[], now: Date): Promise<Set<string>> => {
+// The organisations among the candidates whose plan has the marketplace
+// (and, for the website, the public vendor listing).
+const planAllows = async (tenantIds: string[], audience: DiscoveryAudience, now: Date): Promise<Set<string>> => {
   if (tenantIds.length === 0) return new Set();
   const tenants = await prisma.tenant.findMany({ where: { id: { in: tenantIds } } });
-  const allowed = await Promise.all(tenants.map(async (t) => ((await resolveTenantPlan(t, now)).values.vendorMarketplace ? t.id : null)));
+  const allowed = await Promise.all(
+    tenants.map(async (t) => {
+      const { values } = await resolveTenantPlan(t, now);
+      return values.vendorMarketplace && (audience === 'APP' || values.publicVendorListing) ? t.id : null;
+    })
+  );
   return new Set(allowed.filter((id): id is string => id !== null));
+};
+
+// Whether the features the audience needs are on (a super admin's search
+// may ignore the flags, as the routes let them).
+const featuresAllow = (options: DiscoveryOptions): boolean =>
+  !!options.ignoreFeatureFlag ||
+  (isFeatureEnabled('vendors') && (options.audience !== 'WEBSITE' || isFeatureEnabled('publicWebsite')));
+
+// The candidates that may be found: the SQL rule, then each organisation's
+// plan. Platform-level spaces (no organisation) for the app only.
+const findVisible = async (
+  query: DiscoveryQuery,
+  coords: { latitude: number; longitude: number } | null,
+  radiusKm: number | null,
+  options: DiscoveryOptions,
+  now: Date
+): Promise<CandidateRow[]> => {
+  const audience = options.audience ?? 'APP';
+  const candidates = await findCandidates(query, coords, radiusKm);
+  const allowed = await planAllows([...new Set(candidates.map((c) => c.tenantId).filter((id): id is string => id !== null))], audience, now);
+  return candidates.filter((c) => (c.tenantId === null ? audience === 'APP' : allowed.has(c.tenantId)));
+};
+
+// How many spaces may be found by an audience, with no other filter: the
+// super admin dashboard's "on the website" (Ticket 18), by exactly the rule
+// the website's listing uses.
+export const countDiscoverableVendors = async (options: DiscoveryOptions = {}): Promise<number> => {
+  if (!featuresAllow(options)) return 0;
+  return (await findVisible({}, null, null, options, options.now ?? new Date())).length;
 };
 
 const byName = (a: { name: string; id: string }, b: { name: string; id: string }): number =>
@@ -235,15 +282,13 @@ export const discoverVendors = async (
 ): Promise<{ items: PublicVendorListing[]; page: DiscoveryPage }> => {
   const paging = query.paging ?? null;
   const empty = { items: [], page: { page: paging?.page ?? 1, pageSize: paging?.pageSize ?? null, total: 0 } };
-  if (!options.ignoreFeatureFlag && !isFeatureEnabled('vendors')) return empty;
+  if (!featuresAllow(options)) return empty;
 
   const now = options.now ?? new Date();
   const coords = query.location && 'latitude' in query.location ? query.location : null;
   const radiusKm = coords && query.radiusKm !== undefined ? Math.min(query.radiusKm, MAX_RADIUS_KM) : null;
 
-  const candidates = await findCandidates(query, coords, radiusKm);
-  const allowed = await planAllows([...new Set(candidates.map((c) => c.tenantId).filter((id): id is string => id !== null))], now);
-  const visible = candidates.filter((c) => c.tenantId === null || allowed.has(c.tenantId));
+  const visible = await findVisible(query, coords, radiusKm, options, now);
 
   // Ordered: nearest first by the exact distance (never sent), the name
   // breaking a tie; or by name.

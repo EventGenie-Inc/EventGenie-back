@@ -86,6 +86,9 @@ describe('GET /api/tenants/me — planSettings', () => {
       qrCheckInEnabled: true,
       invitationDesignsEnabled: false,
       eventCalendarEnabled: false,
+      // Ticket 18: the public website's two.
+      publicEventsOnWebsite: false,
+      publicVendorListing: false,
     };
     await prisma.subscriptionTierConfig.upsert({ where: { tier: 'FREE' }, create: { tier: 'FREE', ...freeRow }, update: freeRow });
     expect(await me()).toEqual(shown(freeRow));
@@ -108,6 +111,9 @@ describe('GET /api/tenants/me — planSettings', () => {
       invitationDesignsEnabled: true,
       // Celebrate and above at launch; a super admin can switch it on for any tier.
       eventCalendarEnabled: true,
+      // Ticket 18: Celebrate and above, and Elevate, at launch; switchable per tier.
+      publicEventsOnWebsite: true,
+      publicVendorListing: true,
     };
     await prisma.subscriptionTierConfig.update({ where: { tier: 'FREE' }, data: switchedOn });
     expect(await me()).toEqual(shown({ ...freeRow, ...switchedOn }));
@@ -143,6 +149,10 @@ describe('GET /api/tenants/me — planSettings', () => {
       invitationDesignsEnabled: false,
       // The events calendar: without a row, on except Free (its starting values).
       eventCalendarEnabled: false,
+      // Ticket 18: events on the website as the calendar; the vendor listing
+      // off without a row, like invitation designs.
+      publicEventsOnWebsite: false,
+      publicVendorListing: false,
     });
 
     await onTier('ELEVATE');
@@ -154,6 +164,8 @@ describe('GET /api/tenants/me — planSettings', () => {
       invitationDesignsEnabled: false,
       // The calendar has a no-row starting value: on except Free.
       eventCalendarEnabled: true,
+      publicEventsOnWebsite: true,
+      publicVendorListing: false,
     });
     expect(await me()).not.toHaveProperty('vendorPriorityPlacement');
     await onTier('FREE');
@@ -162,9 +174,9 @@ describe('GET /api/tenants/me — planSettings', () => {
   it('a switched-off feature’s settings are left out', async () => {
     installFirebaseMock();
     await onTier('FREE');
-    vi.stubEnv('FEATURES_DISABLED', 'vendors,sms,ticketing,publicEvents,documentFields,qrCheckIn,invitationDesigns,eventCalendar');
+    vi.stubEnv('FEATURES_DISABLED', 'vendors,sms,ticketing,publicEvents,documentFields,qrCheckIn,invitationDesigns,eventCalendar,publicWebsite');
     const settings = await me();
-    for (const key of ['maxVendorSpaces', 'vendorMarketplace', 'vendorPriorityPlacement', 'maxSmsPerMonth', 'smsEnabled', 'paidTicketingEnabled', 'publicEventsEnabled', 'maxDocumentBytesPerEvent', 'maxDocumentBytesPerFile', 'qrCheckInEnabled', 'invitationDesignsEnabled', 'eventCalendarEnabled']) {
+    for (const key of ['maxVendorSpaces', 'vendorMarketplace', 'vendorPriorityPlacement', 'maxSmsPerMonth', 'smsEnabled', 'paidTicketingEnabled', 'publicEventsEnabled', 'maxDocumentBytesPerEvent', 'maxDocumentBytesPerFile', 'qrCheckInEnabled', 'invitationDesignsEnabled', 'eventCalendarEnabled', 'publicEventsOnWebsite', 'publicVendorListing']) {
       expect(settings).not.toHaveProperty(key);
     }
     expect(Object.keys(settings).sort()).toEqual(

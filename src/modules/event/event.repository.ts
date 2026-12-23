@@ -353,6 +353,11 @@ export const eventRepository = {
         ...(data.coverImageUrl !== undefined && { coverImageUrl: data.coverImageUrl ?? null }),
         ...(data.coverImagePublicId !== undefined && { coverImagePublicId: data.coverImagePublicId ?? null }),
         ...(data.visibility !== undefined && { visibility: data.visibility }),
+        // Ticket 18: a private event is never on e-velope's website. Every
+        // path that makes an event private (PUT /api/events/:id, the full
+        // update, the control centre's switch) writes through here, so the
+        // website switch goes off in the same statement.
+        ...(data.visibility === 'PRIVATE' && { showOnWebsite: false }),
         ...(data.ticketing !== undefined && { ticketing: data.ticketing }),
         // Switched off: nothing left to pause.
         ...(data.ticketing === 'FREE' && { salesPaused: false }),
@@ -363,6 +368,19 @@ export const eventRepository = {
         updatedBy: userId,
       },
     }).then(withPlainCoordinates),
+
+  // Ticket 18: the event's "Show on e-velope's website" switch. On only
+  // while the event is still PUBLIC and live, in the same statement, so a
+  // change to private racing it can't leave a private event on the website
+  // (that change also clears it: update above). Returns how many rows
+  // changed (0: no longer public).
+  setShowOnWebsite: async (id: string, userId: string, showOnWebsite: boolean): Promise<number> =>
+    (
+      await prisma.event.updateMany({
+        where: { id, isArchived: false, ...(showOnWebsite && { visibility: 'PUBLIC' as const }) },
+        data: { showOnWebsite, updatedBy: userId },
+      })
+    ).count,
 
   // archivedAt starts the Memory Hub retention clock
   // (media-retention.service.ts). Only a live event is archived (the caller

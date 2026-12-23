@@ -107,6 +107,14 @@ export const PLAN_SWITCH_KEYS = [
   // the TENANT's plan only (resolveTenantPlan), so an Event Pass or a grant,
   // which only ever enter through resolveEventPlan, never unlocks it.
   'eventCalendarEnabled',
+  // Ticket 18, the public website (publicWebsite). Organisation-wide like
+  // the calendar: read from the TENANT's plan only (resolveTenantPlan), never
+  // raised by a pass or a grant. publicEventsOnWebsite: the organisation's
+  // public events may be switched onto e-velope's website
+  // (Event.showOnWebsite). publicVendorListing: the organisation's vendors
+  // that discovery finds are shown there (vendor-discovery.ts, WEBSITE).
+  'publicEventsOnWebsite',
+  'publicVendorListing',
 ] as const;
 
 export type PlanLimitKey = (typeof PLAN_LIMIT_KEYS)[number];
@@ -148,6 +156,7 @@ const CAPABILITIES: readonly TierCapability[] = [
   'customRsvpFieldsEnabled',
   'qrCheckInEnabled',
   'eventCalendarEnabled',
+  'publicEventsOnWebsite',
 ];
 
 export const isCustomTierCurrent = (tenant: Pick<TenantPlanState, 'customTierId' | 'customTierEndsAt'>, now: Date = new Date()): boolean =>

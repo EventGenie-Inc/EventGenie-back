@@ -33,7 +33,8 @@ router.get('/ticket-commission', async (_req: Request, res: Response, next: Next
 // GET /api/config/plans -> { currency, onceOffDays, plans: [{ tier,
 // pricesCents, offered, onceOffPriceCents (Round 8; null for FREE),
 // maxSmsPerMonth, emailCredits, reminderRoundsPerPeriod,
-// announcementsPerPeriod, maxSeats, maxEvents }] } for FREE, SPARK,
+// announcementsPerPeriod, maxSeats, maxEvents, and while publicWebsite is
+// on publicEventsOnWebsite and publicVendorListing (Ticket 18) }] } for FREE, SPARK,
 // CELEBRATE and ELEVATE (Ticket 14, Round 2b; the limits Round 7c, null
 // unlimited; for the public Pricing page and the subscription pages). No
 // tenant data, no custom tiers (subscription-plans-public.ts). Cached for 5

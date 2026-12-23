@@ -7,6 +7,7 @@ import { requireEventAdmin, requireEventAdminOrVendor, requireSuperAdmin } from 
 import { requireFeature } from '../../shared/middleware/feature.middleware.js';
 import { type AuthenticatedRequest } from '../../shared/types/common.types.js';
 import { parseEventListState } from './event-list-state.util.js';
+import { eventSwitchesService } from './event-switches.service.js';
 
 const router = Router();
 
@@ -78,6 +79,27 @@ router.put('/:id', authenticate, requireEventAdmin, async (req: Request, res: Re
   try {
     const auth = req as AuthenticatedRequest;
     const event = await eventService.update(req.params['id'] as string, auth.user.id, auth.user.role, auth.user.tenantId, req.body);
+    res.status(200).json({ status: 'ok', data: event });
+  } catch (err) { next(err); }
+});
+
+// Ticket 18, the control centre's switches (event-switches.service.ts).
+// Public or private in place: an event edit with only the visibility, so
+// Edit event's rules exactly; the same answer as PUT /:id.
+router.put('/:id/visibility', authenticate, requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    const event = await eventSwitchesService.setVisibility(req.params['id'] as string, auth.user.id, auth.user.role, auth.user.tenantId, req.body);
+    res.status(200).json({ status: 'ok', data: event });
+  } catch (err) { next(err); }
+});
+
+// "Show on e-velope's website" { showOnWebsite }: public events only, on the
+// organisation's plan (publicEventsOnWebsite). Behind publicWebsite.
+router.put('/:id/website', authenticate, requireFeature('publicWebsite'), requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    const event = await eventSwitchesService.setShowOnWebsite(req.params['id'] as string, auth.user.id, auth.user.role, auth.user.tenantId, req.body);
     res.status(200).json({ status: 'ok', data: event });
   } catch (err) { next(err); }
 });

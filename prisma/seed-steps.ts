@@ -57,6 +57,9 @@ const FREE_CONFIG = {
   qrCheckInEnabled: true,
   invitationDesignsEnabled: false,
   eventCalendarEnabled: false,
+  // Ticket 18 (20261223203500_ticket_18_foundations): the public website.
+  publicEventsOnWebsite: false,
+  publicVendorListing: false,
   isAvailable: true,
 };
 
@@ -88,6 +91,9 @@ export const TIER_CONFIGS = [
     invitationDesignsEnabled: false,
     // The events calendar: Celebrate and above (20261207090000_event_calendar_setting).
     eventCalendarEnabled: true,
+    // Ticket 18: events on the website from Celebrate up; vendors Elevate only.
+    publicEventsOnWebsite: true,
+    publicVendorListing: false,
     isAvailable: true,
   },
   {
@@ -114,6 +120,8 @@ export const TIER_CONFIGS = [
     // The invitation design editor: Elevate only (20261126090000_canvas_designs).
     invitationDesignsEnabled: true,
     eventCalendarEnabled: true,
+    publicEventsOnWebsite: true,
+    publicVendorListing: true,
     isAvailable: true,
   },
 ];

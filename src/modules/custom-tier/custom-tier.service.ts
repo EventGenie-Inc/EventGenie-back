@@ -47,6 +47,8 @@ const SWITCH_LABELS: Record<(typeof PLAN_SWITCH_KEYS)[number], string> = {
   qrCheckInEnabled: 'QR check-in',
   invitationDesignsEnabled: 'Invitation designs',
   eventCalendarEnabled: 'Events calendar',
+  publicEventsOnWebsite: "Events on e-velope's website",
+  publicVendorListing: "Vendors on e-velope's website",
 };
 
 // The checked settings of a create or edit: only what was sent.

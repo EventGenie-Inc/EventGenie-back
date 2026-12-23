@@ -137,7 +137,11 @@ describe('the migrations, on a database as it was before them', () => {
     )).map((r) => r.column_name).sort();
     const sql = migrationSql(SPARK_ROW).replace(/--.*$/gm, '');
     const insertCols = /INSERT INTO "SubscriptionTierConfig" \(([\s\S]*?)\)\s*SELECT/.exec(sql)![1]!.match(/"(\w+)"/g)!.map((c) => c.slice(1, -1));
-    expect([...insertCols].sort()).toEqual(live);
+    // Columns added by later migrations, which this one couldn't name; each
+    // sets Spark's own value (Ticket 18: 20261223203500_ticket_18_foundations,
+    // off for Spark as for Free).
+    const LATER_COLUMNS = ['publicEventsOnWebsite', 'publicVendorListing'];
+    expect([...insertCols].sort()).toEqual(live.filter((c) => !LATER_COLUMNS.includes(c)));
   });
 
   it('free organisations, grants and the settings row become FREE unchanged; a new SPARK row starts as their copy', async () => {

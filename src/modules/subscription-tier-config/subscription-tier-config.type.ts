@@ -39,6 +39,11 @@ export interface CreateSubscriptionTierConfigDto {
   // The events calendar. Optional on create: an omitted one is on except on Free
   // and Spark, which starts as a copy of Free (tier-capabilities.util.ts).
   eventCalendarEnabled?: boolean;
+  // Ticket 18, the public website. Optional on create: an omitted
+  // publicEventsOnWebsite is on except on Free and Spark
+  // (tier-capabilities.util.ts); an omitted publicVendorListing is off.
+  publicEventsOnWebsite?: boolean;
+  publicVendorListing?: boolean;
   // e-velope's ticket commission, basis points 0 to 1000 (200 = 2%); 422
   // TICKET_COMMISSION_OUT_OF_RANGE outside it. Omitted on create: 200.
   ticketCommissionBps?: number;
@@ -68,6 +73,8 @@ export interface UpdateSubscriptionTierConfigDto {
   qrCheckInEnabled?: boolean;
   invitationDesignsEnabled?: boolean;
   eventCalendarEnabled?: boolean;
+  publicEventsOnWebsite?: boolean;
+  publicVendorListing?: boolean;
   // e-velope's ticket commission, basis points 0 to 1000 (200 = 2%); 422
   // TICKET_COMMISSION_OUT_OF_RANGE outside it. Omitted on create: 200.
   ticketCommissionBps?: number;
