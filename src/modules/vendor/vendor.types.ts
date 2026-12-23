@@ -1,4 +1,5 @@
 import { type VendorCategory } from '@prisma/client';
+import type { OperatingSchedule } from './vendor-service-schedule.util.js';
 
 // ── Vendor Space ──────────────────────────
 
@@ -53,8 +54,11 @@ export interface CreateVendorServiceDto {
   name: string;
   category: VendorCategory;
   description?: string;
-  operatingDays?: string;
-  operatingHours?: string;
+  // The hours (Ticket 16, Round 8): checked by parseOperatingSchedule
+  // (vendor-service-schedule.util.ts) before they reach the repository;
+  // null clears them, left out keeps them. The old operatingDays and
+  // operatingHours are ignored like any unknown key.
+  operatingSchedule?: OperatingSchedule | null;
   imageUrl?: string | null;
   imagePublicId?: string | null;
 }
@@ -63,8 +67,7 @@ export interface UpdateVendorServiceDto {
   name?: string;
   category?: VendorCategory;
   description?: string;
-  operatingDays?: string;
-  operatingHours?: string;
+  operatingSchedule?: OperatingSchedule | null;
   imageUrl?: string | null;
   imagePublicId?: string | null;
 }
@@ -110,4 +113,8 @@ export const VENDOR_ERROR_CODES = {
   // 403, inviting a vendor admin (or resending the invitation) on a plan
   // without the vendor marketplace; the shared plan wording.
   MARKETPLACE_UNAVAILABLE: 'VENDOR_MARKETPLACE_UNAVAILABLE',
+  // 422, a service's operatingSchedule that isn't valid (a day that isn't
+  // MONDAY to SUNDAY, a day twice, a time that isn't HH:MM, open not before
+  // close, more than 7 days): vendor-service-schedule.util.ts.
+  SCHEDULE_INVALID: 'VENDOR_SCHEDULE_INVALID',
 } as const;

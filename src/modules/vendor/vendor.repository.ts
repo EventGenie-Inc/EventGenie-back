@@ -1,5 +1,6 @@
 import prisma from '../../shared/prisma/prisma.client.js';
-import { type Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { type OperatingSchedule } from './vendor-service-schedule.util.js';
 import {
   type CreateVendorSpaceDto,
   type UpdateVendorSpaceDto,
@@ -28,6 +29,18 @@ const imageData = (image: VendorImage | undefined) =>
 // no response carries them and no code can read them. Their columns stay
 // until a later clean-up drops them.
 export const OLD_IMAGE_LISTS = { imageUrls: true, imagePublicIds: true } as const;
+
+// A service's old free-text hours (operatingDays, operatingHours; replaced
+// by operatingSchedule in Ticket 16, Round 8) and its old image lists: left
+// out of every service read, so no response carries them. Their columns
+// stay until the later clean-up drops them.
+export const OLD_SERVICE_FIELDS = { ...OLD_IMAGE_LISTS, operatingDays: true, operatingHours: true } as const;
+
+// The hours a save writes: left out when not sent (kept, or none on a
+// create), SQL NULL when cleared, else the checked list
+// (parseOperatingSchedule, vendor-service-schedule.util.ts).
+const scheduleData = (schedule: OperatingSchedule | null | undefined) =>
+  schedule === undefined ? {} : { operatingSchedule: schedule === null ? Prisma.DbNull : (schedule as unknown as Prisma.InputJsonArray) };
 
 // A record's image cleared (the archived-images purge).
 const NO_IMAGE = { imageUrl: null, imagePublicId: null };
@@ -150,7 +163,7 @@ export const vendorRepository = {
       omit: OLD_IMAGE_LISTS,
       include: {
         vendorSpaceUsers: { where: { user: { isArchived: false } }, include: { user: { select: vendorMemberUserSelect } } },
-        vendorServices: { where: { isArchived: false }, omit: OLD_IMAGE_LISTS },
+        vendorServices: { where: { isArchived: false }, omit: OLD_SERVICE_FIELDS },
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
@@ -172,7 +185,7 @@ export const vendorRepository = {
         vendorSpaceUsers: { where: { user: { isArchived: false } }, include: { user: { select: vendorMemberUserSelect } } },
         vendorServices: {
           where: { isArchived: false },
-          omit: OLD_IMAGE_LISTS,
+          omit: OLD_SERVICE_FIELDS,
           include: { products: { where: { isArchived: false }, omit: OLD_IMAGE_LISTS } },
         },
       },
@@ -330,6 +343,18 @@ export const vendorRepository = {
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     }),
 
+  // The team list's vendor spaces (GET /api/users, Ticket 16 Round 8): each
+  // vendor admin's links to this organisation's own spaces (the vendor
+  // admin rule's half that a list can check), archived spaces included as
+  // an event admin's archived events are, oldest link first. The caller
+  // keeps only EVENT_VENDOR members' rows.
+  findSpaceLinksForTenant: (tenantId: string) =>
+    prisma.vendorSpaceUser.findMany({
+      where: { vendorSpace: { tenantId }, user: { tenantId } },
+      select: { userId: true, vendorSpace: { select: { id: true, name: true, isArchived: true } } },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    }),
+
   // The spaces of this organisation among ids (archived ones only when
   // asked): what a vendor-admin invitation may name, and what its
   // acceptance links. tenantId is required: a platform-level space is
@@ -355,7 +380,7 @@ export const vendorRepository = {
     const spaces = await prisma.vendorSpace.findMany({
       where: { ...vendorAdminSpaceWhere(actor, true), ...vendorSpaceStateWhere(state) },
       omit: OLD_IMAGE_LISTS,
-      include: { vendorServices: { where: { isArchived: false }, omit: OLD_IMAGE_LISTS } },
+      include: { vendorServices: { where: { isArchived: false }, omit: OLD_SERVICE_FIELDS } },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
     return spaces.map((space) => withCardImage(withPlainCoords(space)));
@@ -370,7 +395,7 @@ export const vendorRepository = {
   findAllServices: (vendorSpaceId: string, includeArchived = false) =>
     prisma.vendorService.findMany({
       where: { vendorSpaceId, ...(includeArchived ? {} : { isArchived: false }) },
-      omit: OLD_IMAGE_LISTS,
+      omit: OLD_SERVICE_FIELDS,
       include: { products: { where: { isArchived: false }, omit: OLD_IMAGE_LISTS } },
       orderBy: { createdAt: 'desc' },
     }),
@@ -378,21 +403,20 @@ export const vendorRepository = {
   findServiceById: (id: string, includeArchived = false) =>
     prisma.vendorService.findFirst({
       where: { id, ...(includeArchived ? {} : { isArchived: false }) },
-      omit: OLD_IMAGE_LISTS,
+      omit: OLD_SERVICE_FIELDS,
       include: { products: { where: { isArchived: false }, omit: OLD_IMAGE_LISTS } },
     }),
 
   createService: (vendorSpaceId: string, userId: string, data: CreateVendorServiceDto, image?: VendorImage, db: Db = prisma) =>
     db.vendorService.create({
-      omit: OLD_IMAGE_LISTS,
+      omit: OLD_SERVICE_FIELDS,
       data: {
         ...imageData(image),
         vendorSpaceId,
         name: data.name,
         category: data.category,
         description: data.description ?? null,
-        operatingDays: data.operatingDays ?? null,
-        operatingHours: data.operatingHours ?? null,
+        ...scheduleData(data.operatingSchedule),
         isArchived: false,
         createdBy: userId,
         updatedBy: userId,
@@ -402,14 +426,13 @@ export const vendorRepository = {
   updateService: (id: string, userId: string, data: UpdateVendorServiceDto, image?: VendorImage, db: Db = prisma) =>
     db.vendorService.update({
       where: { id },
-      omit: OLD_IMAGE_LISTS,
+      omit: OLD_SERVICE_FIELDS,
       data: {
         ...imageData(image),
         ...(data.name !== undefined && { name: data.name }),
         ...(data.category !== undefined && { category: data.category }),
         ...(data.description !== undefined && { description: data.description ?? null }),
-        ...(data.operatingDays !== undefined && { operatingDays: data.operatingDays ?? null }),
-        ...(data.operatingHours !== undefined && { operatingHours: data.operatingHours ?? null }),
+        ...scheduleData(data.operatingSchedule),
         updatedBy: userId,
       },
     }),
@@ -417,14 +440,14 @@ export const vendorRepository = {
   archiveService: (id: string, userId: string, now: Date, db: Db = prisma) =>
     db.vendorService.update({
       where: { id },
-      omit: OLD_IMAGE_LISTS,
+      omit: OLD_SERVICE_FIELDS,
       data: { isArchived: true, archivedAt: now, updatedBy: userId },
     }),
 
   reactivateService: (id: string, userId: string) =>
     prisma.vendorService.update({
       where: { id },
-      omit: OLD_IMAGE_LISTS,
+      omit: OLD_SERVICE_FIELDS,
       data: { isArchived: false, archivedAt: null, updatedBy: userId },
     }),
 

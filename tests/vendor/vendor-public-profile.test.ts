@@ -94,7 +94,7 @@ describe('GET /api/vendors/discover/:id: one public profile', () => {
     });
     expect(found.vendorServices).toHaveLength(1);
     expect(Object.keys(found.vendorServices[0]).sort()).toEqual(
-      ['id', 'name', 'category', 'description', 'operatingDays', 'operatingHours', 'imageUrl', 'products'].sort()
+      ['id', 'name', 'category', 'description', 'operatingSchedule', 'imageUrl', 'products'].sort()
     );
     expect(found.vendorServices[0].products).toEqual([
       { id: product.id, name: 'Bouquet', description: null, price: 450, currency: 'ZAR', isAvailable: true, imageUrl: null },

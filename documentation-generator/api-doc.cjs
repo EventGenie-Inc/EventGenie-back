@@ -680,8 +680,7 @@ const doc = new Document({
         fieldRow('name', 'string', 'Yes', 'Service name e.g. "Buffet Catering"'),
         fieldRow('category', 'CATERING | DECOR | FURNITURE | PHOTOGRAPHY | ENTERTAINMENT | FLORISTRY | OTHER', 'Yes', 'Service category'),
         fieldRow('description', 'string', 'No', 'Service description'),
-        fieldRow('operatingDays', 'string', 'No', 'e.g. "Monday to Sunday"'),
-        fieldRow('operatingHours', 'string', 'No', 'e.g. "08:00 - 22:00"'),
+        fieldRow('operatingSchedule', '{ day, open, close }[] | null', 'No', 'Hours: e.g. [{"day":"MONDAY","open":"08:00","close":"17:00"}]; a day not listed is closed; null = not set'),
       ]),
       spacer(2),
 

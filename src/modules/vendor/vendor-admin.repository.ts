@@ -1,6 +1,6 @@
 import { type Prisma } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
-import { OLD_IMAGE_LISTS, vendorMemberUserSelect, vendorSpaceStateWhere, type VendorSpaceState } from './vendor.repository.js';
+import { OLD_IMAGE_LISTS, OLD_SERVICE_FIELDS, vendorMemberUserSelect, vendorSpaceStateWhere, type VendorSpaceState } from './vendor.repository.js';
 
 // ─────────────────────────────────────────
 //  THE SUPER ADMIN'S VENDOR READS (Ticket 16, Round 1). Prisma queries
@@ -76,7 +76,7 @@ export const vendorAdminRepository = {
         vendorSpaceUsers: { include: { user: { select: vendorMemberUserSelect } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
         vendorServices: {
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-          omit: OLD_IMAGE_LISTS,
+          omit: OLD_SERVICE_FIELDS,
           include: { products: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], omit: OLD_IMAGE_LISTS } },
         },
       },
@@ -86,7 +86,7 @@ export const vendorAdminRepository = {
   findServices: (vendorSpaceId: string) =>
     prisma.vendorService.findMany({
       where: { vendorSpaceId },
-      omit: OLD_IMAGE_LISTS,
+      omit: OLD_SERVICE_FIELDS,
       include: { _count: { select: { products: { where: { isArchived: false } } } } },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     }),
