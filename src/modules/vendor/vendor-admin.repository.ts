@@ -61,6 +61,10 @@ export const vendorAdminRepository = {
     return { rows, total };
   },
 
+  // How many spaces the list shows in a state (the dashboard's vendors
+  // block, Ticket 16 Round 6): the list's own where, so they never disagree.
+  countSpaces: (state: VendorSpaceState) => prisma.vendorSpace.count({ where: spacesWhere({ state, terms: [], tenantId: null }) }),
+
   // One space, archived or not, with its organisation, its vendor admins and
   // every service with every product.
   findSpace: (id: string) =>

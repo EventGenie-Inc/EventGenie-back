@@ -33,7 +33,15 @@ export const MAX_SEARCH_CHARS = 200;
 export interface ConsoleStats {
   tenants: { total: number };
   events: { total: number; draft: number; live: number; finished: number; cancelled: number; archived: number };
-  guests: { total: number };
+  // total: every live guest. byEventState (Ticket 16, Round 6): the same
+  // guests by their event's state, the events list's rule (adds up to
+  // total). Live guests: plus-ones included (each is a guest row),
+  // archived guests left out, registrations awaiting approval in.
+  guests: { total: number; byEventState: Record<Lowercase<ConsoleEventStatus>, number> };
+  // Ticket 16, Round 6: vendor spaces by GET /api/admin/vendors's state
+  // rule (every space, platform-level ones included). Ticket 18 adds the
+  // count on the public website here.
+  vendors: { total: number; listed: number; hidden: number; archived: number };
   // Ticket 14, Round 7b: SMS fulfilment requests waiting to be replenished.
   fulfilment: { processing: number };
 }

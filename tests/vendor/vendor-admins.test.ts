@@ -467,10 +467,11 @@ describe('marketplace search returns the public listing only (vendor admins may 
     expect(space.area).toBe('Claremont, Cape Town');
 
     for (const { found, nearby } of await search(searchingVendor, space.id)) {
-      expect(Object.keys(found).sort()).toEqual((nearby ? [...SPACE_KEYS, 'distanceKm'] : SPACE_KEYS).sort());
+      expect(Object.keys(found).sort()).toEqual((nearby ? [...SPACE_KEYS, 'distanceKm', 'ringKm'] : SPACE_KEYS).sort());
       expect(found).toMatchObject({ area: 'Claremont, Cape Town', latitude: -33.98, longitude: 18.47 });
       // About 0.54 km exactly; sent as whole kilometres.
       if (nearby) expect(found.distanceKm).toBe(1);
+      if (nearby) expect(found.ringKm).toBe(10);
       expect(found.vendorServices).toHaveLength(1);
       expect(Object.keys(found.vendorServices[0]).sort()).toEqual(
         ['id', 'name', 'category', 'description', 'operatingDays', 'operatingHours', 'imageUrl', 'products'].sort()

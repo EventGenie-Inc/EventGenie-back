@@ -38,7 +38,7 @@ let savedConfigs: SubscriptionTierConfig[] = [];
 
 // vendorPriorityPlacement: only its column is left (Ticket 16, Round 1), set
 // here straight on the row to show it no longer does anything.
-const setFree = (values: Partial<Record<'publicEventsEnabled' | 'paidTicketingEnabled' | 'customRsvpFieldsEnabled' | 'vendorPriorityPlacement', boolean>>) =>
+const setFree = (values: Partial<Record<'publicEventsEnabled' | 'paidTicketingEnabled' | 'customRsvpFieldsEnabled' | 'vendorPriorityPlacement' | 'vendorMarketplace', boolean>>) =>
   prisma.subscriptionTierConfig.upsert({
     where: { tier: 'FREE' },
     create: {
@@ -132,8 +132,10 @@ describe('each new tier setting changes access', () => {
   it('vendorPriorityPlacement is gone (Ticket 16): its column switched on changes nothing a search returns', async () => {
     const space = await createTestVendorSpace(tenantId, userId);
     try {
-      const listing = async () => (await vendorService.getBrowseVendors(null)).find((s) => s.id === space.id);
-      await setFree({ vendorPriorityPlacement: true });
+      // Found only when its own organisation's plan has the marketplace
+      // (Ticket 16, Round 6): FREE gets it for this test.
+      const listing = async () => (await vendorService.searchVendors({ spaceId: space.id }, { role: 'SUPER_ADMIN', tenantId: null })).items[0];
+      await setFree({ vendorPriorityPlacement: true, vendorMarketplace: true });
       expect(await listing()).toBeDefined();
       expect(await listing()).not.toHaveProperty('isPriority');
     } finally {

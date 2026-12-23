@@ -368,7 +368,9 @@ describe('vendor priority placement is gone', () => {
 
   it('with Elevate\'s old setting switched on in its column, search ranks nearest first and browse by name; no isPriority anywhere', async () => {
     await prisma.subscriptionTierConfig.update({ where: { tier: 'ELEVATE' }, data: { vendorPriorityPlacement: true } });
-    await writeTierConfig('CELEBRATE', {});
+    // With the marketplace: a space is found only when its own organisation's
+    // plan has it (Ticket 16, Round 6).
+    await writeTierConfig('CELEBRATE', { vendorMarketplace: true });
     await prisma.subscriptionTierConfig.update({ where: { tier: 'CELEBRATE' }, data: { vendorPriorityPlacement: false } });
 
     const searcher = await createVendorOrg(tenantIds); // Elevate, with the marketplace

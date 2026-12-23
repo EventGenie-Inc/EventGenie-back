@@ -11,6 +11,8 @@ import { requireFeature } from '../../shared/middleware/feature.middleware.js';
 import { VENDOR_SPACE_STATES, type VendorSpaceState } from './vendor.repository.js';
 import { type AuthenticatedRequest } from '../../shared/types/common.types.js';
 import { HttpError } from '../../shared/errors/http-error.js';
+import { parseCoordinates, parseDiscoveryQuery } from './vendor-discovery-query.util.js';
+import { vendorCategoryList } from './vendor-categories.js';
 
 const router = Router();
 
@@ -64,61 +66,77 @@ router.get('/', requireEventAdminOrVendor, async (req: Request, res: Response, n
   } catch (err) { next(err); }
 });
 
-// GET /api/vendors/nearby?latitude=xx&longitude=xx&radius=xx
-// GET /api/vendors/nearby?eventId=xx&radius=xx
+// ─────────────────────────────────────────
+//  DISCOVERY (Ticket 16, Round 6): Browse, Nearby and one profile, all
+//  through the one engine (vendor-discovery.ts), deliberately cross-tenant
+//  (see vendor.service.ts). The query parameters are
+//  vendor-discovery-query.util.ts's: q, category, latitude and longitude,
+//  region, radius, page and pageSize. Each search answers
+//  { status, data: [listings], page: { page, pageSize, total } }; pageSize
+//  is null when no paging was asked for (every result). Registered before
+//  /:id, or Express would match "browse" as an :id.
+// ─────────────────────────────────────────
+
+const searcherOf = (req: Request) => {
+  const { user } = req as AuthenticatedRequest;
+  return { role: user.role, tenantId: user.tenantId };
+};
+
+// GET /api/vendors/categories: the service categories and their labels, for
+// the category filter (and the service form).
+router.get('/categories', requireEventAdminOrVendor, (_req: Request, res: Response) => {
+  res.status(200).json({ status: 'ok', data: vendorCategoryList() });
+});
+
+// GET /api/vendors/nearby?latitude&longitude[&radius][&q&category&page&pageSize]
+// GET /api/vendors/nearby?eventId[&radius][&q&category&page&pageSize]
 //
-// DISCOVERY — deliberately cross-tenant (see vendor.service.ts). Two
-// ways to search: raw coordinates, or an eventId (resolved through the
-// normal tenant-scoped event lookup, then searched cross-tenant from
-// its coordinates — see getNearbyVendorsForEvent's own comment).
+// Nearest first. By coordinates, or by an eventId (resolved through the
+// normal tenant-scoped event lookup and held to the EVENT's plan, the Event
+// Pass exception, then searched cross-tenant from its first day's venue; see
+// getNearbyVendorsForEvent). No radius: every ring, nothing left out; a
+// radius is a hard cap.
 router.get('/nearby', requireEventAdminOrVendor, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;
-    const eventId = req.query['eventId'] as string | undefined;
-    const radius = req.query['radius'] ? parseFloat(req.query['radius'] as string) : undefined;
+    const eventId = typeof req.query['eventId'] === 'string' && req.query['eventId'] ? req.query['eventId'] : undefined;
 
     if (eventId) {
-      const vendors = await vendorService.getNearbyVendorsForEvent(eventId, auth.user.role, auth.user.tenantId, radius);
-      res.status(200).json({ status: 'ok', data: vendors });
+      const query = parseDiscoveryQuery(req.query, { eventLocated: true });
+      const result = await vendorService.getNearbyVendorsForEvent(eventId, auth.user.role, auth.user.tenantId, query);
+      res.status(200).json({ status: 'ok', data: result.items, page: result.page });
       return;
     }
 
-    const latitude = parseFloat(req.query['latitude'] as string);
-    const longitude = parseFloat(req.query['longitude'] as string);
-
-    if (isNaN(latitude) || isNaN(longitude)) {
+    const query = parseDiscoveryQuery(req.query);
+    if (!query.location || !('latitude' in query.location)) {
       res.status(400).json({ status: 'error', message: 'Provide either eventId, or both latitude and longitude, as query params' });
       return;
     }
-
-    const vendors = await vendorService.findNearbyVendors(latitude, longitude, auth.user.tenantId, radius);
-    res.status(200).json({ status: 'ok', data: vendors });
+    const result = await vendorService.searchVendors(query, searcherOf(req));
+    res.status(200).json({ status: 'ok', data: result.items, page: result.page });
   } catch (err) { next(err); }
 });
 
-// GET /api/vendors/browse
+// GET /api/vendors/browse[?q&category&latitude&longitude|region&radius&page&pageSize]
 //
-// General browse — the third discovery surface, alongside /nearby and
-// the event-scoped variant. Cross-tenant, no location filter. Must be
-// registered before /:id or Express would match "browse" as an :id
-// value (same reason /nearby and /mine are registered up here too).
+// The whole marketplace, by name; with coordinates, nearest first exactly as
+// /nearby (the same engine and gate: the same inputs give the same results).
 router.get('/browse', requireEventAdminOrVendor, async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const auth = req as AuthenticatedRequest;
-    const vendors = await vendorService.getBrowseVendors(auth.user.tenantId);
-    res.status(200).json({ status: 'ok', data: vendors });
+    const result = await vendorService.searchVendors(parseDiscoveryQuery(req.query), searcherOf(req));
+    res.status(200).json({ status: 'ok', data: result.items, page: result.page });
   } catch (err) { next(err); }
 });
 
-// GET /api/vendors/discover/:id
+// GET /api/vendors/discover/:id[?latitude&longitude]
 //
-// One vendor's public profile, opened by direct link: the same listing,
-// the same roles and the same plan gate as /browse and /nearby (see
-// vendor.service.ts's getPublicVendor). Archived or inactive: 404.
+// One vendor's public profile, opened by direct link: the same engine,
+// listing, roles and plan gate as /browse and /nearby (with distanceKm and
+// ringKm when a location is sent). Not findable: 404.
 router.get('/discover/:id', requireEventAdminOrVendor, async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const auth = req as AuthenticatedRequest;
-    const vendor = await vendorService.getPublicVendor(req.params['id'] as string, auth.user.tenantId);
+    const vendor = await vendorService.getPublicVendor(req.params['id'] as string, searcherOf(req), parseCoordinates(req.query));
     res.status(200).json({ status: 'ok', data: vendor });
   } catch (err) { next(err); }
 });
