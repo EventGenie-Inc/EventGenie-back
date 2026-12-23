@@ -82,6 +82,7 @@ describe('GET /api/config/features', () => {
       customTiers: true,
       qrCheckIn: true,
       eventCalendar: true,
+      publicWebsite: true,
     });
   });
 

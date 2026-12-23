@@ -39,9 +39,13 @@ export interface ConsoleStats {
   // archived guests left out, registrations awaiting approval in.
   guests: { total: number; byEventState: Record<Lowercase<ConsoleEventStatus>, number> };
   // Ticket 16, Round 6: vendor spaces by GET /api/admin/vendors's state
-  // rule (every space, platform-level ones included). Ticket 18 adds the
-  // count on the public website here.
-  vendors: { total: number; listed: number; hidden: number; archived: number };
+  // rule (every space, platform-level ones included). onWebsite (Ticket 18):
+  // the spaces e-velope's public website lists, by the discovery engine's
+  // WEBSITE rule (vendor-discovery.ts): listed and found by Round 6's rules,
+  // and the organisation's plan has publicVendorListing; never a
+  // platform-level space; 0 while vendors or publicWebsite is off. A part of
+  // `listed`, not a fifth state.
+  vendors: { total: number; listed: number; hidden: number; archived: number; onWebsite: number };
   // Ticket 14, Round 7b: SMS fulfilment requests waiting to be replenished.
   fulfilment: { processing: number };
 }

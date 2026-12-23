@@ -584,6 +584,8 @@ model User {
   eventAssignments EventAssignment[]
   teamInvitesSent  TeamInvite[]      @relation("TeamInviteInvitedBy")
   termsAcceptances TermsAcceptance[]
+  // Ticket 18: the public API keys this super admin created.
+  apiKeysCreated                 ApiKey[]               @relation("ApiKeyCreatedBy")
 }
 
 // ─────────────────────────────────────────
@@ -765,6 +767,13 @@ model Event {
   // organiser may pause sales instead of switching them off (which is
   // refused once a ticket is sold). Meaningless while FREE.
   salesPaused                 Boolean         @default(false)
+  // Ticket 18: the organiser's "Show on e-velope's website" switch (the
+  // control centre, PUT /api/events/:id/website). Set on only while the
+  // event is PUBLIC and the organisation's plan has publicEventsOnWebsite;
+  // making the event PRIVATE, by any path, sets it back to false
+  // (eventRepository.update). The website shows an event only while all
+  // three hold, checked when it reads.
+  showOnWebsite               Boolean         @default(false)
   isArchived                  Boolean         @default(false)
   // When the event was archived; null while it is live (restoring clears
   // it). Starts the Memory Hub retention clock: 30 days later its photos
@@ -2561,6 +2570,18 @@ model SubscriptionTierConfig {
   // Celebrate and Elevate (20261207090000_event_calendar_setting); a tier
   // with no row: on except Spark (tier-capabilities.util.ts).
   eventCalendarEnabled      Boolean          @default(false)
+  // Ticket 18, the public website (publicWebsite). Both organisation-wide,
+  // read from the tenant's plan only (resolveTenantPlan), so an Event Pass
+  // or a grant never gives them.
+  // publicEventsOnWebsite: the organisation's public events may be shown on
+  // e-velope's website (each by its own Event.showOnWebsite). On for
+  // Celebrate and Elevate (20261223203500_ticket_18_foundations); a tier
+  // with no row: on except Free and Spark (tier-capabilities.util.ts).
+  publicEventsOnWebsite     Boolean          @default(false)
+  // publicVendorListing: the organisation's vendors that discovery finds are
+  // shown on e-velope's website. On for Elevate (same migration); off on a
+  // tier with no row.
+  publicVendorListing       Boolean          @default(false)
   // e-velope's commission on ticket sales for events on this tier, in basis
   // points (200 = 2%), 0 to 1000 (CHECK). Read through resolveEventPlan;
   // stored on each TicketOrder at checkout (Ticket 9, Round A2).
@@ -2629,6 +2650,11 @@ model CustomTier {
   // The events calendar. Existing tiers were switched on by its migration
   // (20261207090000_event_calendar_setting); a new one starts off.
   eventCalendarEnabled      Boolean  @default(false)
+  // Ticket 18, the public website. Existing tiers: publicEventsOnWebsite on
+  // where publicEventsEnabled is, publicVendorListing off
+  // (20261223203500_ticket_18_foundations); a new one starts with both off.
+  publicEventsOnWebsite     Boolean  @default(false)
+  publicVendorListing       Boolean  @default(false)
   // Ticket commission in basis points (200 = 2%), 0 to 1000 (CHECK). Null:
   // the rate of the standard tier the tenant's billing state gives
   // (effective-plan.util.ts). Existing tiers were set to 200.
@@ -3976,4 +4002,48 @@ model TenantTicketingControl {
   updatedAt                 DateTime  @updatedAt
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+}
+
+// ─────────────────────────────────────────
+//  PUBLIC API KEYS (Ticket 18, Round 1)
+//
+//  How e-velope's public website (and, later, real integrations) read
+//  e-velope data through /public/v1, never by signing in. Made, listed and
+//  revoked by a super admin (/api/admin/api-keys), every change audited.
+//
+//  The key itself is shown once, when it is made, and never stored: only
+//  its SHA-256 (keyHash, looked up on every request) and its first
+//  characters (keyPrefix) so the super admin can tell keys apart.
+//
+//  PUBLISHABLE (the website's): reads public data only, works only from its
+//  allowedOrigins (the request's Origin), rate-limited per key. SECRET is
+//  reserved for server-to-server integrations: none can be made yet, and
+//  the middleware refuses one. revokedAt set: refused from then on; a key is
+//  never deleted.
+// ─────────────────────────────────────────
+enum ApiKeyKind {
+  PUBLISHABLE
+  SECRET
+}
+
+model ApiKey {
+  id                 String     @id @default(cuid())
+  name               String
+  kind               ApiKeyKind @default(PUBLISHABLE)
+  keyHash            String     @unique
+  keyPrefix          String
+  // Exact origins ("https://www.e-velope.co.za"): no path, no trailing slash.
+  allowedOrigins     String[]   @default([])
+  // The whole key's budget, requests a minute across every visitor (the
+  // per-visitor limit is separate, 60). Set by the super admin.
+  rateLimitPerMinute Int        @default(10000)
+  createdByUserId    String
+  createdAt          DateTime   @default(now())
+  // Recorded at most once a minute per key (api-key.middleware.ts).
+  lastUsedAt         DateTime?
+  revokedAt          DateTime?
+
+  createdBy User @relation("ApiKeyCreatedBy", fields: [createdByUserId], references: [id])
+
+  @@index([createdAt])
 }

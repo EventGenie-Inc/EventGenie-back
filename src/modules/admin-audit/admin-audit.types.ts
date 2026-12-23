@@ -118,6 +118,14 @@ export const ADMIN_AUDIT_ACTIONS = {
   // The super admin's ticketing controls on an organisation (details: the
   // control, on or off, the reason, the state after).
   TICKETING_CONTROL_CHANGED: 'TICKETING_CONTROL_CHANGED',
+  // Ticket 18: the public API's keys (api-key.service.ts), platform-wide.
+  // Details: { apiKeyId, name, kind, keyPrefix, allowedOrigins,
+  // rateLimitPerMinute } (created), { apiKeyId, keyPrefix, changes: { field:
+  // { from, to } } } (updated: name, rateLimitPerMinute) or { apiKeyId,
+  // name, keyPrefix } (revoked). Never the key or its hash.
+  API_KEY_CREATED: 'API_KEY_CREATED',
+  API_KEY_UPDATED: 'API_KEY_UPDATED',
+  API_KEY_REVOKED: 'API_KEY_REVOKED',
   // Any other super admin write, recorded by admin-audit.middleware.ts from
   // the request itself (method, path, which fields were sent).
   API_WRITE: 'API_WRITE',

@@ -55,6 +55,12 @@ export interface PlanSettings {
   // The events calendar (eventCalendar). The tenant's own: never on an
   // event's plan.settings (event-plan-view.util.ts).
   eventCalendarEnabled?: boolean;
+  // Ticket 18, e-velope's public website (publicWebsite). The tenant's own:
+  // never on an event's plan.settings. publicEventsOnWebsite: its public
+  // events may be switched onto the website; publicVendorListing: its
+  // vendors that discovery finds are shown there.
+  publicEventsOnWebsite?: boolean;
+  publicVendorListing?: boolean;
   // Ticket 14 (Round 1: settings only, nothing enforces them yet). null =
   // unlimited, 0 = none. All four are the organisation's, never on an
   // event's plan.settings (event-plan-view.util.ts). Seats go with team
@@ -78,6 +84,8 @@ type FeatureSettingKey =
   | 'qrCheckInEnabled'
   | 'invitationDesignsEnabled'
   | 'eventCalendarEnabled'
+  | 'publicEventsOnWebsite'
+  | 'publicVendorListing'
   | 'maxSeats'
   | 'announcementsPerPeriod';
 
@@ -94,6 +102,8 @@ const SETTING_FEATURE: Record<FeatureSettingKey, FeatureName> = {
   qrCheckInEnabled: 'qrCheckIn',
   invitationDesignsEnabled: 'invitationDesigns',
   eventCalendarEnabled: 'eventCalendar',
+  publicEventsOnWebsite: 'publicWebsite',
+  publicVendorListing: 'publicWebsite',
   maxSeats: 'teamMembers',
   announcementsPerPeriod: 'announcements',
 };
@@ -119,6 +129,8 @@ export const planSettingsFromValues = (values: PlanValues): PlanSettings => {
     qrCheckInEnabled: values.qrCheckInEnabled,
     invitationDesignsEnabled: values.invitationDesignsEnabled,
     eventCalendarEnabled: values.eventCalendarEnabled,
+    publicEventsOnWebsite: values.publicEventsOnWebsite,
+    publicVendorListing: values.publicVendorListing,
     maxSeats: values.maxSeats,
     emailCredits: values.emailCredits,
     reminderRoundsPerPeriod: values.reminderRoundsPerPeriod,

@@ -15,16 +15,18 @@ const TIER_CAPABILITY_LABELS: Record<TierCapability, string> = {
   customRsvpFieldsEnabled: 'Additional fields',
   qrCheckInEnabled: 'QR check-in',
   eventCalendarEnabled: 'Events calendar',
+  publicEventsOnWebsite: "Events on e-velope's website",
 };
 
-// The capability settings (tier-capabilities.util.ts), guest export and
-// invitation designs are booleans or absent; anything else is a 422 rather
-// than a Prisma type error (a 500).
-type SwitchField = TierCapability | 'guestExportEnabled' | 'invitationDesignsEnabled';
+// The capability settings (tier-capabilities.util.ts), guest export,
+// invitation designs and the public vendor listing are booleans or absent;
+// anything else is a 422 rather than a Prisma type error (a 500).
+type SwitchField = TierCapability | 'guestExportEnabled' | 'invitationDesignsEnabled' | 'publicVendorListing';
 const SWITCH_LABELS: Record<SwitchField, string> = {
   ...TIER_CAPABILITY_LABELS,
   guestExportEnabled: 'Guest list export',
   invitationDesignsEnabled: 'Invitation designs',
+  publicVendorListing: "Vendors on e-velope's website",
 };
 
 const assertCapabilitySettings = (body: Partial<Record<SwitchField, unknown>>): void => {

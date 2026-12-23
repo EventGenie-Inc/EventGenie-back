@@ -90,6 +90,14 @@ export const FEATURE_NAMES = [
   // eventCalendarEnabled. Off: the route is 404 and planSettings has no
   // eventCalendarEnabled. Nothing is stored for it, so nothing is kept.
   'eventCalendar',
+  // Ticket 18, e-velope's public website reading upcoming events and
+  // vendors through the public API (/public/v1, API keys). Off: /public/v1
+  // is 404 for everyone, the event's website switch
+  // (PUT /api/events/:id/website) is 404, planSettings and /api/config/plans
+  // have no publicEventsOnWebsite or publicVendorListing, and the dashboard
+  // counts no vendor on the website. The keys, the switches and the plan
+  // settings are kept.
+  'publicWebsite',
 ] as const;
 
 export type FeatureName = (typeof FEATURE_NAMES)[number];

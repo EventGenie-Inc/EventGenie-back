@@ -9,6 +9,7 @@ import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
 import { guestTicketLabels } from '../guest/guest-export.util.js';
 import { adminConsoleRepository, type ConsoleEventRow, type EventFilters } from './admin-console.repository.js';
 import { vendorAdminRepository } from '../vendor/vendor-admin.repository.js';
+import { countDiscoverableVendors } from '../vendor/vendor-discovery.js';
 import {
   CONSOLE_EVENT_STATUSES,
   DEFAULT_PAGE_SIZE,
@@ -146,9 +147,11 @@ export const adminConsoleService = {
       adminConsoleRepository.countGuests(null, now),
       fulfilmentRequestService.countProcessing(),
     ]);
-    const [guestCounts, vendorCounts] = await Promise.all([
+    const [guestCounts, vendorCounts, onWebsite] = await Promise.all([
       Promise.all(CONSOLE_EVENT_STATUSES.map((status) => adminConsoleRepository.countGuests(status, now))),
       Promise.all((['ALL', 'LISTED', 'HIDDEN', 'ARCHIVED'] as const).map((state) => vendorAdminRepository.countSpaces(state))),
+      // Ticket 18: what the public website would list, by its own rule.
+      countDiscoverableVendors({ audience: 'WEBSITE', now }),
     ]);
     const byEventState = Object.fromEntries(
       CONSOLE_EVENT_STATUSES.map((status, i) => [status.toLowerCase(), guestCounts[i]!])
@@ -158,7 +161,7 @@ export const adminConsoleService = {
       tenants: { total: tenants },
       events: { total, draft, live, finished, cancelled, archived },
       guests: { total: guests, byEventState },
-      vendors: { total: vendorTotal, listed, hidden, archived: vendorsArchived },
+      vendors: { total: vendorTotal, listed, hidden, archived: vendorsArchived, onWebsite },
       fulfilment: { processing },
     };
   },

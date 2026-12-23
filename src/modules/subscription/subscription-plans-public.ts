@@ -1,6 +1,7 @@
 import { type SubscriptionPeriod, type SubscriptionTier } from '@prisma/client';
 import { ONCE_OFF_DAYS, ONCE_OFF_PRICES_CENTS, SUBSCRIPTION_PRICES_CENTS, isPaidTier, isPlanOffered } from './subscription-plans.config.js';
-import { resolveStandardPlan, type PlanLimitKey } from '../subscription-tier-config/effective-plan.util.js';
+import { resolveStandardPlan, type PlanLimitKey, type PlanSwitchKey } from '../subscription-tier-config/effective-plan.util.js';
+import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
 
 // ─────────────────────────────────────────
 //  THE PUBLIC PLAN PRICES (Ticket 14, Round 2b)
@@ -24,6 +25,11 @@ import { resolveStandardPlan, type PlanLimitKey } from '../subscription-tier-con
 //  plan for a one-time payment, ONCE_OFF_PRICES_CENTS; null for Free, which
 //  is never bought), and onceOffDays at the top. Whether a given
 //  organisation may buy one is GET /api/once-offs's to say.
+//
+//  Ticket 18: each plan's two public-website switches
+//  (PUBLIC_PLAN_SWITCH_KEYS, publicEventsOnWebsite and publicVendorListing),
+//  resolved the same way, true or false. Left out while publicWebsite is
+//  off, as planSettings leaves them out.
 // ─────────────────────────────────────────
 
 export const PUBLIC_PLAN_ORDER: SubscriptionTier[] = ['FREE', 'SPARK', 'CELEBRATE', 'ELEVATE'];
@@ -39,12 +45,17 @@ export const PUBLIC_PLAN_LIMIT_KEYS = [
 
 export type PublicPlanLimitKey = (typeof PUBLIC_PLAN_LIMIT_KEYS)[number];
 
+export const PUBLIC_PLAN_SWITCH_KEYS = ['publicEventsOnWebsite', 'publicVendorListing'] as const satisfies readonly PlanSwitchKey[];
+
+export type PublicPlanSwitchKey = (typeof PUBLIC_PLAN_SWITCH_KEYS)[number];
+
 export type PublicPlanDto = {
   tier: SubscriptionTier;
   pricesCents: Record<SubscriptionPeriod, number>;
   offered: Record<SubscriptionPeriod, boolean>;
   onceOffPriceCents: number | null;
-} & Record<PublicPlanLimitKey, number | null>;
+} & Record<PublicPlanLimitKey, number | null> &
+  Partial<Record<PublicPlanSwitchKey, boolean>>;
 
 export interface PublicPlansDto {
   currency: 'ZAR';
@@ -64,6 +75,8 @@ const publicPlan = async (tier: SubscriptionTier): Promise<PublicPlanDto> => {
     offered: { MONTHLY: offeredFor(tier, 'MONTHLY'), ANNUAL: offeredFor(tier, 'ANNUAL') },
     onceOffPriceCents: isPaidTier(tier) ? ONCE_OFF_PRICES_CENTS[tier] : null,
     ...limits,
+    ...(isFeatureEnabled('publicWebsite') &&
+      (Object.fromEntries(PUBLIC_PLAN_SWITCH_KEYS.map((key) => [key, values[key]])) as Record<PublicPlanSwitchKey, boolean>)),
   };
 };
 
