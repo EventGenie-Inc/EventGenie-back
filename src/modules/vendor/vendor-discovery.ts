@@ -108,8 +108,7 @@ const publicListingSelect = {
       name: true,
       category: true,
       description: true,
-      operatingDays: true,
-      operatingHours: true,
+      operatingSchedule: true,
       imageUrl: true,
       products: {
         where: { isArchived: false },

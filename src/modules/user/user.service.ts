@@ -12,6 +12,7 @@ import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
 import { normalizeEmail } from '../../shared/utils/email.util.js';
 import { isUniqueViolationOn } from '../../shared/utils/prisma-error.util.js';
 import { eventAssignmentRepository } from '../event-assignment/event-assignment.repository.js';
+import { vendorRepository } from '../vendor/vendor.repository.js';
 import { eventAssignmentLock } from '../event-assignment/event-assignment-lock.util.js';
 import { userInviteRepository } from './user-invite.repository.js';
 import { type SetAssignmentsDto } from './user.types.js';
@@ -133,10 +134,12 @@ const assertMayAssignRole = (input: AssertMayAssignRoleInput): void => {
 };
 
 type AssignmentRow = Awaited<ReturnType<typeof eventAssignmentRepository.findForTenant>>[number];
+type VendorSpaceLinkRow = Awaited<ReturnType<typeof vendorRepository.findSpaceLinksForTenant>>[number];
 
-const toMemberView = <U extends { id: string; isActive: boolean; isArchived: boolean; lockedAt: Date | null }>(
+const toMemberView = <U extends { id: string; role: PlatformRole; isActive: boolean; isArchived: boolean; lockedAt: Date | null }>(
   user: U,
   assignments: AssignmentRow[],
+  vendorLinks: VendorSpaceLinkRow[],
   creatorUserId: string | null
 ) => ({
   ...user,
@@ -153,6 +156,14 @@ const toMemberView = <U extends { id: string; isActive: boolean; isArchived: boo
   assignments: assignments
     .filter((a) => a.userId === user.id)
     .map((a) => ({ eventId: a.event.id, eventName: a.event.name, eventIsArchived: a.event.isArchived })),
+  // A vendor admin's vendor spaces (Ticket 16, Round 8), as an event admin's
+  // events above: the organisation's spaces they are linked to, oldest link
+  // first, an archived one included with isArchived. Empty for every other
+  // role (a link left from an earlier role is not shown).
+  vendorSpaces:
+    user.role === 'EVENT_VENDOR'
+      ? vendorLinks.filter((l) => l.userId === user.id).map((l) => ({ id: l.vendorSpace.id, name: l.vendorSpace.name, isArchived: l.vendorSpace.isArchived }))
+      : [],
 });
 
 export const userService = {
@@ -173,22 +184,28 @@ export const userService = {
   // someone, so hiding them (as this list used to) left no way back. Each
   // row is the user as before, plus `status` and `assignments` (an
   // EVENT_ADMIN's assigned events; empty = sees every event; an archived
-  // event still counts, see EventAssignment's schema comment).
+  // event still counts, see EventAssignment's schema comment), and
+  // `vendorSpaces` (an EVENT_VENDOR's linked vendor spaces).
   getTeam: async (tenantId: string) => {
-    const [users, assignments, creatorUserId] = await Promise.all([
+    const [users, assignments, vendorLinks, creatorUserId] = await Promise.all([
       userRepository.findAllForTeam(tenantId),
       eventAssignmentRepository.findForTenant(tenantId),
+      vendorRepository.findSpaceLinksForTenant(tenantId),
       resolveCreatorUserId(tenantId),
     ]);
-    return users.map((user) => toMemberView(user, assignments, creatorUserId));
+    return users.map((user) => toMemberView(user, assignments, vendorLinks, creatorUserId));
   },
 
   getMember: async (id: string, requestingRole: PlatformRole, tenantId: string | null) => {
     const user = await userService.getById(id, requestingRole, tenantId, true);
-    const [assignments, creatorUserId] = user.tenantId
-      ? await Promise.all([eventAssignmentRepository.findForTenant(user.tenantId), resolveCreatorUserId(user.tenantId)])
-      : [[], null];
-    return toMemberView(user, assignments, creatorUserId);
+    const [assignments, vendorLinks, creatorUserId] = user.tenantId
+      ? await Promise.all([
+          eventAssignmentRepository.findForTenant(user.tenantId),
+          vendorRepository.findSpaceLinksForTenant(user.tenantId),
+          resolveCreatorUserId(user.tenantId),
+        ])
+      : [[], [], null];
+    return toMemberView(user, assignments, vendorLinks, creatorUserId);
   },
 
   // PUT /api/users/:id/assignments — replaces the member's whole list.

@@ -1390,8 +1390,16 @@ model VendorService {
   name           String
   category       VendorCategory
   description    String?
+  // The old free-text hours: unused since Ticket 16, Round 8 (never read or
+  // written, left out of every response), dropped in the later clean-up.
   operatingDays  String?
   operatingHours String?
+  // The service's hours (Ticket 16, Round 8; Levy, 23 Dec): a list of
+  // { day, open, close }, e.g. [{"day":"MONDAY","open":"08:00","close":"17:00"}],
+  // checked and sorted Monday to Sunday by vendor-service-schedule.util.ts.
+  // A day not in the list is closed; open all day is 00:00 to 23:59. null:
+  // the vendor hasn't set hours.
+  operatingSchedule Json?
   isArchived     Boolean        @default(false)
   archivedAt     DateTime?
   createdAt      DateTime       @default(now())

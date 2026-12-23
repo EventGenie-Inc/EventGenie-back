@@ -20,6 +20,7 @@ import { userInviteService } from '../user/user-invite.service.js';
 import { isUniqueViolationOfIndex } from '../../shared/utils/prisma-error.util.js';
 import { discoverVendor, discoverVendors, type DiscoveryQuery } from './vendor-discovery.js';
 import { parseServiceCategory } from './vendor-categories.js';
+import { parseOperatingSchedule } from './vendor-service-schedule.util.js';
 
 // Who is searching the marketplace: their role (a super admin searches while
 // the vendors feature is off) and organisation (whose plan is checked).
@@ -460,9 +461,15 @@ export const vendorService = {
 
   // The category: one of VendorCategory, else 422 (Ticket 16, Round 6; it
   // used to reach Prisma and fail as a 500). Required on create.
+  // The hours (operatingSchedule, Ticket 16 Round 8): checked and sorted by
+  // parseOperatingSchedule, else 422; optional (left out: none set). The old
+  // operatingDays and operatingHours are ignored (the repository never
+  // writes them).
   createService: async (vendorSpaceId: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, body: CreateVendorServiceDto) => {
     const space = await vendorService.getSpaceById(vendorSpaceId, requestingRole, tenantId);
-    const data = { ...body, category: parseServiceCategory(body.category, true) };
+    const { operatingSchedule: rawSchedule, ...rest } = body;
+    const schedule = parseOperatingSchedule(rawSchedule);
+    const data = { ...rest, category: parseServiceCategory(body.category, true), ...(schedule !== undefined && { operatingSchedule: schedule }) };
     const change = await vendorImagesService.planImage(data, { kind: 'VENDOR_SERVICE', tenantId: space.tenantId, vendorSpaceId, vendorServiceId: null }, null);
     if (!change) return vendorRepository.createService(vendorSpaceId, userId, data);
     return vendorRepository.withTransaction(async (tx) => {
@@ -475,7 +482,10 @@ export const vendorService = {
   updateService: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, body: UpdateVendorServiceDto, scope?: VendorRouteScope) => {
     const current = await vendorService.getServiceById(id, requestingRole, tenantId, false, scope);
     const category = parseServiceCategory(body.category, false);
-    const data = { ...body, ...(category !== undefined && { category }) };
+    // null clears the hours; left out keeps them.
+    const { operatingSchedule: rawSchedule, ...rest } = body;
+    const schedule = parseOperatingSchedule(rawSchedule);
+    const data = { ...rest, ...(category !== undefined && { category }), ...(schedule !== undefined && { operatingSchedule: schedule }) };
     const ownerTenantId = await spaceTenantId(current.vendorSpaceId);
     const change = await vendorImagesService.planImage(
       data,
