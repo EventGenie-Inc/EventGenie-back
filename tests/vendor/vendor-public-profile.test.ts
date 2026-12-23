@@ -21,7 +21,7 @@ const get = (actor: Actor, path: string) => request(app).get(path).set(headersFo
 const profile = (actor: Actor, id: string) => get(actor, `/api/vendors/discover/${id}`);
 
 // The search listing's keys (vendor-admins.test.ts), without distanceKm.
-const SPACE_KEYS = ['id', 'name', 'description', 'area', 'latitude', 'longitude', 'isVerified', 'imageUrls', 'vendorServices']; // no isPriority (Ticket 16)
+const SPACE_KEYS = ['id', 'name', 'description', 'area', 'latitude', 'longitude', 'isVerified', 'imageUrl', 'vendorServices']; // no isPriority (Ticket 16)
 const CONTACT_KEYS = ['email', 'phoneNumber', 'website'];
 
 let restoreTiers: (() => Promise<void>) | null = null;
@@ -58,13 +58,19 @@ const listing = async () => {
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   const space = await prisma.vendorSpace.update({
     where: { id: created.body.data.id },
-    data: { imageUrls: ['https://res.cloudinary.com/x/image/upload/v1/test/profile.jpg'], imagePublicIds: ['test/t/secret-public-id'] },
+    data: {
+        imageUrl: 'https://res.cloudinary.com/x/image/upload/v1/test/profile.jpg',
+        imagePublicId: 'test/t/secret-public-id',
+        // The old lists (unused since Ticket 16, Round 4) never reach a response.
+        imageUrls: ['https://res.cloudinary.com/x/image/upload/v1/test/old-list.jpg'],
+        imagePublicIds: ['test/t/old-list-public-id'],
+      },
   });
   const owner = await createVendor(listed.tenantId, [space.id], listed.admin.id);
   const service = await createService(space.id, listed.admin.id);
-  await prisma.vendorService.update({ where: { id: service.id }, data: { imagePublicIds: ['test/t/service-public-id'] } });
+  await prisma.vendorService.update({ where: { id: service.id }, data: { imagePublicId: 'test/t/service-public-id', imagePublicIds: ['test/t/old-service-list'] } });
   const product = await prisma.product.create({
-    data: { vendorServiceId: service.id, name: 'Bouquet', price: 450, imagePublicIds: ['test/t/product-public-id'], createdBy: listed.admin.id, updatedBy: listed.admin.id },
+    data: { vendorServiceId: service.id, name: 'Bouquet', price: 450, imagePublicId: 'test/t/product-public-id', imagePublicIds: ['test/t/old-product-list'], createdBy: listed.admin.id, updatedBy: listed.admin.id },
   });
   await prisma.product.create({ data: { vendorServiceId: service.id, name: 'Old bouquet', isArchived: true, createdBy: listed.admin.id, updatedBy: listed.admin.id } });
   await prisma.vendorService.create({
@@ -84,14 +90,14 @@ describe('GET /api/vendors/discover/:id: one public profile', () => {
     expect(found).toMatchObject({
       id: space.id, name: space.name, description: 'Flowers for weddings', area: 'Gardens, Cape Town',
       latitude: -33.93, longitude: 18.41, isVerified: false,
-      imageUrls: ['https://res.cloudinary.com/x/image/upload/v1/test/profile.jpg'],
+      imageUrl: 'https://res.cloudinary.com/x/image/upload/v1/test/profile.jpg',
     });
     expect(found.vendorServices).toHaveLength(1);
     expect(Object.keys(found.vendorServices[0]).sort()).toEqual(
-      ['id', 'name', 'category', 'description', 'operatingDays', 'operatingHours', 'imageUrls', 'products'].sort()
+      ['id', 'name', 'category', 'description', 'operatingDays', 'operatingHours', 'imageUrl', 'products'].sort()
     );
     expect(found.vendorServices[0].products).toEqual([
-      { id: product.id, name: 'Bouquet', description: null, price: 450, currency: 'ZAR', isAvailable: true, imageUrls: [] },
+      { id: product.id, name: 'Bouquet', description: null, price: 450, currency: 'ZAR', isAvailable: true, imageUrl: null },
     ]);
 
     // Exactly what browse returns for the same space.
@@ -101,7 +107,7 @@ describe('GET /api/vendors/discover/:id: one public profile', () => {
 
     const text = JSON.stringify(found);
     for (const secret of [
-      'Kloof St', '8001', '931234', '411678', email, '555 0123', 'flowers.example.test', 'public-id',
+      'Kloof St', '8001', '931234', '411678', email, '555 0123', 'flowers.example.test', 'public-id', 'old-list', 'imageUrls', 'imagePublicId',
       listed.tenantId, listed.admin.id, listed.admin.email, owner.id, owner.email, owner.firebaseUid,
       'firebaseUid', 'vendorSpaceUsers', 'createdBy', 'updatedBy', 'tenant', 'show', 'isActive', 'isArchived', 'archivedAt',
       'Old bouquet', 'Retired service',

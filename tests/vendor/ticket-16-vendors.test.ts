@@ -233,7 +233,12 @@ describe("the super admin's vendor list", () => {
   beforeAll(async () => {
     installFirebaseMock();
     org = await createVendorOrg(tenantIds);
-    listed = (await createSpace(org.tenantId, org.admin.id, { imageUrls: ['https://res.cloudinary.com/x/image/upload/v1/first.jpg', 'https://res.cloudinary.com/x/image/upload/v1/second.jpg'], imagePublicIds: ['p/1', 'p/2'] })).id;
+    listed = (await createSpace(org.tenantId, org.admin.id, {
+      imageUrl: 'https://res.cloudinary.com/x/image/upload/v1/first.jpg',
+      imagePublicId: 'p/1',
+      // The old lists, a different first image: the card is the single field's (Round 4).
+      oldImageLists: { imageUrls: ['https://res.cloudinary.com/x/image/upload/v1/old.jpg'], imagePublicIds: ['p/old'] },
+    })).id;
     hidden = (await createSpace(org.tenantId, org.admin.id, { isActive: false })).id;
     archived = (await createSpace(org.tenantId, org.admin.id, { isArchived: true })).id;
     await createService(listed, org.admin.id);
@@ -260,7 +265,7 @@ describe("the super admin's vendor list", () => {
     const page = await listOf(`tenantId=${org.tenantId}`);
     const item = page.items.find((i) => i['id'] === listed)!;
     expect(Object.keys(item).sort()).toEqual(
-      ['id', 'name', 'email', 'area', 'isActive', 'isArchived', 'isVerified', 'archivedAt', 'createdAt', 'updatedAt', 'tenant', 'state', 'cardImageUrl', 'serviceCount'].sort()
+      ['id', 'name', 'email', 'website', 'area', 'isActive', 'isArchived', 'isVerified', 'archivedAt', 'createdAt', 'updatedAt', 'tenant', 'state', 'cardImageUrl', 'serviceCount'].sort()
     );
     expect(item).toMatchObject({ state: 'LISTED', cardImageUrl: 'https://res.cloudinary.com/x/image/upload/v1/first.jpg', serviceCount: 1, tenant: { id: org.tenantId } });
     expect(page.items.find((i) => i['id'] === hidden)).toMatchObject({ state: 'HIDDEN', cardImageUrl: null, serviceCount: 0 });
@@ -421,8 +426,9 @@ describe("the organisation's vendor space list by state", () => {
   it('ACTIVE by default (as before); LISTED, HIDDEN, ARCHIVED, ALL; includeArchived=true is ALL; each with its state and picture', async () => {
     const org = await createVendorOrg(tenantIds);
     const listed = await createSpace(org.tenantId, org.admin.id, {
-      imageUrls: ['https://res.cloudinary.com/x/image/upload/v1/own.jpg', 'https://res.cloudinary.com/x/image/upload/v1/own-second.jpg'],
-      imagePublicIds: ['p/own', 'p/own-second'],
+      imageUrl: 'https://res.cloudinary.com/x/image/upload/v1/own.jpg',
+      imagePublicId: 'p/own',
+      oldImageLists: { imageUrls: ['https://res.cloudinary.com/x/image/upload/v1/old.jpg'], imagePublicIds: ['p/old'] },
     });
     const hidden = await createSpace(org.tenantId, org.admin.id, { isActive: false });
     const archived = await createSpace(org.tenantId, org.admin.id, { isArchived: true });

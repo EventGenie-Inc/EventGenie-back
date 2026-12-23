@@ -407,7 +407,7 @@ describe('Memory Hub and guest export refusals name no plan (wording chore)', ()
 
 describe('marketplace search returns the public listing only (vendor admins may use it)', () => {
   const CONTACT_KEYS = ['email', 'phoneNumber', 'website'];
-  const SPACE_KEYS = ['id', 'name', 'description', 'area', 'latitude', 'longitude', 'isVerified', 'imageUrls', 'vendorServices']; // no isPriority (Ticket 16)
+  const SPACE_KEYS = ['id', 'name', 'description', 'area', 'latitude', 'longitude', 'isVerified', 'imageUrl', 'vendorServices']; // no isPriority (Ticket 16)
 
   // A listed organisation's space made through the API (so its area is
   // derived as a tenant admin's create derives it), with contact details, a
@@ -433,13 +433,19 @@ describe('marketplace search returns the public listing only (vendor admins may 
     expect(created.status, JSON.stringify(created.body)).toBe(201);
     const space = await prisma.vendorSpace.update({
       where: { id: created.body.data.id },
-      data: { imageUrls: ['https://res.cloudinary.com/x/image/upload/v1/test/listing.jpg'], imagePublicIds: ['test/t/secret-public-id'] },
+      data: {
+        imageUrl: 'https://res.cloudinary.com/x/image/upload/v1/test/listing.jpg',
+        imagePublicId: 'test/t/secret-public-id',
+        // The old lists (unused since Ticket 16, Round 4) never reach a response.
+        imageUrls: ['https://res.cloudinary.com/x/image/upload/v1/test/old-list.jpg'],
+        imagePublicIds: ['test/t/old-list-public-id'],
+      },
     });
     const owner = await createVendor(listed.tenantId, [space.id], listed.admin.id);
     const service = await createService(space.id, listed.admin.id);
-    await prisma.vendorService.update({ where: { id: service.id }, data: { imagePublicIds: ['test/t/service-public-id'] } });
+    await prisma.vendorService.update({ where: { id: service.id }, data: { imagePublicId: 'test/t/service-public-id', imagePublicIds: ['test/t/old-service-list'] } });
     const product = await prisma.product.create({
-      data: { vendorServiceId: service.id, name: 'Wedding cake', price: 1500, imagePublicIds: ['test/t/product-public-id'], createdBy: listed.admin.id, updatedBy: listed.admin.id },
+      data: { vendorServiceId: service.id, name: 'Wedding cake', price: 1500, imagePublicId: 'test/t/product-public-id', imagePublicIds: ['test/t/old-product-list'], createdBy: listed.admin.id, updatedBy: listed.admin.id },
     });
     await prisma.product.create({ data: { vendorServiceId: service.id, name: 'Old cake', isArchived: true, createdBy: listed.admin.id, updatedBy: listed.admin.id } });
     return { searchingVendor, listed, space, owner, product, email };
@@ -467,15 +473,15 @@ describe('marketplace search returns the public listing only (vendor admins may 
       if (nearby) expect(found.distanceKm).toBe(1);
       expect(found.vendorServices).toHaveLength(1);
       expect(Object.keys(found.vendorServices[0]).sort()).toEqual(
-        ['id', 'name', 'category', 'description', 'operatingDays', 'operatingHours', 'imageUrls', 'products'].sort()
+        ['id', 'name', 'category', 'description', 'operatingDays', 'operatingHours', 'imageUrl', 'products'].sort()
       );
       expect(found.vendorServices[0].products).toEqual([
-        { id: product.id, name: 'Wedding cake', description: null, price: 1500, currency: 'ZAR', isAvailable: true, imageUrls: [] },
+        { id: product.id, name: 'Wedding cake', description: null, price: 1500, currency: 'ZAR', isAvailable: true, imageUrl: null },
       ]);
 
       const text = JSON.stringify(found);
       for (const secret of [
-        'Main Rd', '7708', '981234', '465678', email, '555 0199', 'private.example.test', 'public-id',
+        'Main Rd', '7708', '981234', '465678', email, '555 0199', 'private.example.test', 'public-id', 'old-list', 'imageUrls', 'imagePublicId',
         listed.tenantId, listed.admin.id, listed.admin.email, owner.id, owner.email, owner.firebaseUid,
         'firebaseUid', 'vendorSpaceUsers', 'createdBy', 'tenant', 'show',
       ]) {

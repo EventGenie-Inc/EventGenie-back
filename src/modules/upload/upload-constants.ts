@@ -18,13 +18,12 @@ export const EVENT_COVER_ALLOWED_FORMATS = 'jpg,png,webp';
 // ─────────────────────────────────────────
 //  VENDOR IMAGES (a vendor space's listing, a service's and a product's)
 //
-//  The cover's numbers: one photo of a business shown in a card. At most
-//  VENDOR_MEDIA_MAX_IMAGES on one listing, service or product (fixed here,
-//  not a plan setting: Levy, 2026-12-13).
+//  The cover's numbers: one photo of a business shown in a card. One image
+//  on a listing, service or product (Ticket 16, Round 4; Levy), as an
+//  event has one cover.
 // ─────────────────────────────────────────
 export const VENDOR_MEDIA_MAX_BYTES = 5 * 1024 * 1024;
 export const VENDOR_MEDIA_ALLOWED_FORMATS = 'jpg,jpeg,png,webp';
-export const VENDOR_MEDIA_MAX_IMAGES = 8;
 
 // ─────────────────────────────────────────
 //  INVITATION DESIGN (organiser's own uploaded design)

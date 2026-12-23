@@ -69,10 +69,10 @@ export const vendorAdminService = {
     const { page, pageSize, skip } = parsePaging(query);
     const filters = { state: parseState(query), terms: parseSearch(query), tenantId: parseId(query, 'tenantId') };
     const { rows, total } = await vendorAdminRepository.findSpaces(filters, skip, pageSize);
-    const items = rows.map(({ _count, imageUrls, ...row }) => ({
+    const items = rows.map(({ _count, imageUrl, ...row }) => ({
       ...row,
       state: vendorSpaceStateOf(row),
-      cardImageUrl: vendorCardImageUrl({ imageUrls }),
+      cardImageUrl: vendorCardImageUrl({ imageUrl }),
       serviceCount: _count.vendorServices,
     }));
     return { items, page, pageSize, total } satisfies Page<(typeof items)[number]>;

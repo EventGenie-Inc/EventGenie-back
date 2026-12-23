@@ -701,7 +701,8 @@ const doc = new Document({
         fieldRow('description', 'string', 'No', 'Product description'),
         fieldRow('price', 'number', 'No', 'Price in the specified currency'),
         fieldRow('currency', 'string', 'No', 'Currency code (default: ZAR)'),
-        fieldRow('imageUrls', 'string[]', 'No', 'Array of Cloudinary image URLs'),
+        fieldRow('imageUrl', 'string | null', 'No', 'The one image: the uploader\'s Cloudinary URL (with imagePublicId; both null removes it)'),
+        fieldRow('imagePublicId', 'string | null', 'No', 'The image\'s Cloudinary public id, from a signed upload'),
       ]),
       spacer(2),
 

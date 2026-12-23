@@ -53,7 +53,7 @@ router.param('vendorSpaceId', requireVendorSpaceAccess);
 // GET /api/vendors?state=ACTIVE|LISTED|HIDDEN|ARCHIVED|ALL
 // SUPER_ADMIN sees all, others see their own tenant's vendors (a vendor
 // admin, the spaces they are linked to). Each space carries its state
-// (LISTED, HIDDEN or ARCHIVED) and cardImageUrl (its first image, else
+// (LISTED, HIDDEN or ARCHIVED) and cardImageUrl (its image, else
 // null: the default card). An archived space is shown, never restored
 // here: the organisation asks support (Ticket 16).
 router.get('/', requireEventAdminOrVendor, async (req: Request, res: Response, next: NextFunction) => {

@@ -3,12 +3,12 @@ import { HttpError } from '../../shared/errors/http-error.js';
 import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
 import { requireCloudinaryConfig } from '../../shared/cloudinary/cloudinary.client.js';
 import { isCloudinaryDeliveryUrlFor } from '../upload/upload-folders.js';
-import { VENDOR_MEDIA_ALLOWED_FORMATS, VENDOR_MEDIA_MAX_BYTES, VENDOR_MEDIA_MAX_IMAGES } from '../upload/upload-constants.js';
+import { VENDOR_MEDIA_ALLOWED_FORMATS, VENDOR_MEDIA_MAX_BYTES } from '../upload/upload-constants.js';
 import { type RequestUploadSignatureDto, type UploadSignatureResponse, type VendorUploadPurpose } from '../upload/upload.types.js';
 import { storedFileService, type VendorStoredFileKind } from '../storage/stored-file.service.js';
 import { type VendorFileOwner } from '../storage/stored-file.repository.js';
 import { tenantRepository } from '../tenant/tenant.repository.js';
-import { vendorRepository, type VendorImages } from './vendor.repository.js';
+import { vendorRepository, type VendorImage } from './vendor.repository.js';
 import { assertVendorImagesAvailable } from './vendor-tier-enforcement.util.js';
 import { VENDOR_ERROR_CODES as CODES } from './vendor.types.js';
 
@@ -17,8 +17,9 @@ type Tx = Prisma.TransactionClient;
 // ─────────────────────────────────────────
 //  VENDOR IMAGES (STEERING "Storage")
 //
-//  A vendor space's listing, a service's and a product's images: at most
-//  VENDOR_MEDIA_MAX_IMAGES each, jpg/png/webp, 5MB, in
+//  A vendor space's listing, a service's and a product's image: ONE each
+//  (Ticket 16, Round 4; Levy), in imageUrl and imagePublicId, as an
+//  event's cover. jpg/png/webp, 5MB, in
 //  <env>/t/<tenantId>/v/<spaceId>/<listing|service|product>/<uuid> (a new
 //  space's listing images in the tenant's vendor-listing folder).
 //
@@ -30,14 +31,14 @@ type Tx = Prisma.TransactionClient;
 //  off (422, before anything else; never for a super admin) and when the
 //  organisation's plan has no vendor marketplace (403).
 //
-//  SAVING is the cover's shape (event-cover-image.util.ts): planImages,
-//  outside any transaction, accepts each new image through
+//  SAVING is the cover's shape (event-cover-image.util.ts): planImage,
+//  outside any transaction, accepts a new image through
 //  storedFileService.acceptUpload (this tenant's, this kind, signed for this
 //  space and this service or product or none yet, not yet used; Cloudinary's
-//  own size, an oversized one requested for deletion); applyImages, inside
-//  the save's transaction, attaches them and requests the deletion of the
-//  images the save drops. Images already on the record, sent back
-//  unchanged, aren't checked again.
+//  own size, an oversized one requested for deletion); applyImage, inside
+//  the save's transaction, attaches it and requests the deletion of the
+//  image it replaces or removes. The image already on the record, sent
+//  back unchanged, isn't checked again.
 // ─────────────────────────────────────────
 
 const NOT_FOUND = { SPACE: 'Vendor space not found', SERVICE: 'Vendor service not found', PRODUCT: 'Product not found' } as const;
@@ -45,6 +46,7 @@ const NOT_FOUND = { SPACE: 'Vendor space not found', SERVICE: 'Vendor service no
 const IMAGE_NOT_OURS_MESSAGE = "This image wasn't uploaded for this listing. Upload it again.";
 const IMAGE_URL_MISMATCH_MESSAGE = "An image's link must be the one our uploader returned for it. Upload it again.";
 const URL_EXTENSIONS = VENDOR_MEDIA_ALLOWED_FORMATS.split(',');
+const LISTS_GONE_MESSAGE = 'A listing has one image now: send imageUrl and imagePublicId instead of imageUrls and imagePublicIds.';
 
 export const vendorImageTooLargeMessage = (bytes: number): string =>
   `This image is too large (${(bytes / (1024 * 1024)).toFixed(1)}MB). Images must be ${VENDOR_MEDIA_MAX_BYTES / (1024 * 1024)}MB or smaller.`;
@@ -137,77 +139,68 @@ export const vendorImagesService = {
 
   // ── Saving ──────────────────────────────
 
-  // What a save does to a record's images, or null when it sends none
-  // (both arrays left out). The arrays go together, as pairs: url i is
-  // public id i. New images are accepted here, before any transaction (no
-  // Cloudinary call ever runs inside one); kept ones pass as they are.
-  planImages: async (
-    input: { imageUrls?: unknown; imagePublicIds?: unknown },
+  // What a save does to a record's one image (Ticket 16, Round 4), or null
+  // when it sends none (both fields left out). imageUrl and imagePublicId go
+  // together: both strings set or replace the image, both null remove it.
+  // A new image is accepted here, before any transaction (no Cloudinary call
+  // ever runs inside one); the one already on the record, sent back
+  // unchanged, passes as it is. The old lists (imageUrls, imagePublicIds)
+  // are refused, so a client still sending them learns at once rather than
+  // losing its images.
+  planImage: async (
+    input: { imageUrl?: unknown; imagePublicId?: unknown; imageUrls?: unknown; imagePublicIds?: unknown },
     owner: { kind: VendorStoredFileKind; tenantId: string | null; vendorSpaceId: string | null; vendorServiceId?: string | null; productId?: string | null },
-    current: VendorImages | null
+    current: VendorImage | null
   ): Promise<VendorImageChange | null> => {
-    if (input.imageUrls === undefined && input.imagePublicIds === undefined) return null;
-    const urls = input.imageUrls;
-    const ids = input.imagePublicIds;
-    if (!Array.isArray(urls) || !Array.isArray(ids) || urls.length !== ids.length) {
-      throw new HttpError(422, 'imageUrls and imagePublicIds must be lists of the same length, one link for each image.', CODES.MEDIA_INVALID);
+    if (input.imageUrls !== undefined || input.imagePublicIds !== undefined) {
+      throw new HttpError(422, LISTS_GONE_MESSAGE, CODES.MEDIA_INVALID);
     }
-    if (urls.length > VENDOR_MEDIA_MAX_IMAGES) {
-      throw new HttpError(422, `A listing can have at most ${VENDOR_MEDIA_MAX_IMAGES} images.`, CODES.MEDIA_TOO_MANY);
-    }
-    if (urls.some((u) => typeof u !== 'string') || ids.some((i) => typeof i !== 'string' || !i)) {
-      throw new HttpError(422, 'Each image needs its link and its public id.', CODES.MEDIA_INVALID);
-    }
-    if (new Set(ids).size !== ids.length) throw new HttpError(422, 'The same image is listed twice.', CODES.MEDIA_INVALID);
+    const { imageUrl: url, imagePublicId: id } = input;
+    if (url === undefined && id === undefined) return null;
+    const currentId = current?.imagePublicId ?? null;
 
-    const images: VendorImages = { imageUrls: urls as string[], imagePublicIds: ids as string[] };
-    const kept = new Map((current?.imagePublicIds ?? []).map((id, i) => [id, current!.imageUrls[i]]));
-    const newFileIds: string[] = [];
-    const fresh = images.imagePublicIds.filter((id, i) => !(kept.has(id) && kept.get(id) === images.imageUrls[i]));
-
-    if (fresh.length > 0) {
-      if (!owner.tenantId) throw invalidUpload('Images can only be added to a vendor space that belongs to an organisation.');
-      const { cloudName } = requireCloudinaryConfig();
-      // Every link first, so a mismatched pair is refused with nothing
-      // measured or requested for deletion.
-      for (const publicId of fresh) {
-        const url = images.imageUrls[images.imagePublicIds.indexOf(publicId)];
-        if (!isCloudinaryDeliveryUrlFor(url, { cloudName, resourceType: 'image', publicId, extensions: URL_EXTENSIONS })) {
-          throw new HttpError(422, IMAGE_URL_MISMATCH_MESSAGE, CODES.MEDIA_INVALID);
-        }
-      }
-      for (const publicId of fresh) {
-        const { file } = await storedFileService.acceptUpload({
-          publicId,
-          kind: owner.kind,
-          resourceType: 'IMAGE',
-          tenantId: owner.tenantId,
-          eventId: null,
-          vendorSpaceId: owner.vendorSpaceId,
-          vendorServiceId: owner.vendorServiceId ?? null,
-          productId: owner.productId ?? null,
-          notFoundMessage: IMAGE_NOT_OURS_MESSAGE,
-          tooLarge: (bytes) => new HttpError(422, vendorImageTooLargeMessage(bytes), CODES.MEDIA_TOO_LARGE),
-        });
-        newFileIds.push(file.id);
-      }
+    // Kept as it is (an older product's link with no public id included).
+    if (current && url === current.imageUrl && id === current.imagePublicId) {
+      return { image: { imageUrl: current.imageUrl, imagePublicId: current.imagePublicId }, newFileId: null, removedPublicId: null };
+    }
+    // Removed.
+    if (url === null && id === null) {
+      return { image: { imageUrl: null, imagePublicId: null }, newFileId: null, removedPublicId: currentId };
+    }
+    if (typeof url !== 'string' || typeof id !== 'string' || !id) {
+      throw new HttpError(422, 'Send the image as imageUrl and imagePublicId together, or both null to remove it.', CODES.MEDIA_INVALID);
     }
 
-    const removedPublicIds = (current?.imagePublicIds ?? []).filter((id) => !images.imagePublicIds.includes(id));
-    return { images, newFileIds, removedPublicIds };
+    // A new image: our uploader's link for exactly this public id, checked
+    // first, so a mismatched pair is refused with nothing measured or
+    // requested for deletion.
+    if (!owner.tenantId) throw invalidUpload('Images can only be added to a vendor space that belongs to an organisation.');
+    const { cloudName } = requireCloudinaryConfig();
+    if (!isCloudinaryDeliveryUrlFor(url, { cloudName, resourceType: 'image', publicId: id, extensions: URL_EXTENSIONS })) {
+      throw new HttpError(422, IMAGE_URL_MISMATCH_MESSAGE, CODES.MEDIA_INVALID);
+    }
+    const { file } = await storedFileService.acceptUpload({
+      publicId: id,
+      kind: owner.kind,
+      resourceType: 'IMAGE',
+      tenantId: owner.tenantId,
+      eventId: null,
+      vendorSpaceId: owner.vendorSpaceId,
+      vendorServiceId: owner.vendorServiceId ?? null,
+      productId: owner.productId ?? null,
+      notFoundMessage: IMAGE_NOT_OURS_MESSAGE,
+      tooLarge: (bytes) => new HttpError(422, vendorImageTooLargeMessage(bytes), CODES.MEDIA_TOO_LARGE),
+    });
+    return { image: { imageUrl: url, imagePublicId: id }, newFileId: file.id, removedPublicId: currentId !== id ? currentId : null };
   },
 
-  // Inside the save's transaction, once the record exists: the new images
-  // attached to it (409 UPLOAD_ALREADY_USED if one was used meanwhile, and
-  // the save rolls back), the dropped ones requested for deletion.
-  applyImages: async (tx: Tx, change: VendorImageChange, kind: VendorStoredFileKind, tenantId: string | null, owner: VendorFileOwner, now: Date = new Date()): Promise<void> => {
-    for (const fileId of change.newFileIds) await storedFileService.attach(tx, fileId, { eventId: null, vendor: owner }, now);
-    if (change.removedPublicIds.length > 0 && tenantId) {
-      await storedFileService.requestDeletion(
-        tx,
-        { tenantId, kind, publicId: { in: change.removedPublicIds }, vendorSpaceId: owner.vendorSpaceId },
-        now
-      );
+  // Inside the save's transaction, once the record exists: the new image
+  // attached to it (409 UPLOAD_ALREADY_USED if it was used meanwhile, and
+  // the save rolls back), the replaced or removed one requested for deletion.
+  applyImage: async (tx: Tx, change: VendorImageChange, kind: VendorStoredFileKind, tenantId: string | null, owner: VendorFileOwner, now: Date = new Date()): Promise<void> => {
+    if (change.newFileId) await storedFileService.attach(tx, change.newFileId, { eventId: null, vendor: owner }, now);
+    if (change.removedPublicId && tenantId) {
+      await storedFileService.requestDeletion(tx, { tenantId, kind, publicId: change.removedPublicId, vendorSpaceId: owner.vendorSpaceId }, now);
     }
   },
 
@@ -220,7 +213,9 @@ export const vendorImagesService = {
 };
 
 export interface VendorImageChange {
-  images: VendorImages;
-  newFileIds: string[];
-  removedPublicIds: string[];
+  image: VendorImage;
+  // The new upload to attach (null when kept or removed).
+  newFileId: string | null;
+  // The image it replaces or removes, to request for deletion.
+  removedPublicId: string | null;
 }

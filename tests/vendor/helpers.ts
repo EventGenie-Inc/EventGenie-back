@@ -24,8 +24,10 @@ export const createSpace = (
   opts: {
     isArchived?: boolean;
     archivedAt?: Date | null;
-    imageUrls?: string[];
-    imagePublicIds?: string[];
+    imageUrl?: string | null;
+    imagePublicId?: string | null;
+    // The old lists (unused since Ticket 16, Round 4), to prove nothing reads them.
+    oldImageLists?: { imageUrls: string[]; imagePublicIds: string[] };
     name?: string;
     isActive?: boolean;
     latitude?: number;
@@ -44,8 +46,9 @@ export const createSpace = (
       isActive: opts.isActive ?? true,
       isArchived: opts.isArchived ?? false,
       archivedAt: opts.archivedAt ?? (opts.isArchived ? new Date() : null),
-      imageUrls: opts.imageUrls ?? [],
-      imagePublicIds: opts.imagePublicIds ?? [],
+      imageUrl: opts.imageUrl ?? null,
+      imagePublicId: opts.imagePublicId ?? null,
+      ...(opts.oldImageLists ?? {}),
     },
   });
 
