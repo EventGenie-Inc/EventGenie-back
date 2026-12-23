@@ -29,7 +29,9 @@ import { eventService } from './event.service.js';
 //    resolveTenantPlan, never raised by an Event Pass or a grant). Off is
 //    always allowed. Only a change is checked: re-sending the stored value
 //    succeeds, so a lapsed plan never stops an organiser saving (the
-//    website itself checks the plan when it reads, Round 2).
+//    website itself checks the plan when it reads, Round 2). Switching on
+//    gives the event a share token if it has none (Round 2, Levy), so the
+//    website can link to its public page; one already there is kept.
 //
 //  Both are scoped and locked like every event write (eventService.getById:
 //  another tenant's, an unassigned or an archived event is a 404), record
@@ -95,6 +97,10 @@ export const eventSwitchesService = {
         throw new HttpError(422, PUBLIC_ONLY_MESSAGE, CODES.WEBSITE_PUBLIC_ONLY);
       }
     }
+    // On the website, the event links to its public page, which needs a
+    // share token (Round 2, Levy): made now if it has none, a re-send too,
+    // never replacing one already shared.
+    if (showOnWebsite && !event.shareToken) await eventRepository.ensureShareToken(id);
     return eventService.getById(id, requestingRole, tenantId);
   },
 };

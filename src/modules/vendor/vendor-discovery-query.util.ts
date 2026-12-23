@@ -32,10 +32,12 @@ const one = (query: Query, key: string): string | undefined => {
   return values[0];
 };
 
-const text = (query: Query, key: string): string | undefined => {
+// Also the public events search's q and region (Ticket 18, Round 2).
+export const parseQueryText = (query: Query, key: string): string | undefined => {
   const raw = one(query, key)?.trim();
   return raw ? raw.slice(0, MAX_TEXT_CHARS) : undefined;
 };
+const text = parseQueryText;
 
 const number = (query: Query, key: string): number | undefined => {
   const raw = one(query, key)?.trim();

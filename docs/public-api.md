@@ -1,0 +1,272 @@
+# e-velope public API (v1)
+
+The public API gives read-only access to e-velope's public data: upcoming
+events that organisers have chosen to show on e-velope's website, and the
+vendors listed there. It is what e-velope's own website uses. Every route
+answers with public data only.
+
+Base URLs:
+
+| Environment | Base URL |
+|---|---|
+| Production | `https://prod.api.e-velope.co.za/public/v1` |
+| Staging | `https://e-velope-staging.onrender.com/public/v1` |
+| Development | `https://dev.api.e-velope.co.za/public/v1` |
+
+## Keys
+
+Every request carries an API key in the `X-Api-Key` header. Keys are made by
+an e-velope super admin, who sees the full key once, when it is made; e-velope
+stores only a hash of it.
+
+There are two kinds of key:
+
+- **Publishable** (`evl_pk_…`), available now. For use in a browser, on a
+  website. It reads public data only, so it is not a secret: it may sit in a
+  website's code. It works only from the websites (origins) it names.
+- **Secret** (`evl_sk_…`), reserved for server-to-server integrations. Not
+  available yet.
+
+### Origins
+
+A publishable key names the exact origins it may be used from, such as
+`https://www.e-velope.co.za` (scheme, host and port; no path, no trailing
+slash). The request's `Origin` header must be one of them exactly. A request
+without an `Origin` header is refused, because a publishable key is meant for
+browsers. Only e-velope's own websites can be named today: the API's
+cross-origin (CORS) rules allow no other origin.
+
+### Rate limits
+
+Two limits apply to every key, per minute, and both must hold:
+
+- **Per visitor:** 60 requests a minute from one IP address on one key, so
+  that one visitor can't use up a website's budget.
+- **Per key:** the key's own limit, across all its visitors: 10,000
+  requests a minute by default, set per key by e-velope.
+
+Requests refused for a missing or wrong key or origin don't count. Over a
+limit, the answer is a `429` with the code `API_KEY_RATE_LIMITED`. The
+`RateLimit-*` headers (IETF draft) give the per-visitor limit and what is
+left of it.
+
+## Requests and answers
+
+Every route is a `GET`. Parameters go in the query string. Answers are JSON:
+
+```json
+{ "status": "ok", "data": … }
+```
+
+Lists also carry a `page` beside `data`:
+
+```json
+{ "status": "ok", "data": [ … ], "page": { "page": 1, "pageSize": 25, "total": 73 } }
+```
+
+Lists are always paged: `page` counts from 1 (default 1), and `pageSize` is
+1 to 100 (default 25). A page past the end is an empty `data` with the
+`total`.
+
+Dates and times are ISO 8601 strings in UTC. A day's `date` is midnight UTC
+of that calendar day. Its `startTime` and `endTime` are the times the
+organiser entered, stored as UTC ("19:00" is `…T19:00:00.000Z`): show them
+as they are, without converting them to a time zone.
+
+### Errors
+
+```json
+{ "status": "error", "message": "…", "code": "…" }
+```
+
+| Status | Code | When |
+|---|---|---|
+| 400 | (none) | A parameter can't be read. The message says which. |
+| 401 | `API_KEY_REQUIRED` | No `X-Api-Key` header. |
+| 401 | `API_KEY_INVALID` | The key is wrong, revoked, or not a publishable key. |
+| 403 | `API_KEY_ORIGIN_NOT_ALLOWED` | No `Origin` header, or not one of the key's origins. |
+| 403 | (none) | A browser `Origin` the API's CORS rules don't allow. |
+| 404 | (none), message `Route not found` | The route doesn't exist, or the feature is switched off on this environment. |
+| 404 | `PUBLIC_VENDOR_NOT_FOUND` | The vendor doesn't exist or isn't shown on the website. |
+| 429 | `API_KEY_RATE_LIMITED` | A rate limit was reached. Try again in a minute. |
+
+### Caching and how fresh answers are
+
+Successful answers carry `Cache-Control: public, max-age=60` and
+`Vary: X-Api-Key`. The server also keeps each answer for up to 60 seconds.
+So a change (an event taken off the website, a vendor hidden, a plan
+changed) can take **up to about 2 minutes** to show: up to 60 seconds on the
+server, then up to 60 in a browser or shared cache. Every rule is checked
+afresh on each search the server runs.
+
+Coordinates in a request are rounded to 2 decimal places (about 1 km)
+before the search, so nearby points share answers.
+
+## Routes
+
+### `GET /ping`
+
+Checks that a key works from where it is called. Reads nothing.
+
+```json
+{ "status": "ok", "data": { "ok": true } }
+```
+
+Not cached (`Cache-Control: no-store`).
+
+### `GET /events`
+
+Upcoming events shown on e-velope's website. An event is listed only while
+all of these hold:
+
+- the organiser made it public and switched "Show on e-velope's website" on;
+- it is published, not cancelled, and at least one of its days hasn't
+  ended yet (a multi-day event stays listed until its last day ends);
+- its organisation is active and its plan includes showing events on
+  e-velope's website.
+
+Parameters, all optional:
+
+| Parameter | Meaning |
+|---|---|
+| `q` | Text. Each word must match the event's name, description, or one of its days' venue name or area. Case and accents don't matter. Up to 10 words. |
+| `latitude`, `longitude` | Together: the visitor's location, in degrees. Adds the distance to each event and, without `q`, orders by it. |
+| `region` | Text matched against the days' areas (each word must match). Not with `latitude` and `longitude`. |
+| `page`, `pageSize` | Paging, as above. |
+
+The order:
+
+- **With a location and no `q`:** nearest first, by the nearest of the
+  event's days that haven't ended, in rings of 10, 30, 50 and 100 km and
+  then everything further. Within a ring, the soonest first. Events with no
+  distance (online only, or no venue location) come after all the others,
+  soonest first.
+- **With `q`:** soonest first. A search replaces the distance order; the
+  distance is still given when a location is sent.
+- **Without a location** (or with `region`): soonest first.
+
+"Soonest" is the start of the event's next day that hasn't ended.
+
+Each event:
+
+```json
+{
+  "id": "cmy0…",
+  "name": "Jazz on the Lawn",
+  "cardImageUrl": "https://res.cloudinary.com/…/cover.jpg",
+  "url": "https://www.e-velope.co.za/register?token=…",
+  "format": "IN_PERSON",
+  "admission": "REGISTRATION",
+  "days": [
+    {
+      "label": "Day 1",
+      "date": "2027-02-14T00:00:00.000Z",
+      "startTime": "2027-02-14T18:00:00.000Z",
+      "endTime": null,
+      "locationType": "VENUE",
+      "venueName": "Kirstenbosch",
+      "area": "Newlands, Cape Town",
+      "ended": false
+    }
+  ],
+  "distanceKm": 8,
+  "ringKm": 10
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | The event's id. |
+| `name` | Its name. |
+| `cardImageUrl` | Its card picture (its cover, else its invitation design's card), or `null` (show a default). |
+| `url` | Its public page, where people register or buy tickets. Link to it as it is. |
+| `format` | `IN_PERSON`, `ONLINE`, or `MIXED` (some days of each). |
+| `admission` | `TICKETS` (a paid event), `REGISTRATION` (free; a day not yet ended takes registrations), or `FREE`. The page shows whether registration or sales are open right now. |
+| `days` | Every day of the event, earliest first, including days that have `ended`. `locationType` is `VENUE` or `ONLINE`. `venueName` and `area` ("Suburb, City") are `null` for an online day, and either may be `null` for a venue day. |
+| `distanceKm` | Whole kilometres to the nearest day that hasn't ended. Only with a location, and only when the event has one. |
+| `ringKm` | The ring that distance is in: 10, 30, 50, 100, or `null` beyond 100 km. Only with `distanceKm`. |
+
+Never included: street addresses, exact coordinates, online meeting links,
+the organisation, or any other id.
+
+### `GET /vendors`
+
+Vendors shown on e-velope's website, found by the same search the e-velope
+app uses. A vendor is listed only while it is listed by its owner and not
+archived, its organisation is active, and its organisation's plan includes
+both the vendor marketplace and listing on e-velope's website.
+
+Parameters, all optional:
+
+| Parameter | Meaning |
+|---|---|
+| `q` | Text. Each word must match the vendor's name, description, or the name of one of its services. Case and accents don't matter. |
+| `category` | One or more service categories (see `/categories`), repeated or comma-separated. A vendor matches when one of its services is in any of them. |
+| `latitude`, `longitude` | Together: nearest first, with each vendor's distance. |
+| `region` | Text matched against the vendor's area. Not with `latitude` and `longitude`. |
+| `radius` | Kilometres, a hard limit (at most 200). Only with `latitude` and `longitude`. |
+| `page`, `pageSize` | Paging, as above. |
+
+The order: with a location, nearest first (the same rings as events, with
+`distanceKm` and `ringKm`); otherwise by name. `q`, `category` and `region`
+only filter.
+
+Each vendor:
+
+```json
+{
+  "id": "cmx9…",
+  "name": "Bloom & Co",
+  "description": "Wedding and event flowers.",
+  "area": "Claremont, Cape Town",
+  "latitude": -33.98,
+  "longitude": 18.46,
+  "isVerified": true,
+  "imageUrl": "https://res.cloudinary.com/…/space.jpg",
+  "email": "hello@example.co.za",
+  "phoneNumber": "+27…",
+  "website": "https://example.co.za",
+  "vendorServices": [
+    {
+      "id": "…",
+      "name": "Bridal bouquets",
+      "category": "FLORISTRY",
+      "description": "…",
+      "operatingDays": "…",
+      "operatingHours": "…",
+      "imageUrl": "…",
+      "products": [
+        { "id": "…", "name": "Classic bouquet", "description": "…", "price": 850, "currency": "ZAR", "isAvailable": true, "imageUrl": "…" }
+      ]
+    }
+  ],
+  "distanceKm": 4,
+  "ringKm": 10
+}
+```
+
+`latitude` and `longitude` are rounded to 2 decimal places (about 1 km).
+`email`, `phoneNumber` and `website` are there only when the vendor chose to
+show them. `distanceKm` and `ringKm` only with a location. Never the street
+address or the organisation.
+
+### `GET /vendors/:id`
+
+One vendor's public profile: the same fields as in `/vendors`, under the same
+rules. Optional `latitude` and `longitude` add `distanceKm` and `ringKm`. A
+vendor that doesn't exist or isn't shown on the website is a `404` with the
+code `PUBLIC_VENDOR_NOT_FOUND`.
+
+### `GET /categories`
+
+The vendor service categories, with labels, for a filter:
+
+```json
+{ "status": "ok", "data": [ { "value": "CATERING", "label": "Catering" }, … ] }
+```
+
+## Availability
+
+The events routes and the vendor routes can each be switched off on an
+environment. While they are off they answer `404 Route not found`, whatever
+the key.
