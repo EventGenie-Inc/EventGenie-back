@@ -10,9 +10,14 @@ import { PLACES_FROM_RSVP } from '../ticket-order/buyer-guest-where.util.js';
 import { eventFinishesAt, type StatusDerivableEvent } from './event-status.util.js';
 import { CARD_DESIGN_INCLUDE } from './event-card-image.util.js';
 
+// An event's public share token: 32 random bytes as 64 hex digits, the one
+// format (the backfill migration 20261223230000_ticket_18_share_token_backfill
+// makes the same).
+export const newShareToken = (): string => crypto.randomBytes(32).toString('hex');
+
 // resolveEffectiveStatus's rule (COMPLETED once its finish has passed), at a
 // given instant.
-const isFinished = (event: StatusDerivableEvent, now: Date): boolean => {
+const isFinished =(event: StatusDerivableEvent, now: Date): boolean => {
   const finishesAt = eventFinishesAt(event);
   return finishesAt !== null && finishesAt < now;
 };
@@ -241,9 +246,15 @@ export const eventRepository = {
     prisma.event
       .update({
         where: { id },
-        data: { shareToken: crypto.randomBytes(32).toString('hex'), updatedBy: userId },
+        data: { shareToken: newShareToken(), updatedBy: userId },
       })
       .then(withPlainCoordinates),
+
+  // Ticket 18, Round 2 (Levy, 23 Dec): a share token only if the event has
+  // none, so the website can link to its public page. Never changes one an
+  // organiser may already have shared. Returns how many rows changed.
+  ensureShareToken: async (id: string): Promise<number> =>
+    (await prisma.event.updateMany({ where: { id, shareToken: null }, data: { shareToken: newShareToken() } })).count,
 
   // Accepted invites ≈ accepted guests: createWithInvite/bulkCreateWithInvites
   // (guest.repository.ts) create exactly one Invite per Guest, and
