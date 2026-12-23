@@ -1,0 +1,294 @@
+import { Prisma, type VendorCategory } from '@prisma/client';
+import prisma from '../../shared/prisma/prisma.client.js';
+import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
+import { resolveTenantPlan } from '../subscription-tier-config/effective-plan.util.js';
+import { publicVendorWebsite, roundPublicCoordinate } from './vendor-area.util.js';
+
+// ─────────────────────────────────────────
+//  THE VENDOR DISCOVERY ENGINE (Ticket 16, Round 6; Levy, 23 Dec)
+//
+//  One function and one query behind every way of finding vendors: Browse
+//  (GET /api/vendors/browse), Nearby (GET /api/vendors/nearby, by coordinates
+//  or by an event) and one profile (GET /api/vendors/discover/:id). Ticket
+//  18's public vendor pages import it unchanged, so it takes plain inputs and
+//  returns plain outputs: no request, no response, no signed-in user. Who may
+//  SEARCH (the searcher's plan, the Event Pass exception, roles) is the
+//  caller's (vendor.service.ts); what may be FOUND is decided here only.
+//
+//  WHAT IS FOUND (discoveryVisibility, the one place):
+//   - the space is listed: not archived, and isActive (not hidden by its owner);
+//   - its organisation is neither archived nor suspended, and its plan has
+//     the vendor marketplace (resolveTenantPlan's vendorMarketplace, so a
+//     custom tier, a once-off or a lapsed subscription counts as everywhere
+//     else). A space with no organisation (a super admin's, platform-level)
+//     is found. This half is new in Round 6 (Levy, decision A): before it,
+//     only the searcher's plan was checked;
+//   - the vendors feature is on (a super admin's search goes on while it is
+//     off, as the routes let them: ignoreFeatureFlag).
+//
+//  INPUTS, all optional:
+//   - q: words, each matched (case and accent-insensitive, Postgres unaccent)
+//     against the space's name, its description, or the name of one of its
+//     non-archived services;
+//   - categories: the space has a non-archived service in one of them
+//     (category lives on services, never on the space; Levy, 23 Dec);
+//   - location: coordinates, or a region (words matched like q against the
+//     space's area, its "Suburb, City": the only area data a space has);
+//   - radiusKm: a hard cap on the distance (coordinates only), at most
+//     MAX_RADIUS_KM, as before;
+//   - paging: page and pageSize; without it, every result;
+//   - spaceId: one space (a profile).
+//
+//  ORDER: with coordinates, nearest first. The rings (10, 30, 50, 100 km,
+//  then everything) widen outwards, and each result says which ring it is in
+//  (ringKm, null beyond 100 km) beside its distance in whole km. q and
+//  categories only filter: they never reorder. Without coordinates, by name.
+//
+//  THE LISTING (unchanged from earlier rounds): the public allowlist below,
+//  coordinates rounded to 2 places, the area and never the address, the
+//  email, phone and website only when switched on (the website only when it
+//  passes today's rule), services and products not archived.
+// ─────────────────────────────────────────
+
+export const DISCOVERY_RINGS_KM = [10, 30, 50, 100] as const;
+export const MAX_RADIUS_KM = 200;
+export const DEFAULT_PAGE_SIZE = 25;
+export const MAX_PAGE_SIZE = 100;
+
+export type DiscoveryLocation = { latitude: number; longitude: number } | { region: string };
+
+export interface DiscoveryQuery {
+  q?: string;
+  categories?: VendorCategory[];
+  location?: DiscoveryLocation;
+  radiusKm?: number;
+  paging?: { page: number; pageSize: number };
+  spaceId?: string;
+}
+
+export interface DiscoveryOptions {
+  // A super admin searching while the vendors feature is off.
+  ignoreFeatureFlag?: boolean;
+  now?: Date;
+}
+
+export interface DiscoveryPage {
+  page: number;
+  // null: not paged, every result.
+  pageSize: number | null;
+  total: number;
+}
+
+// ── The public listing ────────────────────
+// What discovery returns about a space: an explicit allowlist, so a column
+// added later never leaks by default. Never a user record, the owning
+// organisation's id or plan, who created or edited it, Cloudinary public
+// ids or status timestamps.
+const publicListingSelect = {
+  id: true,
+  name: true,
+  description: true,
+  area: true,
+  // Exact here; rounded in the response, the distance worked out first.
+  latitude: true,
+  longitude: true,
+  isVerified: true,
+  imageUrl: true,
+  email: true,
+  phoneNumber: true,
+  website: true,
+  showEmail: true,
+  showPhone: true,
+  showWebsite: true,
+  vendorServices: {
+    where: { isArchived: false },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: {
+      id: true,
+      name: true,
+      category: true,
+      description: true,
+      operatingDays: true,
+      operatingHours: true,
+      imageUrl: true,
+      products: {
+        where: { isArchived: false },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, name: true, description: true, price: true, currency: true, isAvailable: true, imageUrl: true },
+      },
+    },
+  },
+} as const satisfies Prisma.VendorSpaceSelect;
+
+type PublicListingRow = Prisma.VendorSpaceGetPayload<{ select: typeof publicListingSelect }>;
+
+const toPublicListing = (space: PublicListingRow) => {
+  const { email, phoneNumber, website: savedWebsite, showEmail, showPhone, showWebsite, latitude, longitude, ...rest } = space;
+  const website = showWebsite ? publicVendorWebsite(savedWebsite) : null;
+  return {
+    ...rest,
+    latitude: roundPublicCoordinate(Number(latitude)),
+    longitude: roundPublicCoordinate(Number(longitude)),
+    ...(showEmail && { email }),
+    ...(showPhone && phoneNumber && { phoneNumber }),
+    ...(website && { website }),
+    vendorServices: rest.vendorServices.map((service) => ({
+      ...service,
+      products: service.products.map((p) => ({ ...p, price: p.price === null ? null : Number(p.price) })),
+    })),
+  };
+};
+
+export type PublicVendorListing = ReturnType<typeof toPublicListing> & { distanceKm?: number; ringKm?: number | null };
+
+// ── Distance ──────────────────────────────
+const EARTH_RADIUS_KM = 6371;
+
+export const haversineDistanceKm = (lat1: number, lng1: number, lat2: number, lng2: number): number => {
+  const toRad = (deg: number): number => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return EARTH_RADIUS_KM * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+};
+
+// The ring a whole-km distance is in: the first that holds it, null past
+// the last. From the rounded distance, the one the response shows, so the
+// two never disagree and the ring tells nothing finer.
+export const ringOf = (distanceKm: number): number | null => DISCOVERY_RINGS_KM.find((r) => distanceKm <= r) ?? null;
+
+// ── The query ─────────────────────────────
+
+// LIKE's wildcards and escape typed literally.
+const likePattern = (word: string): string => `%${word.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+
+// Up to 10 words, as typed; blank: none.
+const wordsOf = (text: string | undefined): string[] => (text ?? '').split(/[\s,]+/).filter(Boolean).slice(0, 10);
+
+const matches = (column: Prisma.Sql, word: string): Prisma.Sql => Prisma.sql`unaccent(${column}) ILIKE unaccent(${likePattern(word)})`;
+
+const liveService = Prisma.sql`v."vendorSpaceId" = s."id" AND v."isArchived" = false`;
+
+// The rule of what may be found, as SQL: the space listed; its organisation
+// (if any) not archived or suspended. Its plan is checked after (planAllows),
+// since a plan is resolved in code (custom tiers, once-offs, grace).
+const discoveryVisibility = Prisma.sql`s."isArchived" = false AND s."isActive" = true
+  AND (s."tenantId" IS NULL OR (t."isArchived" = false AND t."subscriptionStatus" <> 'SUSPENDED'))`;
+
+interface CandidateRow {
+  id: string;
+  tenantId: string | null;
+  name: string;
+  latitude: number;
+  longitude: number;
+}
+
+const findCandidates = (query: DiscoveryQuery, coords: { latitude: number; longitude: number } | null, radiusKm: number | null) => {
+  const where: Prisma.Sql[] = [discoveryVisibility];
+
+  for (const word of wordsOf(query.q)) {
+    where.push(Prisma.sql`(${matches(Prisma.sql`s."name"`, word)}
+      OR ${matches(Prisma.sql`coalesce(s."description", '')`, word)}
+      OR EXISTS (SELECT 1 FROM "VendorService" v WHERE ${liveService} AND ${matches(Prisma.sql`v."name"`, word)}))`);
+  }
+  if (query.categories && query.categories.length > 0) {
+    where.push(Prisma.sql`EXISTS (SELECT 1 FROM "VendorService" v WHERE ${liveService}
+      AND v."category"::text IN (${Prisma.join(query.categories)}))`);
+  }
+  if (query.location && 'region' in query.location) {
+    for (const word of wordsOf(query.location.region)) where.push(matches(Prisma.sql`coalesce(s."area", '')`, word));
+  }
+  if (query.spaceId !== undefined) where.push(Prisma.sql`s."id" = ${query.spaceId}`);
+  // A cap: the bounding box first (cheap), the exact distance after.
+  if (coords && radiusKm !== null) {
+    const latDelta = radiusKm / 111;
+    const lngDelta = radiusKm / (111 * Math.max(Math.cos((coords.latitude * Math.PI) / 180), 1e-6));
+    where.push(Prisma.sql`s."latitude" BETWEEN ${coords.latitude - latDelta} AND ${coords.latitude + latDelta}
+      AND s."longitude" BETWEEN ${coords.longitude - lngDelta} AND ${coords.longitude + lngDelta}`);
+  }
+
+  return prisma.$queryRaw<CandidateRow[]>`
+    SELECT s."id", s."tenantId", s."name", s."latitude"::float8 AS "latitude", s."longitude"::float8 AS "longitude"
+    FROM "VendorSpace" s
+    LEFT JOIN "Tenant" t ON t."id" = s."tenantId"
+    WHERE ${Prisma.join(where, ' AND ')}`;
+};
+
+// The organisations among the candidates whose plan has the marketplace.
+const planAllows = async (tenantIds: string[], now: Date): Promise<Set<string>> => {
+  if (tenantIds.length === 0) return new Set();
+  const tenants = await prisma.tenant.findMany({ where: { id: { in: tenantIds } } });
+  const allowed = await Promise.all(tenants.map(async (t) => ((await resolveTenantPlan(t, now)).values.vendorMarketplace ? t.id : null)));
+  return new Set(allowed.filter((id): id is string => id !== null));
+};
+
+const byName = (a: { name: string; id: string }, b: { name: string; id: string }): number =>
+  a.name.localeCompare(b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+// ─────────────────────────────────────────
+//  discoverVendors: the engine. Inputs are already checked (the route's
+//  parseDiscoveryQuery, vendor-discovery-query.util.ts).
+// ─────────────────────────────────────────
+export const discoverVendors = async (
+  query: DiscoveryQuery,
+  options: DiscoveryOptions = {}
+): Promise<{ items: PublicVendorListing[]; page: DiscoveryPage }> => {
+  const paging = query.paging ?? null;
+  const empty = { items: [], page: { page: paging?.page ?? 1, pageSize: paging?.pageSize ?? null, total: 0 } };
+  if (!options.ignoreFeatureFlag && !isFeatureEnabled('vendors')) return empty;
+
+  const now = options.now ?? new Date();
+  const coords = query.location && 'latitude' in query.location ? query.location : null;
+  const radiusKm = coords && query.radiusKm !== undefined ? Math.min(query.radiusKm, MAX_RADIUS_KM) : null;
+
+  const candidates = await findCandidates(query, coords, radiusKm);
+  const allowed = await planAllows([...new Set(candidates.map((c) => c.tenantId).filter((id): id is string => id !== null))], now);
+  const visible = candidates.filter((c) => c.tenantId === null || allowed.has(c.tenantId));
+
+  // Ordered: nearest first by the exact distance (never sent), the name
+  // breaking a tie; or by name.
+  let ordered: (CandidateRow & { distance?: number })[];
+  if (coords) {
+    ordered = visible
+      .map((c) => ({ ...c, distance: haversineDistanceKm(coords.latitude, coords.longitude, c.latitude, c.longitude) }))
+      .filter((c) => radiusKm === null || c.distance <= radiusKm)
+      .sort((a, b) => a.distance - b.distance || byName(a, b));
+  } else {
+    ordered = [...visible].sort(byName);
+  }
+
+  const total = ordered.length;
+  const pageRows = paging ? ordered.slice((paging.page - 1) * paging.pageSize, paging.page * paging.pageSize) : ordered;
+  const page = { page: paging?.page ?? 1, pageSize: paging?.pageSize ?? null, total };
+  if (pageRows.length === 0) return { items: [], page };
+
+  // The page's listings, in the page's order. Listed again here, so a space
+  // hidden or archived in between is left out rather than shown.
+  const rows = await prisma.vendorSpace.findMany({
+    where: { id: { in: pageRows.map((r) => r.id) }, isArchived: false, isActive: true },
+    select: publicListingSelect,
+  });
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const items: PublicVendorListing[] = [];
+  for (const row of pageRows) {
+    const listing = byId.get(row.id);
+    if (!listing) continue;
+    if (row.distance === undefined) {
+      items.push(toPublicListing(listing));
+    } else {
+      // Whole kilometres (Levy, 14 Dec): exact distances from chosen points
+      // would pinpoint a space despite the rounded coordinates.
+      const distanceKm = Math.round(row.distance);
+      items.push({ ...toPublicListing(listing), distanceKm, ringKm: ringOf(distanceKm) });
+    }
+  }
+  return { items, page };
+};
+
+// One space's public listing (a profile), or null when it may not be found.
+export const discoverVendor = async (
+  spaceId: string,
+  location: { latitude: number; longitude: number } | undefined,
+  options: DiscoveryOptions = {}
+): Promise<PublicVendorListing | null> =>
+  (await discoverVendors({ spaceId, ...(location && { location }) }, options)).items[0] ?? null;

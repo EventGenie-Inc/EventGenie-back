@@ -18,6 +18,15 @@ import { vendorImagesService } from './vendor-images.service.js';
 import { deriveVendorArea, parseListingSwitch, parseVendorArea, parseVendorWebsite } from './vendor-area.util.js';
 import { userInviteService } from '../user/user-invite.service.js';
 import { isUniqueViolationOfIndex } from '../../shared/utils/prisma-error.util.js';
+import { discoverVendor, discoverVendors, type DiscoveryQuery } from './vendor-discovery.js';
+import { parseServiceCategory } from './vendor-categories.js';
+
+// Who is searching the marketplace: their role (a super admin searches while
+// the vendors feature is off) and organisation (whose plan is checked).
+export interface DiscoverySearcher {
+  role: PlatformRole;
+  tenantId: string | null;
+}
 
 // The space (and service) in the URL a service or product must belong to:
 // /api/vendors/:vendorSpaceId/services/:serviceId/... A record of another
@@ -40,9 +49,9 @@ const spaceTenantId = async (vendorSpaceId: string): Promise<string | null> =>
 //  MANAGEMENT (space CRUD, service/product CRUD, user assignment) is
 //  strictly tenant-scoped — every single-record method below gates
 //  through a scoped lookup, exactly like every other module in this
-//  codebase. DISCOVERY (findNearbyVendors, getBrowseVendors,
-//  getNearbyVendorsForEvent) is the deliberate exception — see those
-//  methods for why.
+//  codebase. DISCOVERY (searchVendors, getPublicVendor,
+//  getNearbyVendorsForEvent, all through vendor-discovery.ts) is the
+//  deliberate exception — see those methods for why.
 //
 //  VendorSpace.tenantId is nullable — a SUPER_ADMIN-managed vendor
 //  space with no owning tenant is a real, distinct case (not an
@@ -50,7 +59,7 @@ const spaceTenantId = async (vendorSpaceId: string): Promise<string | null> =>
 //  can manage it (their tenant-scoped lookups will never match a null
 //  tenantId). Only SUPER_ADMIN can create, edit, or assign users to one.
 //
-//  DISCOVERY RESULTS are the public listing only (vendor.repository.ts's
+//  DISCOVERY RESULTS are the public listing only (vendor-discovery.ts's
 //  publicListingSelect): name, description, area, images, services and
 //  products, an area (suburb and city) instead of the street address,
 //  coordinates rounded to 2 places, and the email, phone number or website
@@ -165,43 +174,34 @@ export const vendorService = {
   },
 
   // ─────────────────────────────────────────
-  //  DISCOVERY — deliberately CROSS-TENANT.
+  //  DISCOVERY — deliberately CROSS-TENANT, through the one engine
+  //  (vendor-discovery.ts, Ticket 16 Round 6): what may be FOUND, the
+  //  query, the order and the listing are all there. What these add is
+  //  who may SEARCH: the searcher's organisation's plan has the
+  //  marketplace (a super admin, or no organisation, always may), or for
+  //  an event's search, the event's plan (the Event Pass exception).
   //
   //  This is the marketplace: an organiser searching "vendors near my
   //  venue" must see every tenant's vendors, not their own tenant's
-  //  alone (which would usually be zero or a handful and defeat the
-  //  point of a marketplace). No tenantId is threaded into this call at
-  //  all — see vendor.repository.ts's findSpacesNearLocation for the
-  //  query itself and its own comment.
+  //  alone. No tenantId of the searcher is threaded into the search.
   // ─────────────────────────────────────────
-  findNearbyVendors: async (latitude: number, longitude: number, requestingTenantId: string | null, radiusKm?: number) => {
-    // Gate on the SEARCHING tenant's plan, not a target being created —
-    // a FREE tenant is blocked from the marketplace both as a vendor
-    // (assertVendorSpaceCreatable) and as a searcher (here).
-    await assertVendorMarketplaceAccessible(requestingTenantId);
-    return vendorRepository.findSpacesNearLocation(latitude, longitude, radiusKm);
+
+  // GET /api/vendors/nearby?latitude&longitude, and GET /api/vendors/browse
+  // (with or without a location): the same engine, the same gate, so the
+  // same inputs give the same results.
+  searchVendors: async (query: DiscoveryQuery, searcher: DiscoverySearcher) => {
+    await assertVendorMarketplaceAccessible(searcher.tenantId);
+    return discoverVendors(query, { ignoreFeatureFlag: searcher.role === 'SUPER_ADMIN' });
   },
 
   // ─────────────────────────────────────────
-  //  GENERAL BROWSE — the third discovery surface. Cross-tenant, same
-  //  gate as findNearbyVendors, but no location filter at all — "show
-  //  me the whole marketplace", by name. (Priority placement is gone,
-  //  Ticket 16 Round 1: there is no ranking rule yet.)
+  //  ONE PUBLIC PROFILE — a vendor's page opened by direct link. The same
+  //  gate as search and the same engine, for one space (with a distance
+  //  when a location is sent). Not findable, or no such space: 404.
   // ─────────────────────────────────────────
-  getBrowseVendors: async (requestingTenantId: string | null) => {
-    await assertVendorMarketplaceAccessible(requestingTenantId);
-    return vendorRepository.findSpacesForBrowse();
-  },
-
-  // ─────────────────────────────────────────
-  //  ONE PUBLIC PROFILE — a vendor's page opened by direct link. Cross-
-  //  tenant, the same gate as search (the caller's organisation's plan has
-  //  the marketplace), the same public listing. An archived or inactive
-  //  space, or no such space, is the same 404.
-  // ─────────────────────────────────────────
-  getPublicVendor: async (id: string, requestingTenantId: string | null) => {
-    await assertVendorMarketplaceAccessible(requestingTenantId);
-    const space = await vendorRepository.findPublicSpaceById(id);
+  getPublicVendor: async (id: string, searcher: DiscoverySearcher, location?: { latitude: number; longitude: number }) => {
+    await assertVendorMarketplaceAccessible(searcher.tenantId);
+    const space = await discoverVendor(id, location, { ignoreFeatureFlag: searcher.role === 'SUPER_ADMIN' });
     if (!space) throw new HttpError(404, 'Vendor space not found');
     return space;
   },
@@ -217,11 +217,13 @@ export const vendorService = {
   //  allowed to look up" question is tenant-scoped; "which vendors can
   //  it see" deliberately is not.
   // ─────────────────────────────────────────
+  // query: the rest of the search (q, categories, radius, paging); its
+  // location is the event's.
   getNearbyVendorsForEvent: async (
     eventId: string,
     requestingRole: PlatformRole,
     tenantId: string | null,
-    radiusKm?: number
+    query: DiscoveryQuery = {}
   ) => {
     // Fetched FIRST (unlike findNearbyVendors/getBrowseVendors above,
     // which have no event to fetch) — the gate below is EVENT-scoped
@@ -248,7 +250,7 @@ export const vendorService = {
     }
     const { latitude, longitude } = firstDay;
 
-    return vendorRepository.findSpacesNearLocation(latitude, longitude, radiusKm);
+    return discoverVendors({ ...query, location: { latitude, longitude } }, { ignoreFeatureFlag: requestingRole === 'SUPER_ADMIN' });
   },
 
   createSpace: async (
@@ -456,8 +458,11 @@ export const vendorService = {
     return service;
   },
 
-  createService: async (vendorSpaceId: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: CreateVendorServiceDto) => {
+  // The category: one of VendorCategory, else 422 (Ticket 16, Round 6; it
+  // used to reach Prisma and fail as a 500). Required on create.
+  createService: async (vendorSpaceId: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, body: CreateVendorServiceDto) => {
     const space = await vendorService.getSpaceById(vendorSpaceId, requestingRole, tenantId);
+    const data = { ...body, category: parseServiceCategory(body.category, true) };
     const change = await vendorImagesService.planImage(data, { kind: 'VENDOR_SERVICE', tenantId: space.tenantId, vendorSpaceId, vendorServiceId: null }, null);
     if (!change) return vendorRepository.createService(vendorSpaceId, userId, data);
     return vendorRepository.withTransaction(async (tx) => {
@@ -467,8 +472,10 @@ export const vendorService = {
     });
   },
 
-  updateService: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: UpdateVendorServiceDto, scope?: VendorRouteScope) => {
+  updateService: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, body: UpdateVendorServiceDto, scope?: VendorRouteScope) => {
     const current = await vendorService.getServiceById(id, requestingRole, tenantId, false, scope);
+    const category = parseServiceCategory(body.category, false);
+    const data = { ...body, ...(category !== undefined && { category }) };
     const ownerTenantId = await spaceTenantId(current.vendorSpaceId);
     const change = await vendorImagesService.planImage(
       data,

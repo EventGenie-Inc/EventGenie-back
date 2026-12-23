@@ -105,7 +105,15 @@ export const adminConsoleRepository = {
   countTenants: () => prisma.tenant.count({ where: { isArchived: false, isInternal: false } }),
   countEvents: (status: ConsoleEventStatus | null, now: Date) =>
     prisma.event.count({ where: status ? { AND: [NOT_TEMPLATE, consoleStatusWhere(status, now)] } : NOT_TEMPLATE }),
-  countGuests: () => prisma.guest.count({ where: { isArchived: false, event: NOT_TEMPLATE } }),
+  // Live guests (plus-ones included: each is a Guest row; archived guests
+  // left out; registrations awaiting approval in), as the console's guest
+  // list counts them (findGuests). With a status: guests of the events the
+  // events list shows for that status (eventsWhere's consoleStatusWhere,
+  // Ticket 16 Round 6), so the dashboard and the list agree.
+  countGuests: (status: ConsoleEventStatus | null = null, now: Date = new Date()) =>
+    prisma.guest.count({
+      where: { isArchived: false, event: status ? { AND: [NOT_TEMPLATE, consoleStatusWhere(status, now)] } : NOT_TEMPLATE },
+    }),
 
   // Users, newest first.
   findUsers: async (f: UserFilters, skip: number, take: number) => {

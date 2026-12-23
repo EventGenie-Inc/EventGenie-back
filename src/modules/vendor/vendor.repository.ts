@@ -1,6 +1,5 @@
 import prisma from '../../shared/prisma/prisma.client.js';
 import { type Prisma } from '@prisma/client';
-import { publicVendorWebsite, roundPublicCoordinate } from './vendor-area.util.js';
 import {
   type CreateVendorSpaceDto,
   type UpdateVendorSpaceDto,
@@ -136,128 +135,6 @@ const withPlainPrice = <T extends { price: Prisma.Decimal | null }>(
   price: product.price === null ? null : Number(product.price),
 });
 
-// ─────────────────────────────────────────
-//  THE PUBLIC LISTING (vendor admins, 2026-12-14; Levy)
-//
-//  What discovery (/nearby, /browse, the event-scoped search) returns about
-//  another organisation's vendor space: an explicit allowlist, so a column
-//  added later never leaks by default. The business's name, description,
-//  area (suburb and city, never the street address), coordinates rounded to
-//  2 places (distanceKm is worked out from the exact ones and sent in whole
-//  kilometres), verified mark,
-//  listing image (imageUrl), its active services with their active products
-//  and their images, and each of email, phone number and website only when the
-//  space switches it on (showEmail, showPhone, showWebsite; Levy,
-//  2026-12-14). Never: a user record, the owning organisation's id or plan,
-//  who created or edited it, Cloudinary public ids, or status timestamps.
-//  (Replaces the earlier recorded decision that discovery includes the
-//  vendor's email and phone number: Levy, 2026-12-14.)
-// ─────────────────────────────────────────
-const publicListingSelect = {
-  id: true,
-  name: true,
-  description: true,
-  // The area, never the street address (Levy, 2026-12-14).
-  area: true,
-  // Exact here; rounded to 2 places in the response, the distance worked
-  // out from the exact ones first.
-  latitude: true,
-  longitude: true,
-  isVerified: true,
-  imageUrl: true,
-  // Contact fields: in the response only when the space's switch is on.
-  email: true,
-  phoneNumber: true,
-  website: true,
-  showEmail: true,
-  showPhone: true,
-  showWebsite: true,
-  vendorServices: {
-    where: { isArchived: false },
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-    select: {
-      id: true,
-      name: true,
-      category: true,
-      description: true,
-      operatingDays: true,
-      operatingHours: true,
-      imageUrl: true,
-      products: {
-        where: { isArchived: false },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        select: { id: true, name: true, description: true, price: true, currency: true, isAvailable: true, imageUrl: true },
-      },
-    },
-  },
-} as const satisfies Prisma.VendorSpaceSelect;
-
-type PublicListingRow = Prisma.VendorSpaceGetPayload<{ select: typeof publicListingSelect }>;
-
-// The response: rounded coordinates (about 1 km), and each contact field
-// only when its switch is on (the key left out otherwise). The switches
-// themselves aren't sent. The website also only when it passes today's
-// rule (publicVendorWebsite; Levy, 2026-12-15), so an older saved value
-// that wouldn't is left out like an empty one.
-const toPublicListing = (space: PublicListingRow) => {
-  const { email, phoneNumber, website: savedWebsite, showEmail, showPhone, showWebsite, ...rest } = withPlainCoords(space);
-  const website = showWebsite ? publicVendorWebsite(savedWebsite) : null;
-  return {
-    ...rest,
-    latitude: roundPublicCoordinate(rest.latitude),
-    longitude: roundPublicCoordinate(rest.longitude),
-    ...(showEmail && { email }),
-    ...(showPhone && phoneNumber && { phoneNumber }),
-    ...(website && { website }),
-    vendorServices: rest.vendorServices.map((service) => ({ ...service, products: service.products.map(withPlainPrice) })),
-  };
-};
-
-// ─────────────────────────────────────────
-//  PROXIMITY — Haversine over a bounding-box pre-filter
-//
-//  Resolves the "proximity calculation method" open decision: the
-//  bounding box alone (kept as the SQL WHERE clause, cheap and
-//  index-friendly) returns a SQUARE region, which includes corner
-//  points outside the true circular radius. Haversine below computes
-//  real great-circle distance in JS to (a) filter those false-positive
-//  corners out and (b) sort by actual proximity, and exposes the result
-//  as `distanceKm` on every returned space. Still not PostGIS — the
-//  existing code comment already flagged that as a future upgrade for
-//  accuracy/performance at real scale; this is the honest middle step,
-//  not a full solution.
-// ─────────────────────────────────────────
-const EARTH_RADIUS_KM = 6371;
-
-const haversineDistanceKm = (lat1: number, lng1: number, lat2: number, lng2: number): number => {
-  const toRad = (deg: number): number => (deg * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLng = toRad(lng2 - lng1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return EARTH_RADIUS_KM * c;
-};
-
-// Resolves "radius defaults and maximums": 50km default (a reasonable
-// metro-area search), 200km hard cap (generous for a rural/regional
-// search while bounding worst-case scan cost — nothing stops a caller
-// from requesting radius=999999 today). Both raised as open decisions
-// in the earlier batch report; proceeding with these while flagged.
-const DEFAULT_RADIUS_KM = 50;
-const MAX_RADIUS_KM = 200;
-
-// ─────────────────────────────────────────
-//  RANKING — nearest first, by the exact distance (computed in JS, see
-//  Haversine above), the name breaking a tie. Priority placement is gone
-//  (Ticket 16, Round 1; Levy, 22 Dec): there is no prioritisation rule
-//  yet, so no plan ranks a space higher. (Its column stays until it is
-//  dropped later, like maxGuestsPerEvent.)
-// ─────────────────────────────────────────
-const byDistanceThenName = <T extends { distanceKm: number; name: string }>(a: T, b: T): number =>
-  a.distanceKm - b.distanceKm || a.name.localeCompare(b.name);
-
 export const vendorRepository = {
 
   // ── Vendor Space ──────────────────────────
@@ -337,76 +214,8 @@ export const vendorRepository = {
   findProductInService: (id: string, vendorServiceId: string) =>
     prisma.product.findFirst({ where: { id, vendorServiceId, isArchived: false }, select: { id: true } }),
 
-  // ─────────────────────────────────────────
-  //  DISCOVERY — deliberately CROSS-TENANT.
-  //
-  //  This is the marketplace search: an organiser looking for vendors
-  //  near their venue must see every tenant's vendors, not just their
-  //  own (which would usually be zero or a handful — scoping this to
-  //  one tenant would make the marketplace pointless). No tenantId
-  //  filter anywhere in this query, on purpose. isArchived/isActive ARE
-  //  still applied — this is "cross-tenant", not "cross-status".
-  // ─────────────────────────────────────────
-  findSpacesNearLocation: async (latitude: number, longitude: number, radiusKm = DEFAULT_RADIUS_KM) => {
-    const clampedRadiusKm = Math.min(radiusKm, MAX_RADIUS_KM);
-    const latDelta = clampedRadiusKm / 111;
-    const lngDelta = clampedRadiusKm / (111 * Math.cos((latitude * Math.PI) / 180));
-
-    const candidates = await prisma.vendorSpace.findMany({
-      where: {
-        isArchived: false,
-        isActive: true,
-        latitude: { gte: latitude - latDelta, lte: latitude + latDelta },
-        longitude: { gte: longitude - lngDelta, lte: longitude + lngDelta },
-      },
-      select: publicListingSelect,
-    });
-
-    return candidates
-      .map((space) => {
-        const plain = toPublicListing(space);
-        // From the exact coordinates, server-side; the response's are rounded.
-        const distanceKm = haversineDistanceKm(latitude, longitude, Number(space.latitude), Number(space.longitude));
-        return { ...plain, distanceKm };
-      })
-      .filter((space) => space.distanceKm <= clampedRadiusKm)
-      .sort(byDistanceThenName)
-      // Levy, 14 Dec: the response carries whole kilometres. The exact
-      // distance filters and sorts above and is never sent: exact distances
-      // from three chosen search points would pinpoint a space despite the
-      // rounded coordinates.
-      .map((space) => ({ ...space, distanceKm: Math.round(space.distanceKm) }));
-  },
-
-  // ─────────────────────────────────────────
-  //  GENERAL BROWSE — the third discovery surface (Vendor Space
-  //  Follow-up, Task 2). Cross-tenant, same as nearby search, but with
-  //  no location at all to compute a distance from: by name (no
-  //  priority placement, Ticket 16).
-  // ─────────────────────────────────────────
-  findSpacesForBrowse: async () => {
-    const spaces = await prisma.vendorSpace.findMany({
-      where: { isArchived: false, isActive: true },
-      select: publicListingSelect,
-    });
-
-    return spaces.map(toPublicListing).sort((a, b) => a.name.localeCompare(b.name));
-  },
-
-  // ─────────────────────────────────────────
-  //  ONE PUBLIC PROFILE (GET /api/vendors/discover/:id; 2026-12-15) — the
-  //  same cross-tenant listing as search, for one space: listed exactly when
-  //  search would list it (not archived, active), the same allowlist and
-  //  response (toPublicListing), with no distance (there's no search point).
-  //  null otherwise, which the service answers with a 404.
-  // ─────────────────────────────────────────
-  findPublicSpaceById: async (id: string) => {
-    const space = await prisma.vendorSpace.findFirst({
-      where: { id, isArchived: false, isActive: true },
-      select: publicListingSelect,
-    });
-    return space ? toPublicListing(space) : null;
-  },
+  // DISCOVERY (nearby, browse, one public profile) is vendor-discovery.ts's
+  // one query since Ticket 16, Round 6, with the public listing's allowlist.
 
   createSpace: async (userId: string, data: CreateVendorSpaceDto, image?: VendorImage, db: Db = prisma) => {
     const space = await db.vendorSpace.create({

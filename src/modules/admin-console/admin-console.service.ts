@@ -8,6 +8,7 @@ import { adminAuditService } from '../admin-audit/admin-audit.service.js';
 import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
 import { guestTicketLabels } from '../guest/guest-export.util.js';
 import { adminConsoleRepository, type ConsoleEventRow, type EventFilters } from './admin-console.repository.js';
+import { vendorAdminRepository } from '../vendor/vendor-admin.repository.js';
 import {
   CONSOLE_EVENT_STATUSES,
   DEFAULT_PAGE_SIZE,
@@ -131,6 +132,8 @@ const toListFields = (row: ConsoleEventRow, now: Date): Omit<ConsoleEventListIte
 
 export const adminConsoleService = {
   // GET /api/admin/stats
+  // Ticket 16, Round 6: guests by their event's state and the vendors block
+  // added beside the earlier fields, each counted with its list's own rule.
   stats: async (now: Date = new Date()): Promise<ConsoleStats> => {
     const [tenants, total, draft, live, finished, cancelled, archived, guests, processing] = await Promise.all([
       adminConsoleRepository.countTenants(),
@@ -140,13 +143,22 @@ export const adminConsoleService = {
       adminConsoleRepository.countEvents('FINISHED', now),
       adminConsoleRepository.countEvents('CANCELLED', now),
       adminConsoleRepository.countEvents('ARCHIVED', now),
-      adminConsoleRepository.countGuests(),
+      adminConsoleRepository.countGuests(null, now),
       fulfilmentRequestService.countProcessing(),
     ]);
+    const [guestCounts, vendorCounts] = await Promise.all([
+      Promise.all(CONSOLE_EVENT_STATUSES.map((status) => adminConsoleRepository.countGuests(status, now))),
+      Promise.all((['ALL', 'LISTED', 'HIDDEN', 'ARCHIVED'] as const).map((state) => vendorAdminRepository.countSpaces(state))),
+    ]);
+    const byEventState = Object.fromEntries(
+      CONSOLE_EVENT_STATUSES.map((status, i) => [status.toLowerCase(), guestCounts[i]!])
+    ) as ConsoleStats['guests']['byEventState'];
+    const [vendorTotal, listed, hidden, vendorsArchived] = vendorCounts as [number, number, number, number];
     return {
       tenants: { total: tenants },
       events: { total, draft, live, finished, cancelled, archived },
-      guests: { total: guests },
+      guests: { total: guests, byEventState },
+      vendors: { total: vendorTotal, listed, hidden, archived: vendorsArchived },
       fulfilment: { processing },
     };
   },
