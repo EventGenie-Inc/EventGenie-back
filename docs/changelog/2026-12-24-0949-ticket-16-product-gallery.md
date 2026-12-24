@@ -17,6 +17,8 @@ frontend's single product image is refused).
 Done. Pushed, not merged (waits for the Round 12 frontend). 21 revert-and-fail
 mutations caught, 1 equivalent; `npm run db:check-drift` passes; full suite
 2,461 passed, only the 2 known db-guard failures. Decisions await Levy.
+Follow-up (same day): product pictures have their own upload signature
+limit, 60 per 5 minutes per user (decision 11).
 
 ## Brief
 
@@ -234,6 +236,17 @@ confirm.
    to clear the image columns).
 10. **`docs/public-api.md`** also loses the stale `operatingDays` and
     `operatingHours` (gone since Round 8) for `operatingSchedule`.
+11. **Upload signature limit for product pictures** (follow-up, asked by
+    Levy). The signature limit, 10 per 5 minutes per user, stopped a vendor
+    filling a 20-picture gallery. `POST /api/uploads/signature` with
+    `purpose: 'VENDOR_PRODUCT'` now counts against its own budget, 60 per 5
+    minutes per user (a full gallery plus retries); every other kind keeps
+    the 10, on a budget of its own, so filling a gallery never uses it up.
+    Both numbers are in `rate-limit.middleware.ts` with the other limits
+    (`PRODUCT_IMAGE_UPLOAD_SIGNATURES_PER_5_MIN`,
+    `UPLOAD_SIGNATURES_PER_5_MIN`). Only that route picks by purpose: the
+    event cover's and logo's routes using `uploadSignatureLimiter` never read
+    one, so a purpose in their body changes nothing.
 
 ## Changes
 
@@ -262,6 +275,11 @@ confirm.
   comment.
 - `docs/public-api.md`, `STEERING.md` (the hard-delete exception, the index
   line).
+- Follow-up: `src/shared/middleware/rate-limit.middleware.ts`
+  (`UPLOAD_SIGNATURES_PER_5_MIN`, `PRODUCT_IMAGE_UPLOAD_SIGNATURES_PER_5_MIN`,
+  `productImageUploadSignatureLimiter`, `uploadSignatureLimiterByPurpose`)
+  and `src/modules/upload/upload.router.ts` (the signature route picks its
+  limiter by purpose).
 - Tests: `tests/vendor/ticket-16-product-gallery.test.ts` (new);
   `vendor-images.test.ts` (Round 4's service and product single-image tests
   moved here, the response check now expects no picture on a bare service and
@@ -316,6 +334,20 @@ passed, 1 failed, 2 skipped), 2,461 tests passed, 2 failed, 10 skipped,
 ones. No sleep events (506/507/42) during the run (one standby ended at 10:03,
 before it started at 10:07).
 
+**Follow-up, the product picture limit:**
+`tests/vendor/product-image-signature-limit.test.ts` (new, 4 tests, in
+order): the two limits are 60 and 10; 21 product signatures in a row
+succeed; 10 listing signatures succeed and the 11th is a 429, with the product
+budget untouched; product signatures succeed up to 60 and the 61st is a 429,
+while another user still gets one. Revert-and-fail: the route back on the
+shared limiter fails at product signature 11; every purpose on the product
+budget fails the listing's 429. Both caught, the restored code passes. Suites
+run after it (the same no-keys copy and scratch database): `tests/vendor`,
+`tests/storage` and every file calling an upload signature route (feedback
+logo, invitation design and canvas, starters, custom tiers, media retention,
+Memory Hub guest uploads, registration approval, archived invites): 24 files,
+377 passed. `tsc --noEmit` clean.
+
 ## Notes for the frontend (Round 12)
 
 - **Services:** no picture anywhere. Drop the service image upload, field
@@ -344,6 +376,9 @@ before it started at 10:07).
   the profile and the public API give `images: [{ url, position }]` and
   `coverImageUrl`. `imageUrl`/`imagePublicId` are gone from products and
   services.
+- **Upload limit:** product picture signatures allow 60 per 5 minutes per
+  user (the rest stay at 10). A 429 reads "Too many upload requests. Please
+  wait a few minutes and try again."; show it as it is.
 - **Unchanged:** the vendor's own `imageUrl`/`imagePublicId` and
   `cardImageUrl`.
 - The save's answer (201 or 200) is the product with its gallery: replace
@@ -352,7 +387,7 @@ before it started at 10:07).
 ## Open items / next
 
 - Levy: run the audit SQL on dev before the merge (production has no vendor
-  data), and confirm decisions 1 to 10.
+  data), and confirm decisions 1 to 11.
 - Merge into dev together with the Round 12 frontend.
 - The later clean-up drops `VendorService.imageUrl`/`imagePublicId`,
   `Product.imageUrl`/`imagePublicId` and the older lists on all three
