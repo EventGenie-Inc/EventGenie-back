@@ -60,6 +60,8 @@ const FREE_CONFIG = {
   // Ticket 18 (20261223203500_ticket_18_foundations): the public website.
   publicEventsOnWebsite: false,
   publicVendorListing: false,
+  // Ticket 21 (20261224123500_ticket_21_vendor_page): Elevate only.
+  vendorPublicPage: false,
   isAvailable: true,
 };
 
@@ -94,6 +96,7 @@ export const TIER_CONFIGS = [
     // Ticket 18: events on the website from Celebrate up; vendors Elevate only.
     publicEventsOnWebsite: true,
     publicVendorListing: false,
+    vendorPublicPage: false,
     isAvailable: true,
   },
   {
@@ -122,6 +125,7 @@ export const TIER_CONFIGS = [
     eventCalendarEnabled: true,
     publicEventsOnWebsite: true,
     publicVendorListing: true,
+    vendorPublicPage: true,
     isAvailable: true,
   },
 ];

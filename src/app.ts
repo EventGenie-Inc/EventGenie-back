@@ -480,7 +480,8 @@ app.use('/public/v1', publicApiRouter);
 // ─────────────────────────────────────────
 //  SHARE LINKS (the share host, SHARE_BASE_URL)
 //  /r/:code (a text's short link) and /e/:shareToken (a public event's
-//  link): the event's link preview, then on to the frontend. At the root,
+//  link): the event's link preview, then on to the frontend. /v/:name (a
+//  vendor's public page, Ticket 21): the vendor's preview, likewise. At the root,
 //  not under /api: these are the links people paste. STEERING "Link
 //  previews".
 // ─────────────────────────────────────────

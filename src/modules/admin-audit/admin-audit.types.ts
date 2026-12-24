@@ -126,6 +126,12 @@ export const ADMIN_AUDIT_ACTIONS = {
   API_KEY_CREATED: 'API_KEY_CREATED',
   API_KEY_UPDATED: 'API_KEY_UPDATED',
   API_KEY_REVOKED: 'API_KEY_REVOKED',
+  // Ticket 21: a vendor space's public page switched on or off, or renamed
+  // (vendor-page.service.ts), by a tenant admin, one of the space's vendor
+  // admins or a super admin, against the space's tenant. Details: {
+  // vendorSpaceId, vendorSpaceName, changes: { publicPageEnabled?: { from,
+  // to }, pageSlug?: { from, to } } }.
+  VENDOR_PAGE_UPDATED: 'VENDOR_PAGE_UPDATED',
   // Any other super admin write, recorded by admin-audit.middleware.ts from
   // the request itself (method, path, which fields were sent).
   API_WRITE: 'API_WRITE',

@@ -88,6 +88,7 @@ as they are, without converting them to a time zone.
 | 403 | (none) | A browser `Origin` the API's CORS rules don't allow. |
 | 404 | (none), message `Route not found` | The route doesn't exist, or the feature is switched off on this environment. |
 | 404 | `PUBLIC_VENDOR_NOT_FOUND` | The vendor doesn't exist or isn't shown on the website. |
+| 404 | `VENDOR_PAGE_UNAVAILABLE`, message `This site is currently unavailable.` | No vendor page is available under that name, for any reason. |
 | 429 | `API_KEY_RATE_LIMITED` | A rate limit was reached. Try again in a minute. |
 
 ### Caching and how fresh answers are
@@ -283,8 +284,81 @@ The vendor service categories, with labels, for a filter:
 { "status": "ok", "data": [ { "value": "CATERING", "label": "Catering" }, … ] }
 ```
 
+### `GET /vendor-pages/:slug`
+
+A vendor's public page, a small website of its own, by its name (the
+`<name>` in `go.e-velope.co.za/v/<name>`): lowercase letters, numbers and
+hyphens, 3 to 60 characters. A page is a premium plan setting, switched on
+by the vendor's organisation.
+
+Every rule is checked each time the server reads the page:
+
+- the vendor has switched its page on;
+- the vendor's organisation's plan includes a vendor public page;
+- the vendor is listed and not archived, its organisation is active and not
+  suspended, and its plan includes the vendor marketplace (the app's own
+  rules for finding a vendor).
+
+**Available:**
+
+```json
+{
+  "status": "ok",
+  "data": {
+    "slug": "platinum-visuals",
+    "url": "https://go.e-velope.co.za/v/platinum-visuals",
+    "vendor": {
+      "id": "…", "name": "Platinum Visuals", "description": "…",
+      "area": "Claremont, Cape Town", "isVerified": false, "imageUrl": "…",
+      "email": "…", "phoneNumber": "…", "website": "…",
+      "vendorServices": [
+        {
+          "id": "…", "name": "Wedding photography", "category": "PHOTOGRAPHY", "description": null,
+          "operatingSchedule": [ { "day": "MONDAY", "open": "08:00", "close": "17:00" } ],
+          "products": [
+            {
+              "id": "…", "name": "Full day", "description": null, "price": 15000, "currency": "ZAR",
+              "isAvailable": true, "coverImageUrl": "…",
+              "images": [ { "url": "…", "position": 0 } ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
+```
+
+`vendor` is the same profile as `/vendors/:id`, but with the area only: no
+`latitude`, `longitude`, `distanceKm` or `ringKm`. `email`, `phoneNumber`
+and `website` are there only when the vendor chose to show them.
+`operatingSchedule` is null for a service without hours. `url` is the link
+to share.
+
+**An earlier name.** A vendor that renamed its page keeps its old names, and
+no other vendor can take them. An old name (or the name in other letter
+case) answers with the current one, to redirect to:
+
+```json
+{ "status": "ok", "data": { "redirectTo": "platinum-visuals" } }
+```
+
+**Unavailable.** An unknown name, a page switched off, a plan that doesn't
+include it (one that lapsed after the page was on included), a hidden or
+archived vendor, or a suspended organisation all give exactly the same
+answer, with nothing about the vendor:
+
+```json
+{ "status": "error", "message": "This site is currently unavailable.", "code": "VENDOR_PAGE_UNAVAILABLE" }
+```
+
+Show that message as it is. Nothing is deleted when a page becomes
+unavailable: it comes back as it was once the vendor's plan or switch
+allows it again. Like every read, an answer may be up to about 2 minutes
+old (see Caching).
+
 ## Availability
 
-The events routes and the vendor routes can each be switched off on an
-environment. While they are off they answer `404 Route not found`, whatever
+The events routes and the vendor routes (vendor pages included) can each be
+switched off on an environment. While they are off they answer `404 Route not found`, whatever
 the key.

@@ -11,8 +11,11 @@ export interface SharePreview {
   title: string;
   description: string;
   image: SharePreviewImage;
-  // og:url: the link as it was shared.
+  // og:url: the link as it was shared (a vendor page: its current link).
   url: string;
+  // A <link rel="canonical"> as well (a vendor page, Ticket 21). Left out,
+  // the page has none, as the /r/ and /e/ pages.
+  canonicalUrl?: string;
   // Where the person is sent on: the frontend page the link stands for.
   redirectTo: string;
   // Whether the link named a live event (false: the default preview). Read

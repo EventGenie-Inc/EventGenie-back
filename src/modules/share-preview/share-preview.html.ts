@@ -19,7 +19,7 @@ const meta = (attr: 'property' | 'name', key: string, value: string): string =>
 const scriptString = (value: string): string => JSON.stringify(value).replace(/</g, '\\u003c');
 
 export const renderSharePreview = (preview: SharePreview, nonce: string): string => {
-  const { title, description, image, url, redirectTo } = preview;
+  const { title, description, image, url, redirectTo, canonicalUrl } = preview;
   return [
     '<!doctype html>',
     '<html lang="en">',
@@ -28,6 +28,7 @@ export const renderSharePreview = (preview: SharePreview, nonce: string): string
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<title>${escapeHtml(title)}</title>`,
     '<meta name="robots" content="noindex">',
+    ...(canonicalUrl ? [`<link rel="canonical" href="${escapeHtml(canonicalUrl)}">`] : []),
     meta('name', 'description', description),
     meta('property', 'og:type', 'website'),
     meta('property', 'og:site_name', 'e-velope'),

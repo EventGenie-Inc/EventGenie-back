@@ -50,6 +50,7 @@ separate clean-up.)
 
 Newest first:
 
+- 2026-12-24 · `2026-12-24-1235-ticket-21-vendor-page.md` · Ticket 21, the vendor public page, Round 1 (backend, `feat/ticket-21-vendor-page`): a plan setting `vendorPublicPage` (per standard and custom tier, on for Elevate, the organisation's own plan, on `/me` and `/api/config/plans` under `publicWebsite`); `VendorSpace.publicPageEnabled` and `pageSlug` (3 to 60 lowercase letters, digits and single hyphens, unique, reserved words refused, suggested from the name with -2, -3) and `VendorPageSlugHistory` (old names lead to the current one and no other space can take them), one advisory lock for names; `GET`/`PUT /api/vendors/:id/page` and `GET …/page/slug-check` for tenant admins, the space's vendor admins and super admins (switching on and renaming need the plan, 403 `VENDOR_PAGE_NOT_ON_PLAN`; audited `VENDOR_PAGE_UPDATED`); `GET /public/v1/vendor-pages/:slug` (every rule each read: switched on, `vendorPublicPage`, the discovery engine's new `PAGE` audience; the profile with the area only; `{ redirectTo }` for an old name; one 404 `VENDOR_PAGE_UNAVAILABLE` for every other case; ticket 18's 60-second caching); `go.e-velope.co.za/v/<name>` on the share host by `/e/`'s code (the vendor's name, description cut to about 160, cover, canonical current link, on to `<frontend>/v/<name>`; unavailable the default preview; cached 60 seconds; `/e/` unchanged); migration `20261224123500_ticket_21_vendor_page`; `docs/public-api.md`; 41 revert-and-fail mutations all caught; db:check-drift passes; full suite 2,511 passed, only the 2 known db-guard failures (234 files), with a test `.env` holding no real keys · Done (approved by Levy, merged into dev)
 - 2026-12-24 · `2026-12-24-1038-ticket-16-product-gallery-frontend.md` · Ticket 16, UI polish, Round 12 (frontend, `feat/ticket-16-product-gallery-frontend`, paired with backend `feat/ticket-16-product-gallery`; the two merge together): services have no picture (no upload in their dialog, none on any screen; cards show name, category, description and hours); each product has a gallery of up to 20. The product dialog's `app-product-gallery-editor` picks or drops several at once and sends them one at a time (the signature limiter), each with progress and Cancel; thumbnails in order, the first "Cover"; Move left/right (focus follows) and dragging; remove; "7 of 20", past 20 refused before anything is sent; a 429 stops the queue with Retry; unsaved uploads released on cancel, removal and close. The save sends `images` (the whole ordered `{ url, publicId }` list) only when the gallery changed, never `imageUrl`/`imagePublicId`; the four gallery codes in the server's words; 409 `VENDOR_MEDIA_CHANGED` offers "Reload pictures" (`GET …/products/:id`), keeping what was typed. Product cards (`app-product-cover`) show `coverImageUrl` or the default card with a count past one, and open `app-product-view` (the gallery grid; the shared lightbox, which now keeps Escape to itself) on the vendor page, the portal, the Discover profile and the super admin's products. Old single image fields stripped from services and products on read. Real run against the local backend with real uploads (cleaned up); the 10-per-5-minutes signature limit met there is raised to 60 for product pictures by backend 1127e05.
 - 2026-12-24 · `2026-12-24-0949-ticket-16-product-gallery.md` · Ticket 16, UI polish, Round 11 (backend, `feat/ticket-16-product-gallery`, paired with the Round 12 frontend): a service takes no picture, a product has a gallery (Levy, 24 Dec). `ProductImage` (id, productId, url, publicId, position, createdAt; index on productId, position; migration `20261224100000_ticket_16_product_gallery` copies each product's single image to position 0 and retires every kept `VENDOR_SERVICE` file); services ignore image fields, answer without them, and their upload signature is a 422; products save `images`, the whole ordered list of `{ url, publicId }` (at most 20, else 422 `VENDOR_MEDIA_LIMIT`; kept rows kept, removed files retired, foreign uploads 422, the old single fields 422 `VENDOR_MEDIA_INVALID`, a gallery changed meanwhile 409 `VENDOR_MEDIA_CHANGED`) and answer with `images` (with `publicId` in management reads, `{ url, position }` in discovery and `/public/v1`) and `coverImageUrl`; the space image and `cardImageUrl` unchanged; retention rule 6 on galleries (`ProductImage` a documented hard-delete exception); `docs/public-api.md`; 21 revert-and-fail mutations caught, 1 equivalent; db:check-drift passes; full suite 2,461 passed, only the 2 known db-guard failures (229 files), with a test `.env` holding no real keys · Done, pushed, not merged (waits for the frontend); decisions await Levy
 - 2026-12-24 · `2026-12-24-0047-ticket-16-vendor-portal-polish.md` · Ticket 16, UI polish, Round 10 (frontend, `feat/ticket-16-vendor-portal-polish`): the vendor admin's portal. Collapsed, the menu is an icon rail like the organisation's (no "My Vendors" heading; each vendor a 32px round avatar, its card image or else its first letter on the brand blue, named by tooltip and `aria-label`; the open one ringed; 44px entries); expanded and the phone drawer unchanged. `/vendor-portal` decides before rendering (`vendorChooserResolver`): one vendor goes straight to it (`RedirectCommand`, `replaceUrl`), none or several open the chooser with the list in hand; none reads "You haven't been given a vendor to manage yet. Ask your account admin." "Back to my vendors" only with several vendors, once the list is known (Retry and "Go to <vendor>" otherwise); only `/mine`, never the organisation's list; `loadAssignedSpaces` shares a request on its way. Role badge "Vendor Admin", title "My Vendors". Edit Vendor for a vendor admin at `/vendor-portal/:id/edit` (the organisation's form; `roleGuard` + `assignedVendorGuard`, their own `/mine` list; back, Cancel and saving to the portal page; "Discard your changes?" as on the tenant form); the backend refuses no field to them (read from the code). The super admin console says "Vendor Admin" too (`CONSOLE_ROLE_LABEL`, an organisation's user badges in words).
@@ -5993,6 +5994,7 @@ origin (a path, query, credentials, not http(s)) stops the app at load
 |---|---|---|
 | A text's short link (invitations, reminders) | `<share>/r/<code>` | `<frontend>/r/<code>` |
 | A public event's link (`GET /api/events/:id/share-link`, `POST …/regenerate`) | `<share>/e/<shareToken>` | `<frontend>/register?token=<shareToken>` |
+| A vendor's public page (`GET /api/vendors/:id/page`'s `shareUrl`, Ticket 21) | `<share>/v/<name>` | `<frontend>/v/<name>` |
 
 Emails keep the frontend's `/rsvp?token=` link and its QR code. A
 `www.e-velope.co.za/r/<code>` link already sent keeps working as it does,
@@ -6005,6 +6007,7 @@ paste; public, no session):
 ```
 GET /r/:code         a text's short link   → sent on to <FRONTEND_BASE_URL>/r/<code>
 GET /e/:shareToken   a public event's link → sent on to <FRONTEND_BASE_URL>/register?token=<shareToken>
+GET /v/:name         a vendor's page       → sent on to <FRONTEND_BASE_URL>/v/<current name>   (Ticket 21)
 ```
 
 Each answers a small HTML page: `og:title`, `og:description`, `og:url`
@@ -6063,12 +6066,55 @@ preview is never a faster way to test codes), the answer is a 429 with the
 default preview, looked up from nothing, not cached, still sending the
 person on.
 
+**A vendor's page, `/v/<name>`** (Ticket 21, "Vendor public pages" below)
+is the same page from the same code: the vendor's name as the title, its
+description on one line cut at a word to about 160 characters ("<name> on
+e-velope" without one), its picture cropped like an event's cover (only one
+of ours; else the default), and `og:url` plus a `<link rel="canonical">`
+of the page's **current** link, then on to the app's page under the current
+name, so an earlier name leads to the current one. Whether it shows is
+`vendorPageService.resolvePublicPage`, the public API's own rule. Unavailable
+for any reason, it is the default preview, identical to an unknown name's.
+Cached 60 seconds, not 300, as the public API's reads. `/r/` and `/e/` are
+unchanged (no canonical link, 300 seconds). Vendor names are public, so the
+Sentry scrubber leaves `/v/<name>` as it is.
+
 **Setting it up per environment:** a DNS `CNAME` from the share host to the
 Render service (`go` → the production service's `onrender.com` address;
 `staging.go` and `dev.go` likewise), the host added as a Custom Domain on that
 Render service (Render issues its certificate), then `SHARE_BASE_URL` set on
 that service. Set the variable last: until it is set nothing changes, and set
 before the domain resolves, new texts would carry a link that doesn't open.
+
+### Vendor public pages (Ticket 21)
+
+**A vendor space may have a public page**, a small website at
+`go.e-velope.co.za/v/<name>` (the shared and copied link, on the share host)
+whose real visitors land on the app's `www.e-velope.co.za/v/<name>`, which
+reads `GET /public/v1/vendor-pages/:slug` (`docs/public-api.md`). Module
+`src/modules/vendor-page/`.
+
+- **A premium plan setting, `vendorPublicPage`**: per standard and custom
+  tier, on for Elevate, the organisation's own plan only (never a pass or
+  grant), on `/me` and `/api/config/plans` while `publicWebsite` is on.
+- **`VendorSpace.publicPageEnabled`** (default off) and **`pageSlug`**:
+  lowercase letters, digits and single hyphens, 3 to 60 (a CHECK too),
+  unique across e-velope, reserved words refused (`RESERVED_PAGE_SLUGS`).
+  Switching on and any rename need the plan (403 `VENDOR_PAGE_NOT_ON_PLAN`);
+  off is always allowed, a re-send never checked. First switch-on with no
+  name takes a suggestion from the space's name (-2, -3, … while taken).
+  A rename keeps the old name in `VendorPageSlugHistory`, which no other
+  space can take; the space may take it back. All name writes run under one
+  advisory lock (`vendor-page-slug`). Set by a tenant admin, the space's
+  own vendor admins or a super admin; audited `VENDOR_PAGE_UPDATED`.
+- **Shown only while, on every read:** switched on and named; found by the
+  discovery engine's `PAGE` audience (listed, not archived, organisation
+  active and not suspended, its plan with the marketplace and
+  `vendorPublicPage`, `vendors` and `publicWebsite` on, never a
+  platform-level space). Otherwise one answer for every reason, with nothing
+  about the vendor: 404 `VENDOR_PAGE_UNAVAILABLE` "This site is currently
+  unavailable." on the API, the default preview on the share host. Nothing
+  is deleted, so a page comes back as it was.
 
 ### Invitation designs: the allowlist file
 

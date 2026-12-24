@@ -13,6 +13,7 @@ import { type AuthenticatedRequest } from '../../shared/types/common.types.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { parseCoordinates, parseDiscoveryQuery } from './vendor-discovery-query.util.js';
 import { vendorCategoryList } from './vendor-categories.js';
+import { vendorPageService, type VendorPageActor } from '../vendor-page/vendor-page.service.js';
 
 const router = Router();
 
@@ -260,6 +261,45 @@ router.delete('/:vendorSpaceId/users/:userId', requireTenantAdmin, async (req: R
       req.params['userId'] as string
     );
     res.status(200).json({ status: 'ok', message: 'User unassigned from vendor space' });
+  } catch (err) { next(err); }
+});
+
+// ─────────────────────────────────────────
+//  THE SPACE'S PUBLIC PAGE (Ticket 21; vendor-page.service.ts)
+//
+//  GET /:vendorSpaceId/page                 { enabled, slug, suggestedSlug, shareUrl, planAllows, live }
+//  PUT /:vendorSpaceId/page                 { enabled?, slug? } → the same
+//  GET /:vendorSpaceId/page/slug-check?slug { slug, available, reason, message }
+//
+//  A tenant admin of the space's organisation, one of the space's own
+//  vendor admins, or a super admin (requireVendorSpaceOwner); behind
+//  publicWebsite, since the page is read through the public API. Changes
+//  are recorded in the audit log (VENDOR_PAGE_UPDATED).
+// ─────────────────────────────────────────
+const pageActor = (req: Request): VendorPageActor => {
+  const { user } = req as AuthenticatedRequest;
+  return { userId: user.id, role: user.role, tenantId: user.tenantId };
+};
+
+router.get('/:vendorSpaceId/page/slug-check', requireFeature('publicWebsite'), requireVendorSpaceOwner('vendorSpaceId'), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const result = await vendorPageService.checkSlug(req.params['vendorSpaceId'] as string, pageActor(req), req.query['slug']);
+    res.set('Cache-Control', 'no-store');
+    res.status(200).json({ status: 'ok', data: result });
+  } catch (err) { next(err); }
+});
+
+router.get('/:vendorSpaceId/page', requireFeature('publicWebsite'), requireVendorSpaceOwner('vendorSpaceId'), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const view = await vendorPageService.getSettings(req.params['vendorSpaceId'] as string, pageActor(req));
+    res.status(200).json({ status: 'ok', data: view });
+  } catch (err) { next(err); }
+});
+
+router.put('/:vendorSpaceId/page', requireFeature('publicWebsite'), requireVendorSpaceOwner('vendorSpaceId'), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const view = await vendorPageService.updateSettings(req.params['vendorSpaceId'] as string, pageActor(req), req.body);
+    res.status(200).json({ status: 'ok', data: view });
   } catch (err) { next(err); }
 });
 

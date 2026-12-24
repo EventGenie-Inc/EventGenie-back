@@ -27,7 +27,12 @@ import { publicVendorWebsite, roundPublicCoordinate } from './vendor-area.util.j
 //     off, as the routes let them: ignoreFeatureFlag);
 //   - for the public website (audience WEBSITE, Ticket 18), also: the
 //     organisation's plan has publicVendorListing and publicWebsite is on;
-//     a space with no organisation isn't on the website.
+//     a space with no organisation isn't on the website;
+//   - for a vendor's own public page (audience PAGE, Ticket 21), also: the
+//     organisation's plan has vendorPublicPage (not publicVendorListing:
+//     the page and the website's listing are separate settings) and
+//     publicWebsite is on; a space with no organisation has no page. The
+//     page's own switch is the caller's (vendor-page.service.ts).
 //
 //  INPUTS, all optional:
 //   - q: words, each matched (case and accent-insensitive, Postgres unaccent)
@@ -78,7 +83,10 @@ export interface DiscoveryQuery {
 // publicVendorListing (Levy, 23 Dec), with the publicWebsite feature on. A
 // space with no organisation has no plan to give it, so it isn't on the
 // website.
-export type DiscoveryAudience = 'APP' | 'WEBSITE';
+// PAGE (Ticket 21): one vendor's public page, the app's rules and, on top,
+// the organisation's plan has vendorPublicPage, with publicWebsite on; never
+// a space with no organisation.
+export type DiscoveryAudience = 'APP' | 'WEBSITE' | 'PAGE';
 
 export interface DiscoveryOptions {
   // A super admin searching while the vendors feature is off.
@@ -238,15 +246,20 @@ const findCandidates = (query: DiscoveryQuery, coords: { latitude: number; longi
     WHERE ${Prisma.join(where, ' AND ')}`;
 };
 
+// The audience's own plan setting, on top of the marketplace.
+const audienceAllows = (audience: DiscoveryAudience, values: { publicVendorListing: boolean; vendorPublicPage: boolean }): boolean =>
+  audience === 'APP' ? true : audience === 'WEBSITE' ? values.publicVendorListing : values.vendorPublicPage;
+
 // The organisations among the candidates whose plan has the marketplace
-// (and, for the website, the public vendor listing).
+// (and, for the website, the public vendor listing; for a page, the
+// vendor public page).
 const planAllows = async (tenantIds: string[], audience: DiscoveryAudience, now: Date): Promise<Set<string>> => {
   if (tenantIds.length === 0) return new Set();
   const tenants = await prisma.tenant.findMany({ where: { id: { in: tenantIds } } });
   const allowed = await Promise.all(
     tenants.map(async (t) => {
       const { values } = await resolveTenantPlan(t, now);
-      return values.vendorMarketplace && (audience === 'APP' || values.publicVendorListing) ? t.id : null;
+      return values.vendorMarketplace && audienceAllows(audience, values) ? t.id : null;
     })
   );
   return new Set(allowed.filter((id): id is string => id !== null));
@@ -256,7 +269,7 @@ const planAllows = async (tenantIds: string[], audience: DiscoveryAudience, now:
 // may ignore the flags, as the routes let them).
 const featuresAllow = (options: DiscoveryOptions): boolean =>
   !!options.ignoreFeatureFlag ||
-  (isFeatureEnabled('vendors') && (options.audience !== 'WEBSITE' || isFeatureEnabled('publicWebsite')));
+  (isFeatureEnabled('vendors') && ((options.audience ?? 'APP') === 'APP' || isFeatureEnabled('publicWebsite')));
 
 // The candidates that may be found: the SQL rule, then each organisation's
 // plan. Platform-level spaces (no organisation) for the app only.

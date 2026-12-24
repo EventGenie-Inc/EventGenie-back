@@ -115,6 +115,12 @@ export const PLAN_SWITCH_KEYS = [
   // that discovery finds are shown there (vendor-discovery.ts, WEBSITE).
   'publicEventsOnWebsite',
   'publicVendorListing',
+  // Ticket 21, the vendor's public page (go.e-velope.co.za/v/<name>).
+  // Organisation-wide like the two above: read from the TENANT's plan only,
+  // never raised by a pass or a grant. Off: no space of the organisation may
+  // switch its page on, and a page already on is unavailable
+  // (vendor-page.service.ts), until the plan has it again.
+  'vendorPublicPage',
 ] as const;
 
 export type PlanLimitKey = (typeof PLAN_LIMIT_KEYS)[number];

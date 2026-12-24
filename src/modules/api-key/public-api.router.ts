@@ -7,6 +7,7 @@ import { vendorCategoryList } from '../vendor/vendor-categories.js';
 import { listPublicEvents } from '../public-website/public-events.service.js';
 import { parsePublicEventQuery, parsePublicProfileLocation, parsePublicVendorQuery } from '../public-website/public-query.util.js';
 import { cachedPublicAnswer, publicCacheKey, setPublicCacheHeaders } from '../public-website/public-cache.util.js';
+import { publicPageBody, vendorPageService, VENDOR_PAGE_ERROR_CODES, VENDOR_PAGE_UNAVAILABLE_MESSAGE } from '../vendor-page/vendor-page.service.js';
 
 // ─────────────────────────────────────────
 //  THE PUBLIC API, /public/v1 (Ticket 18; publicWebsite)
@@ -22,6 +23,7 @@ import { cachedPublicAnswer, publicCacheKey, setPublicCacheHeaders } from '../pu
 //  GET /public/v1/vendors        vendors (vendors)
 //  GET /public/v1/vendors/:id    one vendor's public profile (vendors)
 //  GET /public/v1/categories     the vendor service categories (vendors)
+//  GET /public/v1/vendor-pages/:slug   a vendor's public page (vendors; Ticket 21)
 //
 //  Each answer is public data through an explicit allowlist (STEERING
 //  "Guest-facing responses"): the events by public-events.service.ts, the
@@ -74,6 +76,28 @@ router.get('/vendors/:id', requireFeature('vendors'), async (req: Request, res: 
 router.get('/categories', requireFeature('vendors'), (_req: Request, res: Response) => {
   setPublicCacheHeaders(res);
   res.status(200).json({ status: 'ok', data: vendorCategoryList() });
+});
+
+// A vendor's public page (Ticket 21; vendor-page.service.ts). Every rule is
+// checked on each read the server runs: the page switched on, the
+// organisation's own plan with vendorPublicPage, the discovery rules (the
+// PAGE audience). Available: { slug, url, vendor } (the public profile, its
+// area and no coordinates). An earlier name of an available page:
+// { redirectTo: <current name> }. Anything else, whatever the reason, the
+// same 404 VENDOR_PAGE_UNAVAILABLE with nothing about the vendor. Cached
+// like the other reads (at most 60 seconds on the server, max-age=60).
+router.get('/vendor-pages/:slug', requireFeature('vendors'), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const slug = req.params['slug'] as string;
+    const outcome = await cachedPublicAnswer(publicCacheKey('vendor-page', { slug }), () => vendorPageService.resolvePublicPage(slug));
+    if (outcome.kind === 'UNAVAILABLE') throw new HttpError(404, VENDOR_PAGE_UNAVAILABLE_MESSAGE, VENDOR_PAGE_ERROR_CODES.UNAVAILABLE);
+    setPublicCacheHeaders(res);
+    if (outcome.kind === 'MOVED') {
+      res.status(200).json({ status: 'ok', data: { redirectTo: outcome.slug } });
+      return;
+    }
+    res.status(200).json({ status: 'ok', data: publicPageBody(outcome) });
+  } catch (err) { next(err); }
 });
 
 export default router;

@@ -68,7 +68,7 @@ describe('GET /api/config/plans', () => {
       expect(Object.keys(plan).sort()).toEqual(
         // onceOffPriceCents: Round 8 (ticket-14-once-offs.test.ts). The two
         // website switches: Ticket 18 (ticket-18-plan-settings.test.ts).
-        ['offered', 'pricesCents', 'onceOffPriceCents', 'tier', 'maxSmsPerMonth', 'emailCredits', 'reminderRoundsPerPeriod', 'announcementsPerPeriod', 'maxSeats', 'maxEvents', 'publicEventsOnWebsite', 'publicVendorListing'].sort()
+        ['offered', 'pricesCents', 'onceOffPriceCents', 'tier', 'maxSmsPerMonth', 'emailCredits', 'reminderRoundsPerPeriod', 'announcementsPerPeriod', 'maxSeats', 'maxEvents', 'publicEventsOnWebsite', 'publicVendorListing', 'vendorPublicPage'].sort()
       );
       expect(plan.pricesCents).toEqual(pricing.prices[plan.tier as keyof typeof pricing.prices]);
       if (plan.tier !== 'FREE') expect(plan.offered).toEqual(pricing.offered[plan.tier as keyof typeof pricing.offered]);

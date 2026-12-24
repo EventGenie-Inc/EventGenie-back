@@ -89,6 +89,8 @@ describe('GET /api/tenants/me — planSettings', () => {
       // Ticket 18: the public website's two.
       publicEventsOnWebsite: false,
       publicVendorListing: false,
+      // Ticket 21: the vendor public page.
+      vendorPublicPage: false,
     };
     await prisma.subscriptionTierConfig.upsert({ where: { tier: 'FREE' }, create: { tier: 'FREE', ...freeRow }, update: freeRow });
     expect(await me()).toEqual(shown(freeRow));
@@ -114,6 +116,8 @@ describe('GET /api/tenants/me — planSettings', () => {
       // Ticket 18: Celebrate and above, and Elevate, at launch; switchable per tier.
       publicEventsOnWebsite: true,
       publicVendorListing: true,
+      // Ticket 21: Elevate at launch; switchable per tier.
+      vendorPublicPage: true,
     };
     await prisma.subscriptionTierConfig.update({ where: { tier: 'FREE' }, data: switchedOn });
     expect(await me()).toEqual(shown({ ...freeRow, ...switchedOn }));
@@ -150,9 +154,10 @@ describe('GET /api/tenants/me — planSettings', () => {
       // The events calendar: without a row, on except Free (its starting values).
       eventCalendarEnabled: false,
       // Ticket 18: events on the website as the calendar; the vendor listing
-      // off without a row, like invitation designs.
+      // off without a row, like invitation designs (Ticket 21's page too).
       publicEventsOnWebsite: false,
       publicVendorListing: false,
+      vendorPublicPage: false,
     });
 
     await onTier('ELEVATE');
@@ -176,7 +181,7 @@ describe('GET /api/tenants/me — planSettings', () => {
     await onTier('FREE');
     vi.stubEnv('FEATURES_DISABLED', 'vendors,sms,ticketing,publicEvents,documentFields,qrCheckIn,invitationDesigns,eventCalendar,publicWebsite');
     const settings = await me();
-    for (const key of ['maxVendorSpaces', 'vendorMarketplace', 'vendorPriorityPlacement', 'maxSmsPerMonth', 'smsEnabled', 'paidTicketingEnabled', 'publicEventsEnabled', 'maxDocumentBytesPerEvent', 'maxDocumentBytesPerFile', 'qrCheckInEnabled', 'invitationDesignsEnabled', 'eventCalendarEnabled', 'publicEventsOnWebsite', 'publicVendorListing']) {
+    for (const key of ['maxVendorSpaces', 'vendorMarketplace', 'vendorPriorityPlacement', 'maxSmsPerMonth', 'smsEnabled', 'paidTicketingEnabled', 'publicEventsEnabled', 'maxDocumentBytesPerEvent', 'maxDocumentBytesPerFile', 'qrCheckInEnabled', 'invitationDesignsEnabled', 'eventCalendarEnabled', 'publicEventsOnWebsite', 'publicVendorListing', 'vendorPublicPage']) {
       expect(settings).not.toHaveProperty(key);
     }
     expect(Object.keys(settings).sort()).toEqual(
