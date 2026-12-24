@@ -50,3 +50,12 @@ export const sharePreviewRepository = {
 };
 
 export type PreviewEvent = NonNullable<Awaited<ReturnType<typeof sharePreviewRepository.findEventByShareToken>>>;
+
+// A vendor page's preview (Ticket 21): the space's name, description and
+// cover picture only, read once vendor-page.service.ts has said the page is
+// available.
+export const findVendorPreview = (vendorSpaceId: string) =>
+  prisma.vendorSpace.findUnique({
+    where: { id: vendorSpaceId },
+    select: { name: true, description: true, imageUrl: true, imagePublicId: true },
+  });

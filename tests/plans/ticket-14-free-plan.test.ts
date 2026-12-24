@@ -139,8 +139,9 @@ describe('the migrations, on a database as it was before them', () => {
     const insertCols = /INSERT INTO "SubscriptionTierConfig" \(([\s\S]*?)\)\s*SELECT/.exec(sql)![1]!.match(/"(\w+)"/g)!.map((c) => c.slice(1, -1));
     // Columns added by later migrations, which this one couldn't name; each
     // sets Spark's own value (Ticket 18: 20261223203500_ticket_18_foundations,
-    // off for Spark as for Free).
-    const LATER_COLUMNS = ['publicEventsOnWebsite', 'publicVendorListing'];
+    // off for Spark as for Free; Ticket 21: 20261224123500_ticket_21_vendor_page,
+    // off for Spark).
+    const LATER_COLUMNS = ['publicEventsOnWebsite', 'publicVendorListing', 'vendorPublicPage'];
     expect([...insertCols].sort()).toEqual(live.filter((c) => !LATER_COLUMNS.includes(c)));
   });
 

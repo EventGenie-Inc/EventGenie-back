@@ -9,11 +9,15 @@ import { isCloudinaryDeliveryUrlFor } from '../upload/upload-folders.js';
 import {
   PUBLIC_EVENT_LINK_PATH,
   SHORT_LINK_PATH,
+  VENDOR_PAGE_LINK_PATH,
   frontendPublicEventTarget,
   frontendShortLinkTarget,
+  frontendVendorPageTarget,
   shareBaseUrl,
+  vendorPageLinkFor,
 } from '../../shared/utils/share-url.util.js';
-import { sharePreviewRepository, type PreviewEvent } from './share-preview.repository.js';
+import { vendorPageService } from '../vendor-page/vendor-page.service.js';
+import { findVendorPreview, sharePreviewRepository, type PreviewEvent } from './share-preview.repository.js';
 import { type SharePreview, type SharePreviewImage } from './share-preview.types.js';
 
 // ─────────────────────────────────────────
@@ -81,15 +85,18 @@ const cardImage = (event: PreviewEvent): SharePreviewImage | null => {
 
 // Only a cover that is one of ours: its URL is exactly its public id's
 // delivery URL in this account. An externally hosted cover (an old pasted
-// link) can't be resized, so it is left out rather than sent as is.
-const coverImage = (event: PreviewEvent): SharePreviewImage | null => {
+// link) can't be resized, so it is left out rather than sent as is. Shared
+// by an event's cover and a vendor's picture (Ticket 21).
+const cloudinaryCoverImage = (imageUrl: string | null, publicId: string | null, alt: string): SharePreviewImage | null => {
   const cloudName = cloudinaryCloudName();
-  const publicId = event.coverImagePublicId;
   if (!cloudName || !publicId) return null;
-  if (!isCloudinaryDeliveryUrlFor(event.coverImageUrl, { cloudName, resourceType: 'image', publicId, extensions: COVER_EXTENSIONS })) return null;
+  if (!isCloudinaryDeliveryUrlFor(imageUrl, { cloudName, resourceType: 'image', publicId, extensions: COVER_EXTENSIONS })) return null;
   const url = cloudinaryJpegUrl(publicId, COVER_PREVIEW_TRANSFORM);
-  return url ? { url, type: 'image/jpeg', width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT, alt: event.name } : null;
+  return url ? { url, type: 'image/jpeg', width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT, alt } : null;
 };
+
+const coverImage = (event: PreviewEvent): SharePreviewImage | null =>
+  cloudinaryCoverImage(event.coverImageUrl, event.coverImagePublicId, event.name);
 
 const imageFor = (event: PreviewEvent): SharePreviewImage => cardImage(event) ?? coverImage(event) ?? defaultPreviewImage();
 
@@ -123,6 +130,20 @@ const sharedUrl = (path: string, fallback: string): string => {
   return base ? `${base}${path}` : fallback;
 };
 
+// A vendor page's description (Ticket 21): the vendor's own, on one line,
+// cut at a word to about VENDOR_DESCRIPTION_MAX characters; without one,
+// "<name> on e-velope".
+export const VENDOR_DESCRIPTION_MAX = 160;
+
+export const vendorPreviewDescription = (name: string, description: string | null): string => {
+  const text = (description ?? '').replace(/\s+/g, ' ').trim();
+  if (!text) return `${name.trim()} on e-velope`;
+  if (text.length <= VENDOR_DESCRIPTION_MAX) return text;
+  const cut = text.slice(0, VENDOR_DESCRIPTION_MAX - 1);
+  const atWord = cut.lastIndexOf(' ') > VENDOR_DESCRIPTION_MAX / 2 ? cut.slice(0, cut.lastIndexOf(' ')) : cut;
+  return `${atWord.replace(/[\s.,;:!?-]+$/, '')}…`;
+};
+
 const fallbackPreview = (url: string, redirectTo: string): SharePreview => ({
   title: DEFAULT_PREVIEW_TITLE,
   description: DEFAULT_PREVIEW_DESCRIPTION,
@@ -149,6 +170,32 @@ export const sharePreviewService = {
     const event = isFeatureEnabled('publicEvents') ? await sharePreviewRepository.findEventByShareToken(shareToken) : null;
     if (!event || event.visibility !== 'PUBLIC' || !isPreviewable(event)) return fallbackPreview(url, redirectTo);
     return { title: event.name, description: publicEventLine(event), image: imageFor(event), url, redirectTo, found: true };
+  },
+
+  // GET /v/:name (a vendor's public page, Ticket 21). Available (by
+  // vendor-page.service.ts's one rule, the public API's): the vendor's
+  // name, description and picture (else the e-velope default), og:url and
+  // the canonical link the page's CURRENT link, and on to the app's page
+  // under its current name, so an earlier name leads to the current one.
+  // Unavailable, for any reason: the default preview, identical to every
+  // other link that names nothing, sent on to the app's page for the name
+  // as given (which says "This site is currently unavailable.").
+  forVendorPage: async (name: string): Promise<SharePreview> => {
+    const outcome = await vendorPageService.resolvePublicPage(name);
+    const vendor = outcome.kind === 'UNAVAILABLE' ? null : await findVendorPreview(outcome.spaceId);
+    if (outcome.kind === 'UNAVAILABLE' || !vendor) {
+      return fallbackPreview(sharedUrl(`${VENDOR_PAGE_LINK_PATH}/${encodeURIComponent(name)}`, frontendVendorPageTarget(name)), frontendVendorPageTarget(name));
+    }
+    const url = vendorPageLinkFor(outcome.slug);
+    return {
+      title: vendor.name,
+      description: vendorPreviewDescription(vendor.name, vendor.description),
+      image: cloudinaryCoverImage(vendor.imageUrl, vendor.imagePublicId, vendor.name) ?? defaultPreviewImage(),
+      url,
+      canonicalUrl: url,
+      redirectTo: frontendVendorPageTarget(outcome.slug),
+      found: true,
+    };
   },
 
   // Answered without a lookup: rate-limited, or the lookup failed.

@@ -42,7 +42,8 @@ const DEFAULT_WITHOUT_CONFIG: Record<TierCapability, (tier: SubscriptionTier) =>
   // Events on e-velope's website (Ticket 18): Celebrate and above from the
   // start (20261223203500_ticket_18_foundations), so a tier with no row too.
   // (publicVendorListing, Elevate's at launch, is off without a row, like
-  // invitationDesignsEnabled: no tier is named in code.)
+  // invitationDesignsEnabled: no tier is named in code. So is Ticket 21's
+  // vendorPublicPage.)
   publicEventsOnWebsite: (tier) => !startsAsFree(tier),
 };
 

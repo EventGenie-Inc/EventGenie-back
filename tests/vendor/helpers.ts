@@ -73,6 +73,8 @@ export const deleteVendorOrgs = async (tenantIds: string[], extraUserIds: string
   await prisma.vendorRestoreRequest.deleteMany({ where: { OR: [{ vendorSpaceId: { in: spaceIds } }, { tenantId: { in: tenantIds } }] } });
   await prisma.adminAuditEntry.deleteMany({ where: { tenantId: { in: tenantIds } } });
   await prisma.vendorSpaceUser.deleteMany({ where: { vendorSpaceId: { in: spaceIds } } });
+  // Ticket 21: a page's earlier names.
+  await prisma.vendorPageSlugHistory.deleteMany({ where: { vendorSpaceId: { in: spaceIds } } });
   await prisma.storedFile.deleteMany({ where: { tenantId: { in: tenantIds } } });
   await prisma.product.deleteMany({ where: { vendorService: { vendorSpaceId: { in: spaceIds } } } });
   await prisma.vendorService.deleteMany({ where: { vendorSpaceId: { in: spaceIds } } });

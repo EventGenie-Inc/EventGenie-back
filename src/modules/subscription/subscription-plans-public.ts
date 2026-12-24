@@ -26,8 +26,9 @@ import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
 //  is never bought), and onceOffDays at the top. Whether a given
 //  organisation may buy one is GET /api/once-offs's to say.
 //
-//  Ticket 18: each plan's two public-website switches
-//  (PUBLIC_PLAN_SWITCH_KEYS, publicEventsOnWebsite and publicVendorListing),
+//  Ticket 18: each plan's public-website switches (PUBLIC_PLAN_SWITCH_KEYS:
+//  publicEventsOnWebsite, publicVendorListing, and Ticket 21's
+//  vendorPublicPage),
 //  resolved the same way, true or false. Left out while publicWebsite is
 //  off, as planSettings leaves them out.
 // ─────────────────────────────────────────
@@ -45,7 +46,7 @@ export const PUBLIC_PLAN_LIMIT_KEYS = [
 
 export type PublicPlanLimitKey = (typeof PUBLIC_PLAN_LIMIT_KEYS)[number];
 
-export const PUBLIC_PLAN_SWITCH_KEYS = ['publicEventsOnWebsite', 'publicVendorListing'] as const satisfies readonly PlanSwitchKey[];
+export const PUBLIC_PLAN_SWITCH_KEYS = ['publicEventsOnWebsite', 'publicVendorListing', 'vendorPublicPage'] as const satisfies readonly PlanSwitchKey[];
 
 export type PublicPlanSwitchKey = (typeof PUBLIC_PLAN_SWITCH_KEYS)[number];
 

@@ -49,6 +49,7 @@ const SWITCH_LABELS: Record<(typeof PLAN_SWITCH_KEYS)[number], string> = {
   eventCalendarEnabled: 'Events calendar',
   publicEventsOnWebsite: "Events on e-velope's website",
   publicVendorListing: "Vendors on e-velope's website",
+  vendorPublicPage: 'Vendor public page',
 };
 
 // The checked settings of a create or edit: only what was sent.

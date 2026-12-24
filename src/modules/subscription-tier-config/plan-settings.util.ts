@@ -61,6 +61,9 @@ export interface PlanSettings {
   // vendors that discovery finds are shown there.
   publicEventsOnWebsite?: boolean;
   publicVendorListing?: boolean;
+  // Ticket 21: the organisation's vendor spaces may have a public page.
+  // The tenant's own, never on an event's plan.settings.
+  vendorPublicPage?: boolean;
   // Ticket 14 (Round 1: settings only, nothing enforces them yet). null =
   // unlimited, 0 = none. All four are the organisation's, never on an
   // event's plan.settings (event-plan-view.util.ts). Seats go with team
@@ -86,6 +89,7 @@ type FeatureSettingKey =
   | 'eventCalendarEnabled'
   | 'publicEventsOnWebsite'
   | 'publicVendorListing'
+  | 'vendorPublicPage'
   | 'maxSeats'
   | 'announcementsPerPeriod';
 
@@ -104,6 +108,7 @@ const SETTING_FEATURE: Record<FeatureSettingKey, FeatureName> = {
   eventCalendarEnabled: 'eventCalendar',
   publicEventsOnWebsite: 'publicWebsite',
   publicVendorListing: 'publicWebsite',
+  vendorPublicPage: 'publicWebsite',
   maxSeats: 'teamMembers',
   announcementsPerPeriod: 'announcements',
 };
@@ -131,6 +136,7 @@ export const planSettingsFromValues = (values: PlanValues): PlanSettings => {
     eventCalendarEnabled: values.eventCalendarEnabled,
     publicEventsOnWebsite: values.publicEventsOnWebsite,
     publicVendorListing: values.publicVendorListing,
+    vendorPublicPage: values.vendorPublicPage,
     maxSeats: values.maxSeats,
     emailCredits: values.emailCredits,
     reminderRoundsPerPeriod: values.reminderRoundsPerPeriod,

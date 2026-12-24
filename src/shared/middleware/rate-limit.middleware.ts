@@ -675,7 +675,8 @@ export const shortLinkLimiter = rateLimit({
 });
 
 // ─────────────────────────────────────────
-//  RATE LIMITERS — LINK PREVIEWS (GET /r/:code, GET /e/:shareToken)
+//  RATE LIMITERS — LINK PREVIEWS (GET /r/:code, GET /e/:shareToken, and
+//  Ticket 21's GET /v/:name, whose unavailable names count as failures too)
 //
 //  Every open of a shared link passes through the preview page, people and
 //  preview tools alike, so neither limiter ever refuses: over a limit the
