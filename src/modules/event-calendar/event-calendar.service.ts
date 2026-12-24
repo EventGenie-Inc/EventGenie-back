@@ -3,7 +3,7 @@ import { HttpError } from '../../shared/errors/http-error.js';
 import { tenantRepository } from '../tenant/tenant.repository.js';
 import { resolveTenantPlan } from '../subscription-tier-config/effective-plan.util.js';
 import { launchUnavailableMessage, tierRefusalMessage } from '../subscription-tier-config/tier-refusal-wording.util.js';
-import { resolveEventScope } from '../event/event.service.js';
+import { resolveCalendarScope } from './event-calendar-access.util.js';
 import { resolveEffectiveStatus } from '../event/event-status.util.js';
 import { eventCalendarRepository } from './event-calendar.repository.js';
 import {
@@ -21,10 +21,11 @@ import {
 //    standard tier). Organisation-wide, so an Event Pass or a grant never
 //    unlocks it (they only enter through resolveEventPlan). 403
 //    EVENT_CALENDAR_NOT_ON_PLAN in the plan's own words.
-//  - Who sees what: exactly the events list's scope (resolveEventScope:
-//    the tenant, then the assignment lock, so a locked team member sees
-//    only their assigned events). Archived events are left out, as from the
-//    list.
+//  - Who sees what: event-calendar-access.util.ts, by role (Ticket 23).
+//    Admins and event admins: the events list's scope (the tenant, then
+//    the assignment lock, so a locked team member sees only their assigned
+//    events). Vendor admins: no events (an empty calendar, not a 403).
+//    Archived events are left out, as from the list.
 //  - Dates: a day is on the date the organiser picked (EventDay.date), and
 //    its times are the wall clock as entered (STEERING "Dates": stored as a
 //    literal UTC clock). Nothing is converted to or from South African
@@ -86,10 +87,11 @@ export const eventCalendarService = {
 
     const { from, to } = parseCalendarRange(query.from, query.to);
 
-    // The events list's scope. A super admin is unscoped there; here they
-    // see their own organisation's calendar only.
-    const scope = await resolveEventScope(requestingRole, tenantId);
-    const events = await eventCalendarRepository.findInRange(scope.tenantId ?? tenantId, from, to, scope.eventIds);
+    // Who sees what, by role (event-calendar-access.util.ts). A vendor admin
+    // sees no events: nothing is read.
+    const { events: scope } = await resolveCalendarScope(requestingRole, tenantId);
+    if (scope.kind === 'NONE') return [];
+    const events = await eventCalendarRepository.findInRange(scope.tenantId, from, to, scope.eventIds);
 
     // eventDays are ALL the event's live days, in order (the repository), so
     // the whole event's span and each day's number come from the same read:

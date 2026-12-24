@@ -58,7 +58,7 @@ const makeKey = async (body: Record<string, unknown> = {}) => {
     .set(asSuper())
     .send({ name: `Website ${randomUUID().slice(0, 6)}`, allowedOrigins: [WWW], ...body });
   expect(res.status, JSON.stringify(res.body)).toBe(201);
-  return res.body.data as { id: string; key: string; keyPrefix: string; name: string };
+  return res.body.data as { id: string; key: string; keyPrefix: string; name: string; rateLimitPerMinute: number };
 };
 
 // Each call from its own IP unless told, so the per-caller limit never
