@@ -1,6 +1,14 @@
 import { type Prisma } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
-import { OLD_IMAGE_LISTS, OLD_SERVICE_FIELDS, vendorMemberUserSelect, vendorSpaceStateWhere, type VendorSpaceState } from './vendor.repository.js';
+import {
+  OLD_IMAGE_LISTS,
+  OLD_PRODUCT_FIELDS,
+  OLD_SERVICE_FIELDS,
+  productImagesInclude,
+  vendorMemberUserSelect,
+  vendorSpaceStateWhere,
+  type VendorSpaceState,
+} from './vendor.repository.js';
 
 // ─────────────────────────────────────────
 //  THE SUPER ADMIN'S VENDOR READS (Ticket 16, Round 1). Prisma queries
@@ -77,7 +85,7 @@ export const vendorAdminRepository = {
         vendorServices: {
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           omit: OLD_SERVICE_FIELDS,
-          include: { products: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], omit: OLD_IMAGE_LISTS } },
+          include: { products: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], omit: OLD_PRODUCT_FIELDS, include: productImagesInclude } },
         },
       },
     }),
@@ -95,7 +103,12 @@ export const vendorAdminRepository = {
   findServiceInSpace: (id: string, vendorSpaceId: string) =>
     prisma.vendorService.findFirst({ where: { id, vendorSpaceId }, select: { id: true } }),
 
-  // A service's products, archived ones included.
+  // A service's products, archived ones included, with their galleries.
   findProducts: (vendorServiceId: string) =>
-    prisma.product.findMany({ where: { vendorServiceId }, omit: OLD_IMAGE_LISTS, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
+    prisma.product.findMany({
+      where: { vendorServiceId },
+      omit: OLD_PRODUCT_FIELDS,
+      include: productImagesInclude,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    }),
 };

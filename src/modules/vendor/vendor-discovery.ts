@@ -50,7 +50,10 @@ import { publicVendorWebsite, roundPublicCoordinate } from './vendor-area.util.j
 //  THE LISTING (unchanged from earlier rounds): the public allowlist below,
 //  coordinates rounded to 2 places, the area and never the address, the
 //  email, phone and website only when switched on (the website only when it
-//  passes today's rule), services and products not archived.
+//  passes today's rule), services and products not archived. Each product
+//  with its gallery (images: url and position, in the vendor's order) and
+//  coverImageUrl, the first picture's (Ticket 16, Round 11); services carry
+//  no picture.
 // ─────────────────────────────────────────
 
 export const DISCOVERY_RINGS_KM = [10, 30, 50, 100] as const;
@@ -121,11 +124,21 @@ const publicListingSelect = {
       category: true,
       description: true,
       operatingSchedule: true,
-      imageUrl: true,
+      // No picture on a service (Ticket 16, Round 11); each product carries
+      // its gallery, url and position only (never a public id), and its
+      // coverImageUrl (toPublicListing).
       products: {
         where: { isArchived: false },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        select: { id: true, name: true, description: true, price: true, currency: true, isAvailable: true, imageUrl: true },
+        select: {
+          id: true,
+          name: true,
+          description: true,
+          price: true,
+          currency: true,
+          isAvailable: true,
+          images: { orderBy: [{ position: 'asc' }, { id: 'asc' }], select: { url: true, position: true } },
+        },
       },
     },
   },
@@ -145,7 +158,7 @@ const toPublicListing = (space: PublicListingRow) => {
     ...(website && { website }),
     vendorServices: rest.vendorServices.map((service) => ({
       ...service,
-      products: service.products.map((p) => ({ ...p, price: p.price === null ? null : Number(p.price) })),
+      products: service.products.map((p) => ({ ...p, price: p.price === null ? null : Number(p.price), coverImageUrl: p.images[0]?.url ?? null })),
     })),
   };
 };

@@ -60,11 +60,14 @@ import { reportError } from '../../shared/monitoring/error-reporting.js';
 //     leaves them; this sweep requests them once it may.
 //  6. AN ARCHIVED VENDOR SPACE'S, SERVICE'S OR PRODUCT'S IMAGES, 30 days
 //     after archiving (archivedAt; Levy, 2026-12-13), a space's with its
-//     services' and products', a service's with its products'. The claim
-//     clears the images on the records in one UPDATE whose WHERE re-checks
-//     that it is still archived from that moment, and requests their files
-//     in the same transaction: a restore racing it lands first (kept) or
-//     waits for it (restored without images). No reminder.
+//     services' and products', a service's with its products'. Since
+//     Ticket 16, Round 11 the pictures are a space's own image and each
+//     product's gallery (ProductImage; a service has none). The claim, one
+//     UPDATE of the owner whose WHERE re-checks that it is still archived
+//     from that moment, clears the space's image and deletes the gallery
+//     rows below the owner, and requests every vendor file of the owner in
+//     the same transaction: a restore racing it lands first (kept) or waits
+//     for it (restored without images). No reminder.
 //
 //  CLAIMED ONCE. Each document rule is one EventDocumentPurge row per event
 //  and rule, inserted under the event's row lock with the event re-checked

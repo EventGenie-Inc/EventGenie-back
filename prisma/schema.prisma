@@ -1415,7 +1415,10 @@ model VendorService {
   updatedAt      DateTime       @updatedAt
   createdBy      String
   updatedBy      String
-  // One image (Ticket 16, Round 4); the lists are unused, dropped later.
+  // No picture since Ticket 16, Round 11 (Levy, 24 Dec: a service is the
+  // offer; its products carry the pictures). Never read or written, left
+  // out of every response; 20261224100000 retired their files. Dropped,
+  // with the lists, in the later clean-up.
   imageUrl       String?
   imagePublicId  String?
   imageUrls      String[] @default([])
@@ -1436,7 +1439,9 @@ model Product {
   description     String?
   price           Decimal? @db.Decimal(10, 2)
   currency        String   @default("ZAR")
-  // One image (Ticket 16, Round 4); the lists are unused, dropped later.
+  // Unused since Ticket 16, Round 11: a product's pictures are its gallery
+  // (ProductImage, below; 20261224100000 copied the single image there at
+  // position 0). Never read or written; dropped in the later clean-up.
   imageUrl        String?
   imagePublicId   String?
   imageUrls       String[] @default([])
@@ -1450,6 +1455,34 @@ model Product {
   updatedBy       String
 
   vendorService VendorService @relation(fields: [vendorServiceId], references: [id])
+  images        ProductImage[]
+}
+
+// ─────────────────────────────────────────
+//  PRODUCT IMAGE (Ticket 16, Round 11; Levy, 24 Dec)
+//
+//  A product's gallery: up to 20 pictures (PRODUCT_IMAGE_LIMIT), in the
+//  order the vendor sets (position 0, 1, 2 ...); the first is the product's
+//  cover. Each is an upload through the vendor image flow (VENDOR_PRODUCT,
+//  vendor-images.service.ts), so publicId names its StoredFile; null only
+//  for an older product's link copied here with no public id. A save sends
+//  the whole list: new pictures added, kept ones re-ordered, removed rows
+//  deleted and their files retired (DELETE_REQUESTED). The rows are a
+//  documented hard-delete exception (STEERING "Soft delete"): the list is
+//  the product's own value, as Attendance is a guest's answer.
+// ─────────────────────────────────────────
+
+model ProductImage {
+  id        String   @id @default(cuid())
+  productId String
+  url       String
+  publicId  String?
+  position  Int
+  createdAt DateTime @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId, position])
 }
 
 enum VendorRestoreRequestStatus {

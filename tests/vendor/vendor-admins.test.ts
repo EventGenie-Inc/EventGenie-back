@@ -474,10 +474,10 @@ describe('marketplace search returns the public listing only (vendor admins may 
       if (nearby) expect(found.ringKm).toBe(10);
       expect(found.vendorServices).toHaveLength(1);
       expect(Object.keys(found.vendorServices[0]).sort()).toEqual(
-        ['id', 'name', 'category', 'description', 'operatingSchedule', 'imageUrl', 'products'].sort()
+        ['id', 'name', 'category', 'description', 'operatingSchedule', 'products'].sort()
       );
       expect(found.vendorServices[0].products).toEqual([
-        { id: product.id, name: 'Wedding cake', description: null, price: 1500, currency: 'ZAR', isAvailable: true, imageUrl: null },
+        { id: product.id, name: 'Wedding cake', description: null, price: 1500, currency: 'ZAR', isAvailable: true, images: [], coverImageUrl: null },
       ]);
 
       const text = JSON.stringify(found);

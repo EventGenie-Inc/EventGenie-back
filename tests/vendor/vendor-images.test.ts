@@ -174,11 +174,11 @@ describe('a vendor image is signed only for a space the caller manages', () => {
     expect(res.body.data.folder).toMatch(new RegExp(`/t/${orgA.tenantId}/vendor-listing$`));
   });
 
-  it("refuses a service's image for a service of another space (404)", async () => {
+  it("refuses a product's image for a service of another space (404)", async () => {
     const space = await createSpace(orgA.tenantId, orgA.admin.id);
     const other = await createSpace(orgA.tenantId, orgA.admin.id);
     const otherService = await createService(other.id, orgA.admin.id);
-    const res = await sign(orgA.admin, { purpose: 'VENDOR_SERVICE', vendorSpaceId: space.id, vendorServiceId: otherService.id });
+    const res = await sign(orgA.admin, { purpose: 'VENDOR_PRODUCT', vendorSpaceId: space.id, vendorServiceId: otherService.id });
     expect(res.status).toBe(404);
   });
 });
@@ -315,22 +315,23 @@ describe('saving vendor images', () => {
     const others = await uploadThroughRoute(vendor, { purpose: 'VENDOR_PRODUCT', vendorSpaceId: space.id, vendorServiceId: otherService.id });
     const path = `/api/vendors/${space.id}/services/${service.id}/products`;
 
-    const refused = await request(app).post(path).set(headersFor(vendor)).send({ name: 'Cake', ...image(others) });
+    const refused = await request(app).post(path).set(headersFor(vendor)).send({ name: 'Cake', images: [{ url: others.url, publicId: others.publicId }] });
     expect(refused.status).toBe(422);
     expect(refused.body.code).toBe('UPLOAD_NOT_FOUND');
 
-    const created = await request(app).post(path).set(headersFor(vendor)).send({ name: 'Cake', ...image(mine) });
+    const created = await request(app).post(path).set(headersFor(vendor)).send({ name: 'Cake', images: [{ url: mine.url, publicId: mine.publicId }] });
     expect(created.status).toBe(201);
     expect(await storedFile(mine.publicId)).toMatchObject({ status: 'ATTACHED', vendorServiceId: service.id, productId: created.body.data.id });
   });
 });
 
 // ─────────────────────────────────────────
-//  TICKET 16, ROUND 4: ONE IMAGE per space, service and product, in
-//  imageUrl and imagePublicId (as an event's cover). Setting, replacing and
-//  removing it; the replaced or removed file retired through the stored-file
-//  path; the old lists refused; never in a response; the website in every
-//  tenant and super admin response.
+//  TICKET 16, ROUND 4: ONE IMAGE per space, in imageUrl and imagePublicId
+//  (as an event's cover). Setting, replacing and removing it; the replaced
+//  or removed file retired through the stored-file path; the old lists
+//  refused; never in a response; the website in every tenant and super
+//  admin response. (Services and products: Round 11, a service has no
+//  picture and a product a gallery; ticket-16-product-gallery.test.ts.)
 // ─────────────────────────────────────────
 
 // Signed through the service (the route's rate limit is the signing tests').
@@ -346,7 +347,7 @@ const retired = async (publicId: string) => {
   expect(['DELETE_REQUESTED', 'DELETED']).toContain(file.status);
 };
 
-describe('one image per space, service and product (Ticket 16, Round 4)', () => {
+describe('one image per space (Ticket 16, Round 4)', () => {
   it("a space: set, replaced (the old file retired, the new one attached), then removed (retired too)", async () => {
     const space = await createSpace(orgA.tenantId, orgA.admin.id);
     const first = await vendorUpload(orgA.admin, 'VENDOR_SPACE', { vendorSpaceId: space.id });
@@ -368,51 +369,6 @@ describe('one image per space, service and product (Ticket 16, Round 4)', () => 
     const removed = await put({ imageUrl: null, imagePublicId: null });
     expect(removed.status).toBe(200);
     expect(removed.body.data).toMatchObject({ imageUrl: null, imagePublicId: null });
-    await retired(second.publicId);
-  });
-
-  it('a service: created with its image, replaced and removed, each old file retired', async () => {
-    const space = await createSpace(orgA.tenantId, orgA.admin.id);
-    const vendor = await createVendor(orgA.tenantId, [space.id], orgA.admin.id);
-    const first = await vendorUpload(vendor, 'VENDOR_SERVICE', { vendorSpaceId: space.id });
-    const created = await request(app).post(`/api/vendors/${space.id}/services`).set(headersFor(vendor)).send({ name: 'Cakes', category: 'CATERING', ...image(first) });
-    expect(created.status, JSON.stringify(created.body)).toBe(201);
-    expect(created.body.data).toMatchObject(image(first));
-    const id = created.body.data.id as string;
-    expect(await storedFile(first.publicId)).toMatchObject({ status: 'ATTACHED', vendorServiceId: id });
-
-    const second = await vendorUpload(vendor, 'VENDOR_SERVICE', { vendorSpaceId: space.id, vendorServiceId: id });
-    const replaced = await request(app).put(`/api/vendors/${space.id}/services/${id}`).set(headersFor(vendor)).send(image(second));
-    expect(replaced.status, JSON.stringify(replaced.body)).toBe(200);
-    expect(await prisma.vendorService.findUniqueOrThrow({ where: { id } })).toMatchObject(image(second));
-    await retired(first.publicId);
-
-    const removed = await request(app).put(`/api/vendors/${space.id}/services/${id}`).set(headersFor(vendor)).send({ imageUrl: null, imagePublicId: null });
-    expect(removed.status).toBe(200);
-    expect(await prisma.vendorService.findUniqueOrThrow({ where: { id } })).toMatchObject({ imageUrl: null, imagePublicId: null });
-    await retired(second.publicId);
-  });
-
-  it('a product: created with its image, replaced and removed, each old file retired', async () => {
-    const space = await createSpace(orgA.tenantId, orgA.admin.id);
-    const service = await createService(space.id, orgA.admin.id);
-    const base = `/api/vendors/${space.id}/services/${service.id}/products`;
-    const first = await vendorUpload(orgA.admin, 'VENDOR_PRODUCT', { vendorSpaceId: space.id, vendorServiceId: service.id });
-    const created = await request(app).post(base).set(headersFor(orgA.admin)).send({ name: 'Cake', ...image(first) });
-    expect(created.status, JSON.stringify(created.body)).toBe(201);
-    const id = created.body.data.id as string;
-    expect(await prisma.product.findUniqueOrThrow({ where: { id } })).toMatchObject(image(first));
-
-    const second = await vendorUpload(orgA.admin, 'VENDOR_PRODUCT', { vendorSpaceId: space.id, vendorServiceId: service.id, productId: id });
-    const replaced = await request(app).put(`${base}/${id}`).set(headersFor(orgA.admin)).send(image(second));
-    expect(replaced.status, JSON.stringify(replaced.body)).toBe(200);
-    expect(replaced.body.data).toMatchObject(image(second));
-    await retired(first.publicId);
-    expect((await storedFile(second.publicId)).status).toBe('ATTACHED');
-
-    const removed = await request(app).put(`${base}/${id}`).set(headersFor(orgA.admin)).send({ imageUrl: null, imagePublicId: null });
-    expect(removed.status).toBe(200);
-    expect(await prisma.product.findUniqueOrThrow({ where: { id } })).toMatchObject({ imageUrl: null, imagePublicId: null });
     await retired(second.publicId);
   });
 
@@ -453,6 +409,8 @@ describe('one image per space, service and product (Ticket 16, Round 4)', () => 
     const product = await prisma.product.create({
       data: { vendorServiceId: service.id, name: 'Cake', imageUrl: 'https://res.cloudinary.com/x/image/upload/v1/p.jpg', imageUrls: ['old'], imagePublicIds: ['old'], createdBy: orgA.admin.id, updatedBy: orgA.admin.id },
     });
+    // Its gallery (Round 11): the only product picture a response shows.
+    await prisma.productImage.create({ data: { productId: product.id, url: 'https://res.cloudinary.com/x/image/upload/v1/gallery.jpg', publicId: 'p/gallery', position: 0 } });
     const vendor = await createVendor(orgA.tenantId, [space.id], orgA.admin.id);
     const svc = `/api/vendors/${space.id}/services`;
     const prd = `${svc}/${service.id}/products`;
@@ -485,8 +443,17 @@ describe('one image per space, service and product (Ticket 16, Round 4)', () => 
       expect(text, path).not.toContain('"imageUrls"');
       expect(text, path).not.toContain('"imagePublicIds"');
       expect(text, path).not.toContain('old.jpg');
-      // The single field (the super admin list: as its card's picture).
-      expect(text, path).toMatch(/"(imageUrl|cardImageUrl)":"https:/);
+      // Never the service's image or the product's old single field (Round 11).
+      expect(text, path).not.toContain('/s.jpg');
+      expect(text, path).not.toContain('/p.jpg');
+      // The space's single field (the super admin list: as its card's
+      // picture), or a product's cover from its gallery; a service on its
+      // own (with no products in the answer) has no picture at all.
+      if (isSpace || text.includes('"products"') || path.includes('/products')) {
+        expect(text, path).toMatch(/"(imageUrl|cardImageUrl|coverImageUrl)":"https:/);
+      } else {
+        expect(text, path).not.toMatch(/"(imageUrl|imagePublicId|coverImageUrl|images)"/);
+      }
       if (isSpace) expect(text, path).toContain('"website":"https://cakes.example.test"');
     }
   });
