@@ -23,6 +23,7 @@ import { resolveGuestLimit } from '../subscription-tier-config/guest-tier-enforc
 import { resolveEventPlanView } from '../subscription-tier-config/event-plan-view.util.js';
 import { guestRepository } from '../guest/guest.repository.js';
 import { resolveTenantScope, isTenantScopeEmptyForList } from '../../shared/utils/tenant-scope.util.js';
+import { canAccessEvents } from '../../shared/utils/event-access.util.js';
 import { publicEventLinkFor } from '../../shared/utils/share-url.util.js';
 import { assertPaidTicketingAvailable } from '../ticket/ticketing-availability.util.js';
 import { assertNotCreatedPaid, assertTicketingSaveAllowed, assertPaidEventIsPublic } from '../ticket-sales/ticket-sales-rules.util.js';
@@ -59,13 +60,17 @@ const assertEventName = (name: unknown): void => {
 // ─────────────────────────────────────────
 //  THE EVENT SCOPE — who may see which events, decided here and only here
 //
-//  Two layers, in order:
+//  Three layers, in order:
 //  1. Tenant (resolveTenantScope): SUPER_ADMIN unscoped; everyone else
 //     confined to their own tenant, failing closed without one.
 //  2. The assignment lock (event-assignment-lock.util.ts): a locked
 //     EVENT_ADMIN (one with any EventAssignment rows) is further confined
 //     to their assigned events. Their user id comes from the request viewer
 //     (request-viewer.context.ts), so no caller has to pass it.
+//  3. Event access (Ticket 23; event-access.util.ts): a role that may not
+//     reach events at all (a vendor admin) is confined to none: eventIds is
+//     [], so every lookup is the 404 and every list empty, whatever a route
+//     lets past (the routes refuse them first, requireEventAdmin).
 //
 //  Every by-id lookup (getById, getScoped, getScopedWithPass) and the list
 //  (getAll) resolves its scope here, and every event sub-resource (days,
@@ -78,12 +83,14 @@ const assertEventName = (name: unknown): void => {
 // ─────────────────────────────────────────
 export interface EventScope {
   tenantId: string | undefined;
-  // Present only for a locked caller: the event must be one of these.
+  // Present only for a locked caller: the event must be one of these ([]:
+  // none, a role with no event access).
   eventIds: string[] | undefined;
 }
 
 export const resolveEventScope = async (requestingRole: PlatformRole, tenantId: string | null): Promise<EventScope> => {
   const scopedTenantId = resolveTenantScope(requestingRole, tenantId, 'Event not found');
+  if (!canAccessEvents(requestingRole)) return { tenantId: scopedTenantId, eventIds: [] };
   const lock = await eventAssignmentLock.resolveForRequest(requestingRole);
   return { tenantId: scopedTenantId, eventIds: eventIdsFilter(lock) };
 };
@@ -193,6 +200,8 @@ export const eventService = {
   getAll: async (requestingRole: PlatformRole, tenantId: string | null, { state = 'ACTIVE' }: { state?: EventListState } = {}) => {
     if (isTenantScopeEmptyForList(requestingRole, tenantId)) return [];
     const scope = await resolveEventScope(requestingRole, tenantId);
+    // No events at all (a vendor admin): nothing to read.
+    if (scope.eventIds?.length === 0) return [];
     const events = (await eventRepository.findList(scope.tenantId, eventListStateWhere(state, new Date()), scope.eventIds))
       .map(withCardImage)
       .map(withEffectiveStatus)

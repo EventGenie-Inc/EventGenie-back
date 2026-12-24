@@ -3,6 +3,7 @@ import { PlatformRole } from '@prisma/client';
 import prisma from '../prisma/prisma.client.js';
 import { ROUTE_NOT_FOUND_BODY } from './feature.middleware.js';
 import { vendorRepository } from '../../modules/vendor/vendor.repository.js';
+import { EVENT_ACCESS_ROLES, canAccessEvents } from '../utils/event-access.util.js';
 
 // ─────────────────────────────────────────
 //  ROLE MIDDLEWARE
@@ -74,34 +75,41 @@ export const requireTenantAdmin = requireRole(
   PlatformRole.TENANT_ADMIN
 );
 
-// Any authenticated platform user
-export const requireEventAdmin = requireRole(
-  PlatformRole.SUPER_ADMIN,
-  PlatformRole.TENANT_ADMIN,
-  PlatformRole.EVENT_ADMIN
-);
+// THE EVENT ROUTES' GUARD: whoever may reach an organisation's events
+// (event-access.util.ts: super admins, tenant admins, event admins; never a
+// vendor admin, Ticket 23). On every event route and sub-route. The
+// standard 403.
+export const requireEventAdmin = requireRole(...EVENT_ACCESS_ROLES);
 
 // requireEventAdmin, hidden: any other role gets the global 404 body rather
 // than a 403, like requireSuperAdminHidden. For a route whose very
 // existence says something about guests' private files (a guest's
 // document link), so no other caller can tell it from one that isn't there.
 export const requireEventAdminHidden = (req: Request, res: Response, next: NextFunction): void => {
-  const role = req.user?.role;
-  if (role === PlatformRole.SUPER_ADMIN || role === PlatformRole.TENANT_ADMIN || role === PlatformRole.EVENT_ADMIN) {
+  if (canAccessEvents(req.user?.role)) {
     next();
     return;
   }
   res.status(404).json(ROUTE_NOT_FOUND_BODY);
 };
 
-// Platform owner, tenant admin, or a vendor managing their own space
-export const requireVendor = requireRole(
+// MANAGING VENDORS (Ticket 23; Levy, 24 Dec): everyone who may reach the
+// vendor routes except an event admin, who only discovers vendors (browse,
+// nearby, a discover profile, the categories). Applied once, in
+// vendor.router.ts, to every route after discovery: the organisation's own
+// vendor list, a space, its services, products, page and vendor admins,
+// reads and writes alike; and to a vendor picture's upload signature
+// (upload.router.ts). The standard 403. (It replaces requireVendor, which
+// held the same three roles.)
+export const requireVendorManagement = requireRole(
   PlatformRole.SUPER_ADMIN,
   PlatformRole.TENANT_ADMIN,
   PlatformRole.EVENT_VENDOR
 );
 
-// Event admins plus vendors (read-only marketplace/event visibility surface)
+// Event admins plus vendors: vendor discovery, an unsaved upload's release,
+// and GET /api/events (where a vendor admin gets an empty list; they reach
+// no event, event-access.util.ts).
 export const requireEventAdminOrVendor = requireRole(
   PlatformRole.SUPER_ADMIN,
   PlatformRole.TENANT_ADMIN,

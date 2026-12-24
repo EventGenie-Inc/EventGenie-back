@@ -16,7 +16,9 @@ const router = Router();
 // event-list-state.util.ts). The older ?archived=true is ARCHIVED: read-only,
 // for the organiser's Archived list and its countdown to the Memory Hub
 // purge (archivedAt, mediaPurgeAt). Each event carries cardImageUrl and
-// cardImageSource (event-card-image.util.ts).
+// cardImageSource (event-card-image.util.ts). A vendor admin is let in and
+// gets an empty list: they reach no event (event-access.util.ts, Ticket 23;
+// resolveEventScope gives them none).
 router.get('/', authenticate, requireEventAdminOrVendor, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;
@@ -26,8 +28,9 @@ router.get('/', authenticate, requireEventAdminOrVendor, async (req: Request, re
 });
 
 // An archived event opens too (read-only: every write still 404s), so its
-// organisers can see when its Memory Hub media will be deleted.
-router.get('/:id', authenticate, requireEventAdminOrVendor, async (req: Request, res: Response, next: NextFunction) => {
+// organisers can see when its Memory Hub media will be deleted. Not for a
+// vendor admin (the standard 403; event-access.util.ts, Ticket 23).
+router.get('/:id', authenticate, requireEventAdmin, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;
     const event = await eventService.getDetail(req.params['id'] as string, auth.user.role, auth.user.tenantId, { includeArchived: true });

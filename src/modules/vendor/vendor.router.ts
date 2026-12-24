@@ -4,6 +4,7 @@ import { authenticate } from '../../shared/middleware/auth.middleware.js';
 import {
   requireEventAdminOrVendor,
   requireTenantAdmin,
+  requireVendorManagement,
   requireVendorSpaceAccess,
   requireVendorSpaceOwner,
 } from '../../shared/middleware/role.middleware.js';
@@ -11,6 +12,7 @@ import { requireFeature } from '../../shared/middleware/feature.middleware.js';
 import { VENDOR_SPACE_STATES, type VendorSpaceState } from './vendor.repository.js';
 import { type AuthenticatedRequest } from '../../shared/types/common.types.js';
 import { HttpError } from '../../shared/errors/http-error.js';
+import { canAccessEvents } from '../../shared/utils/event-access.util.js';
 import { parseCoordinates, parseDiscoveryQuery } from './vendor-discovery-query.util.js';
 import { vendorCategoryList } from './vendor-categories.js';
 import { vendorPageService, type VendorPageActor } from '../vendor-page/vendor-page.service.js';
@@ -49,25 +51,6 @@ router.use(authenticate, requireFeature('vendors'));
 router.param('vendorSpaceId', requireVendorSpaceAccess);
 
 // ─────────────────────────────────────────
-//  VENDOR SPACE
-//  Base: /api/vendors
-// ─────────────────────────────────────────
-
-// GET /api/vendors?state=ACTIVE|LISTED|HIDDEN|ARCHIVED|ALL
-// SUPER_ADMIN sees all, others see their own tenant's vendors (a vendor
-// admin, the spaces they are linked to). Each space carries its state
-// (LISTED, HIDDEN or ARCHIVED) and cardImageUrl (its image, else
-// null: the default card). An archived space is shown, never restored
-// here: the organisation asks support (Ticket 16).
-router.get('/', requireEventAdminOrVendor, async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const auth = req as AuthenticatedRequest;
-    const spaces = await vendorService.getAllSpaces(auth.user.role, auth.user.tenantId, parseSpaceState(req.query), auth.user.id);
-    res.status(200).json({ status: 'ok', data: spaces });
-  } catch (err) { next(err); }
-});
-
-// ─────────────────────────────────────────
 //  DISCOVERY (Ticket 16, Round 6): Browse, Nearby and one profile, all
 //  through the one engine (vendor-discovery.ts), deliberately cross-tenant
 //  (see vendor.service.ts). The query parameters are
@@ -103,6 +86,10 @@ router.get('/nearby', requireEventAdminOrVendor, async (req: Request, res: Respo
     const eventId = typeof req.query['eventId'] === 'string' && req.query['eventId'] ? req.query['eventId'] : undefined;
 
     if (eventId) {
+      // By an event: only for someone who may reach the organisation's
+      // events, never a vendor admin (event-access.util.ts, Ticket 23). The
+      // standard 403, before the event is looked up.
+      if (!canAccessEvents(auth.user.role)) throw new HttpError(403, 'You do not have permission to access this resource');
       const query = parseDiscoveryQuery(req.query, { eventLocated: true });
       const result = await vendorService.getNearbyVendorsForEvent(eventId, auth.user.role, auth.user.tenantId, query);
       res.status(200).json({ status: 'ok', data: result.items, page: result.page });
@@ -142,12 +129,45 @@ router.get('/discover/:id', requireEventAdminOrVendor, async (req: Request, res:
   } catch (err) { next(err); }
 });
 
+// ─────────────────────────────────────────
+//  EVERYTHING BELOW IS MANAGEMENT (Ticket 23; Levy, 24 Dec): an event
+//  admin only discovers vendors, the four routes above. Every route from
+//  here on, read or write, and any added later, refuses them with the
+//  standard 403 (requireVendorManagement), before a space is looked up, so
+//  the answer says nothing about which spaces exist. Tenant admins, vendor
+//  admins and super admins go on to each route's own guard, as before.
+//  Add a discovery route ABOVE this line, never below it.
+// ─────────────────────────────────────────
+router.use(requireVendorManagement);
+
+// ─────────────────────────────────────────
+//  VENDOR SPACE
+//  Base: /api/vendors
+// ─────────────────────────────────────────
+
+// GET /api/vendors?state=ACTIVE|LISTED|HIDDEN|ARCHIVED|ALL
+// SUPER_ADMIN sees all, others see their own tenant's vendors (a vendor
+// admin, the spaces they are linked to). Each space carries its state
+// (LISTED, HIDDEN or ARCHIVED) and cardImageUrl (its image, else
+// null: the default card). An archived space is shown, never restored
+// here: the organisation asks support (Ticket 16). Registered after
+// discovery since Ticket 23: an event admin doesn't list the
+// organisation's own vendors.
+router.get('/', requireEventAdminOrVendor, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    const spaces = await vendorService.getAllSpaces(auth.user.role, auth.user.tenantId, parseSpaceState(req.query), auth.user.id);
+    res.status(200).json({ status: 'ok', data: spaces });
+  } catch (err) { next(err); }
+});
+
 // GET /api/vendors/mine
 //
 // Self-service: a vendor user may now belong to several spaces
 // (Vendor Space Follow-up, Task 1) — this is how the frontend gets the
-// list to show a chooser. Any authenticated user may call it; a
-// non-vendor role simply gets an empty list (they hold no memberships).
+// list to show a chooser. A super admin or tenant admin may call it too
+// and simply gets an empty list (they hold no memberships); an event admin
+// is refused like every management route (Ticket 23).
 router.get('/mine', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;
