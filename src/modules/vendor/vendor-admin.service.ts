@@ -5,7 +5,7 @@ import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
 import { one, parseId, parsePaging, parseSearch } from '../admin-console/admin-console.service.js';
 import { type Page } from '../admin-console/admin-console.types.js';
 import { vendorAdminRepository } from './vendor-admin.repository.js';
-import { vendorCardImageUrl, vendorRepository, vendorSpaceStateOf, VENDOR_SPACE_STATES, type VendorSpaceState } from './vendor.repository.js';
+import { vendorCardImageUrl, vendorRepository, vendorSpaceStateOf, withProductImages, VENDOR_SPACE_STATES, type VendorSpaceState } from './vendor.repository.js';
 import { assertVendorSpaceRestorable, vendorSpaceRestoreCheck } from './vendor-tier-enforcement.util.js';
 import { VENDOR_ERROR_CODES as CODES } from './vendor.types.js';
 
@@ -95,7 +95,7 @@ export const vendorAdminService = {
       vendorServices: space.vendorServices.map((service) => ({
         ...service,
         state: itemState(service),
-        products: service.products.map((product) => ({ ...plainPrice(product), state: itemState(product) })),
+        products: service.products.map((product) => ({ ...withProductImages(plainPrice(product)), state: itemState(product) })),
       })),
       activeVendorSpaces: check?.activeVendorSpaces ?? null,
       maximumVendorSpaces: check?.maximumVendorSpaces ?? null,
@@ -113,13 +113,14 @@ export const vendorAdminService = {
   },
 
   // GET /api/admin/vendors/:id/services/:serviceId/products: the service's
-  // products, archived ones included. A service of another space is the
+  // products, archived ones included, each with its gallery (images,
+  // coverImageUrl; Ticket 16, Round 11). A service of another space is the
   // same 404 as one that doesn't exist.
   products: async (id: string, serviceId: string) => {
     if (!(await vendorRepository.findSpaceRow(id))) throw notFound();
     if (!(await vendorAdminRepository.findServiceInSpace(serviceId, id))) throw new HttpError(404, 'Vendor service not found');
     const products = await vendorAdminRepository.findProducts(serviceId);
-    return products.map((product) => ({ ...plainPrice(product), state: itemState(product) }));
+    return products.map((product) => ({ ...withProductImages(plainPrice(product)), state: itemState(product) }));
   },
 
   // POST /api/admin/vendors/:id/reactivate: restores an archived space, held

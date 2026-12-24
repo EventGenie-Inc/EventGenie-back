@@ -1,5 +1,5 @@
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
-import { type NextFunction, type Request, type Response } from 'express';
+import { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import { hashToken } from '../../modules/auth/device-token.util.js';
 import { normalizeEmail } from '../utils/email.util.js';
 import {
@@ -218,10 +218,14 @@ export const addressAutosuggestLimiter = rateLimit({
 //  real editing (trying a few different cover images before deciding)
 //  while making it impractical to mint a large number of upload grants
 //  in a short window.
+//
+//  A product's pictures have their own budget, below.
 // ─────────────────────────────────────────
+export const UPLOAD_SIGNATURES_PER_5_MIN = 10;
+
 export const uploadSignatureLimiter = rateLimit({
   windowMs: 5 * 60 * 1000,
-  max: 10,
+  max: UPLOAD_SIGNATURES_PER_5_MIN,
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: (req) => req.user?.id ?? ipKeyGenerator(req.ip ?? 'unknown'),
@@ -230,6 +234,40 @@ export const uploadSignatureLimiter = rateLimit({
     message: 'Too many upload requests. Please wait a few minutes and try again.',
   },
 });
+
+// ─────────────────────────────────────────
+//  RATE LIMITER — PRODUCT GALLERY UPLOADS
+//
+//  A product takes a gallery of up to 20 pictures (ticket 16 round 11),
+//  each its own signature, so the 10 above stopped a vendor filling one.
+//  POST /api/uploads/signature with purpose VENDOR_PRODUCT counts here
+//  instead: 60 in 5 minutes per user, a full gallery plus retries. Its own
+//  bucket, so filling a gallery never uses up the other uploads' 10, and
+//  those keep their limit. Only that route picks by purpose: the other
+//  routes using uploadSignatureLimiter never read one, so a purpose in their
+//  body moves nothing. Still a grant: vendor-images.service.ts checks the
+//  space, plan and product, and unsaved ones are swept.
+// ─────────────────────────────────────────
+export const PRODUCT_IMAGE_UPLOAD_SIGNATURES_PER_5_MIN = 60;
+
+export const productImageUploadSignatureLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: PRODUCT_IMAGE_UPLOAD_SIGNATURES_PER_5_MIN,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id ?? ipKeyGenerator(req.ip ?? 'unknown'),
+  message: {
+    status: 'error',
+    message: 'Too many upload requests. Please wait a few minutes and try again.',
+  },
+});
+
+// POST /api/uploads/signature: a product's picture counts against the
+// gallery budget, anything else against uploadSignatureLimiter.
+export const uploadSignatureLimiterByPurpose: RequestHandler = (req, res, next) =>
+  ((req.body as { purpose?: unknown } | undefined)?.purpose === 'VENDOR_PRODUCT'
+    ? productImageUploadSignatureLimiter
+    : uploadSignatureLimiter)(req, res, next);
 
 // ─────────────────────────────────────────
 //  RATE LIMITER — INVITATION DESIGN EDITOR UPLOADS

@@ -232,11 +232,21 @@ Each vendor:
       "name": "Bridal bouquets",
       "category": "FLORISTRY",
       "description": "…",
-      "operatingDays": "…",
-      "operatingHours": "…",
-      "imageUrl": "…",
+      "operatingSchedule": [{ "day": "MONDAY", "open": "08:00", "close": "17:00" }],
       "products": [
-        { "id": "…", "name": "Classic bouquet", "description": "…", "price": 850, "currency": "ZAR", "isAvailable": true, "imageUrl": "…" }
+        {
+          "id": "…",
+          "name": "Classic bouquet",
+          "description": "…",
+          "price": 850,
+          "currency": "ZAR",
+          "isAvailable": true,
+          "images": [
+            { "url": "https://res.cloudinary.com/…/bouquet-front.jpg", "position": 0 },
+            { "url": "https://res.cloudinary.com/…/bouquet-side.jpg", "position": 1 }
+          ],
+          "coverImageUrl": "https://res.cloudinary.com/…/bouquet-front.jpg"
+        }
       ]
     }
   ],
@@ -244,6 +254,14 @@ Each vendor:
   "ringKm": 10
 }
 ```
+
+`imageUrl` is the vendor's own picture, or `null`. A service has no
+picture. Each product has `images`, its pictures in the vendor's order
+(`position` 0, 1, 2 …, at most 20; `[]` when it has none), and
+`coverImageUrl`, the first picture's `url` or `null` (show a default).
+`operatingSchedule` is the service's hours: a list of `{ day, open, close }`
+(`MONDAY` to `SUNDAY`, `HH:MM`); a day not listed is closed, `[]` is
+closed every day, and `null` means the vendor hasn't set hours.
 
 `latitude` and `longitude` are rounded to 2 decimal places (about 1 km).
 `email`, `phoneNumber` and `website` are there only when the vendor chose to

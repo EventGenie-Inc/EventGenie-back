@@ -59,8 +59,9 @@ export interface CreateVendorServiceDto {
   // null clears them, left out keeps them. The old operatingDays and
   // operatingHours are ignored like any unknown key.
   operatingSchedule?: OperatingSchedule | null;
-  imageUrl?: string | null;
-  imagePublicId?: string | null;
+  // No image (Ticket 16, Round 11; Levy, 24 Dec): a service takes no
+  // picture. imageUrl, imagePublicId and the old lists are ignored like any
+  // unknown key.
 }
 
 export interface UpdateVendorServiceDto {
@@ -68,19 +69,27 @@ export interface UpdateVendorServiceDto {
   category?: VendorCategory;
   description?: string;
   operatingSchedule?: OperatingSchedule | null;
-  imageUrl?: string | null;
-  imagePublicId?: string | null;
 }
 
 // ── Product ───────────────────────────────
+
+// A product's gallery (Ticket 16, Round 11): images, the whole ordered list
+// (at most 20), each { url, publicId } from the vendor upload flow; a
+// picture already on the product is kept by sending it back. Left out on an
+// update: the gallery is kept. The old single imageUrl and imagePublicId
+// (and the older lists) are refused (vendor-images.service.ts's
+// planProductImages).
+export interface ProductImageInput {
+  url: string;
+  publicId: string | null;
+}
 
 export interface CreateProductDto {
   name: string;
   description?: string;
   price?: number;
   currency?: string;
-  imageUrl?: string | null;
-  imagePublicId?: string | null;
+  images?: ProductImageInput[];
 }
 
 export interface UpdateProductDto {
@@ -88,8 +97,7 @@ export interface UpdateProductDto {
   description?: string;
   price?: number;
   currency?: string;
-  imageUrl?: string | null;
-  imagePublicId?: string | null;
+  images?: ProductImageInput[];
   isAvailable?: boolean;
 }
 // ── Error codes ───────────────────────────
@@ -106,8 +114,16 @@ export const VENDOR_ERROR_CODES = {
   UPLOAD_INVALID: 'VENDOR_UPLOAD_INVALID',
   // 422, an image that isn't valid: imageUrl without imagePublicId (or the
   // other way round), a link that isn't the upload's own, or the old lists
-  // (imageUrls, imagePublicIds; one image since Ticket 16, Round 4).
+  // (imageUrls, imagePublicIds; one image since Ticket 16, Round 4). On a
+  // product (Ticket 16, Round 11): images that isn't a list of
+  // { url, publicId }, a picture twice, or the old single imageUrl or
+  // imagePublicId (a product has a gallery).
   MEDIA_INVALID: 'VENDOR_MEDIA_INVALID',
+  // 422, a product's gallery over PRODUCT_IMAGE_LIMIT (20) pictures.
+  MEDIA_LIMIT: 'VENDOR_MEDIA_LIMIT',
+  // 409, a product's gallery changed by another save between this save's
+  // checks and its write; nothing saved (reload and save again).
+  MEDIA_CHANGED: 'VENDOR_MEDIA_CHANGED',
   // 422, an image over VENDOR_MEDIA_MAX_BYTES (requested for deletion).
   MEDIA_TOO_LARGE: 'VENDOR_MEDIA_TOO_LARGE',
   // 403, inviting a vendor admin (or resending the invitation) on a plan

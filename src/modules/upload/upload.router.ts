@@ -1,7 +1,7 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { authenticate } from '../../shared/middleware/auth.middleware.js';
 import { requireEventAdmin, requireVendor } from '../../shared/middleware/role.middleware.js';
-import { uploadSignatureLimiter } from '../../shared/middleware/rate-limit.middleware.js';
+import { uploadSignatureLimiterByPurpose } from '../../shared/middleware/rate-limit.middleware.js';
 import { uploadService } from './upload.service.js';
 import { type AuthenticatedRequest } from '../../shared/types/common.types.js';
 import { isVendorUploadPurpose } from './upload.types.js';
@@ -13,10 +13,13 @@ const router = Router();
 // never a vendor. A vendor space's images: the roles that can save them
 // (a super admin, a tenant admin, a vendor; vendor-images.service.ts then
 // holds each to their own spaces in their own organisation).
+//
+// The limit also depends on it: a product's pictures have a budget of their
+// own (rate-limit.middleware.ts, PRODUCT_IMAGE_UPLOAD_SIGNATURES_PER_5_MIN).
 const requireUploadRole = (req: Request, res: Response, next: NextFunction): void =>
   isVendorUploadPurpose((req.body as { purpose?: unknown } | undefined)?.purpose) ? requireVendor(req, res, next) : requireEventAdmin(req, res, next);
 
-router.post('/signature', authenticate, requireUploadRole, uploadSignatureLimiter, async (req: Request, res: Response, next: NextFunction) => {
+router.post('/signature', authenticate, requireUploadRole, uploadSignatureLimiterByPurpose, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;
     const result = await uploadService.requestSignature(auth.user.role, auth.user.tenantId, req.body, auth.user.id);

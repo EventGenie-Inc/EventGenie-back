@@ -39,8 +39,8 @@ export interface VendorRouteScope {
   vendorServiceId?: string;
 }
 
-// The organisation a service's or product's images are stored under: its
-// space's (null for a platform-level space, which can't hold images).
+// The organisation a product's images are stored under: its space's (null
+// for a platform-level space, which can't hold images).
 const spaceTenantId = async (vendorSpaceId: string): Promise<string | null> =>
   (await vendorRepository.findSpaceRow(vendorSpaceId))?.tenantId ?? null;
 
@@ -102,6 +102,31 @@ const listingFields = (
 // The body without its raw listing fields (only the checked ones are written).
 const withoutListingFields = <T extends { area?: unknown; website?: unknown; showEmail?: unknown; showPhone?: unknown; showWebsite?: unknown }>(data: T) => {
   const { area: _area, website: _site, showEmail: _email, showPhone: _phone, showWebsite: _website, ...rest } = data;
+  return rest;
+};
+
+// A service's body without any image field (Ticket 16, Round 11: a service
+// takes no picture; they are ignored like unknown keys, never refused).
+const withoutServiceImage = <T extends object>(body: T) => {
+  const { imageUrl: _u, imagePublicId: _p, imageUrls: _us, imagePublicIds: _ps, ...rest } = body as T & {
+    imageUrl?: unknown;
+    imagePublicId?: unknown;
+    imageUrls?: unknown;
+    imagePublicIds?: unknown;
+  };
+  return rest;
+};
+
+// A product's body without its gallery and the old image fields (written
+// only through planProductImages and applyProductImages).
+const withoutProductImages = <T extends object>(body: T) => {
+  const { images: _i, imageUrl: _u, imagePublicId: _p, imageUrls: _us, imagePublicIds: _ps, ...rest } = body as T & {
+    images?: unknown;
+    imageUrl?: unknown;
+    imagePublicId?: unknown;
+    imageUrls?: unknown;
+    imagePublicIds?: unknown;
+  };
   return rest;
 };
 
@@ -464,40 +489,24 @@ export const vendorService = {
   // The hours (operatingSchedule, Ticket 16 Round 8): checked and sorted by
   // parseOperatingSchedule, else 422; optional (left out: none set). The old
   // operatingDays and operatingHours are ignored (the repository never
-  // writes them).
+  // writes them). No image (Ticket 16, Round 11): imageUrl, imagePublicId
+  // and the old lists are ignored like unknown keys.
   createService: async (vendorSpaceId: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, body: CreateVendorServiceDto) => {
-    const space = await vendorService.getSpaceById(vendorSpaceId, requestingRole, tenantId);
-    const { operatingSchedule: rawSchedule, ...rest } = body;
+    await vendorService.getSpaceById(vendorSpaceId, requestingRole, tenantId);
+    const { operatingSchedule: rawSchedule, ...rest } = withoutServiceImage(body);
     const schedule = parseOperatingSchedule(rawSchedule);
     const data = { ...rest, category: parseServiceCategory(body.category, true), ...(schedule !== undefined && { operatingSchedule: schedule }) };
-    const change = await vendorImagesService.planImage(data, { kind: 'VENDOR_SERVICE', tenantId: space.tenantId, vendorSpaceId, vendorServiceId: null }, null);
-    if (!change) return vendorRepository.createService(vendorSpaceId, userId, data);
-    return vendorRepository.withTransaction(async (tx) => {
-      const service = await vendorRepository.createService(vendorSpaceId, userId, data, change.image, tx);
-      await vendorImagesService.applyImage(tx, change, 'VENDOR_SERVICE', space.tenantId, { vendorSpaceId, vendorServiceId: service.id });
-      return service;
-    });
+    return vendorRepository.createService(vendorSpaceId, userId, data);
   },
 
   updateService: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, body: UpdateVendorServiceDto, scope?: VendorRouteScope) => {
-    const current = await vendorService.getServiceById(id, requestingRole, tenantId, false, scope);
+    await vendorService.getServiceById(id, requestingRole, tenantId, false, scope);
     const category = parseServiceCategory(body.category, false);
     // null clears the hours; left out keeps them.
-    const { operatingSchedule: rawSchedule, ...rest } = body;
+    const { operatingSchedule: rawSchedule, ...rest } = withoutServiceImage(body);
     const schedule = parseOperatingSchedule(rawSchedule);
     const data = { ...rest, ...(category !== undefined && { category }), ...(schedule !== undefined && { operatingSchedule: schedule }) };
-    const ownerTenantId = await spaceTenantId(current.vendorSpaceId);
-    const change = await vendorImagesService.planImage(
-      data,
-      { kind: 'VENDOR_SERVICE', tenantId: ownerTenantId, vendorSpaceId: current.vendorSpaceId, vendorServiceId: id },
-      current
-    );
-    if (!change) return vendorRepository.updateService(id, userId, data);
-    return vendorRepository.withTransaction(async (tx) => {
-      const service = await vendorRepository.updateService(id, userId, data, change.image, tx);
-      await vendorImagesService.applyImage(tx, change, 'VENDOR_SERVICE', ownerTenantId, { vendorSpaceId: current.vendorSpaceId, vendorServiceId: id });
-      return service;
-    });
+    return vendorRepository.updateService(id, userId, data);
   },
 
   // As a space's archive: archivedAt starts its images' (and its products')
@@ -538,35 +547,39 @@ export const vendorService = {
     return product;
   },
 
-  // A product's image comes only from our uploader (imageUrl with its
-  // imagePublicId); a bare link is not saved.
-  createProduct: async (vendorServiceId: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: CreateProductDto, scope?: VendorRouteScope) => {
+  // A product's gallery (Ticket 16, Round 11): images, the whole ordered
+  // list, only from our uploader (planProductImages); left out on an update
+  // keeps it. The old single imageUrl and imagePublicId are refused (422).
+  // The answer is the product with its gallery (images, coverImageUrl).
+  createProduct: async (vendorServiceId: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, body: CreateProductDto, scope?: VendorRouteScope) => {
     const service = await vendorService.getServiceById(vendorServiceId, requestingRole, tenantId, false, scope);
     const ownerTenantId = await spaceTenantId(service.vendorSpaceId);
-    const change = await vendorImagesService.planImage(
-      data,
-      { kind: 'VENDOR_PRODUCT', tenantId: ownerTenantId, vendorSpaceId: service.vendorSpaceId, vendorServiceId, productId: null },
-      null
+    const change = await vendorImagesService.planProductImages(
+      body,
+      { tenantId: ownerTenantId, vendorSpaceId: service.vendorSpaceId, vendorServiceId, productId: null },
+      []
     );
-    if (!change) return vendorRepository.createProduct(vendorServiceId, userId, data);
+    const data = withoutProductImages(body);
     return vendorRepository.withTransaction(async (tx) => {
-      const product = await vendorRepository.createProduct(vendorServiceId, userId, data, change.image, tx);
-      await vendorImagesService.applyImage(tx, change, 'VENDOR_PRODUCT', ownerTenantId, { vendorSpaceId: service.vendorSpaceId, vendorServiceId, productId: product.id });
-      return product;
+      const product = await vendorRepository.createProduct(vendorServiceId, userId, data, tx);
+      if (change) {
+        await vendorImagesService.applyProductImages(tx, change, ownerTenantId, { vendorSpaceId: service.vendorSpaceId, vendorServiceId, productId: product.id });
+      }
+      return (await vendorRepository.findProductById(product.id, true, tx))!;
     });
   },
 
-  updateProduct: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: UpdateProductDto, scope?: VendorRouteScope) => {
+  updateProduct: async (id: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, body: UpdateProductDto, scope?: VendorRouteScope) => {
     const current = await vendorService.getProductById(id, requestingRole, tenantId, false, scope);
     const service = await vendorService.getServiceById(current.vendorServiceId, requestingRole, tenantId, false, scope);
     const ownerTenantId = await spaceTenantId(service.vendorSpaceId);
     const owner = { vendorSpaceId: service.vendorSpaceId, vendorServiceId: current.vendorServiceId, productId: id };
-    const change = await vendorImagesService.planImage(data, { kind: 'VENDOR_PRODUCT', tenantId: ownerTenantId, ...owner }, current);
-    if (!change) return vendorRepository.updateProduct(id, userId, data);
+    const change = await vendorImagesService.planProductImages(body, { tenantId: ownerTenantId, ...owner }, await vendorRepository.findProductImageRows(id));
+    const data = withoutProductImages(body);
     return vendorRepository.withTransaction(async (tx) => {
-      const product = await vendorRepository.updateProduct(id, userId, data, change.image, tx);
-      await vendorImagesService.applyImage(tx, change, 'VENDOR_PRODUCT', ownerTenantId, owner);
-      return product;
+      await vendorRepository.updateProduct(id, userId, data, tx);
+      if (change) await vendorImagesService.applyProductImages(tx, change, ownerTenantId, owner);
+      return (await vendorRepository.findProductById(id, true, tx))!;
     });
   },
 

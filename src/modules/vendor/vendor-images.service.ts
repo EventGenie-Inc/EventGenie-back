@@ -8,7 +8,7 @@ import { type RequestUploadSignatureDto, type UploadSignatureResponse, type Vend
 import { storedFileService, type VendorStoredFileKind } from '../storage/stored-file.service.js';
 import { type VendorFileOwner } from '../storage/stored-file.repository.js';
 import { tenantRepository } from '../tenant/tenant.repository.js';
-import { vendorRepository, type VendorImage } from './vendor.repository.js';
+import { PRODUCT_IMAGE_LIMIT, vendorRepository, type ProductImageRow, type ProductImageWrite, type VendorImage } from './vendor.repository.js';
 import { assertVendorImagesAvailable } from './vendor-tier-enforcement.util.js';
 import { VENDOR_ERROR_CODES as CODES } from './vendor.types.js';
 
@@ -17,11 +17,14 @@ type Tx = Prisma.TransactionClient;
 // ─────────────────────────────────────────
 //  VENDOR IMAGES (STEERING "Storage")
 //
-//  A vendor space's listing, a service's and a product's image: ONE each
-//  (Ticket 16, Round 4; Levy), in imageUrl and imagePublicId, as an
-//  event's cover. jpg/png/webp, 5MB, in
-//  <env>/t/<tenantId>/v/<spaceId>/<listing|service|product>/<uuid> (a new
-//  space's listing images in the tenant's vendor-listing folder).
+//  A vendor space's listing: ONE image (Ticket 16, Round 4; Levy), in
+//  imageUrl and imagePublicId, as an event's cover. A product: a gallery of
+//  up to PRODUCT_IMAGE_LIMIT (20) pictures in the vendor's order, the first
+//  its cover (ProductImage; Ticket 16, Round 11, Levy 24 Dec). A service: no
+//  picture (Round 11; signing one is refused, and a save's image fields are
+//  ignored). jpg/png/webp, 5MB each, in
+//  <env>/t/<tenantId>/v/<spaceId>/<listing|product>/<uuid> (a new space's
+//  listing images in the tenant's vendor-listing folder).
 //
 //  SIGNING (requestUploadSignature, POST /api/upload/signature with a vendor
 //  purpose): the people who can save them, for a space they can manage in
@@ -31,14 +34,15 @@ type Tx = Prisma.TransactionClient;
 //  off (422, before anything else; never for a super admin) and when the
 //  organisation's plan has no vendor marketplace (403).
 //
-//  SAVING is the cover's shape (event-cover-image.util.ts): planImage,
-//  outside any transaction, accepts a new image through
-//  storedFileService.acceptUpload (this tenant's, this kind, signed for this
-//  space and this service or product or none yet, not yet used; Cloudinary's
-//  own size, an oversized one requested for deletion); applyImage, inside
-//  the save's transaction, attaches it and requests the deletion of the
-//  image it replaces or removes. The image already on the record, sent
-//  back unchanged, isn't checked again.
+//  SAVING is the cover's shape (event-cover-image.util.ts): planImage (a
+//  space) and planProductImages (a product's whole gallery), outside any
+//  transaction, accept each new image through storedFileService.acceptUpload
+//  (this tenant's, this kind, signed for this space and this product's
+//  service and this product or none yet, not yet used; Cloudinary's own
+//  size, an oversized one requested for deletion); applyImage and
+//  applyProductImages, inside the save's transaction, attach them and
+//  request the deletion of every image replaced or removed. An image already
+//  on the record, sent back unchanged, isn't checked again.
 // ─────────────────────────────────────────
 
 const NOT_FOUND = { SPACE: 'Vendor space not found', SERVICE: 'Vendor service not found', PRODUCT: 'Product not found' } as const;
@@ -47,6 +51,9 @@ const IMAGE_NOT_OURS_MESSAGE = "This image wasn't uploaded for this listing. Upl
 const IMAGE_URL_MISMATCH_MESSAGE = "An image's link must be the one our uploader returned for it. Upload it again.";
 const URL_EXTENSIONS = VENDOR_MEDIA_ALLOWED_FORMATS.split(',');
 const LISTS_GONE_MESSAGE = 'A listing has one image now: send imageUrl and imagePublicId instead of imageUrls and imagePublicIds.';
+const GALLERY_ONLY_MESSAGE = 'A product has a gallery now: send images, an ordered list of { url, publicId }, instead of imageUrl and imagePublicId.';
+const GALLERY_SHAPE_MESSAGE = 'images must be a list of { url, publicId }, in the order to show them.';
+const SERVICE_NO_IMAGE_MESSAGE = "A service doesn't take a picture. Add pictures to its products instead.";
 
 export const vendorImageTooLargeMessage = (bytes: number): string =>
   `This image is too large (${(bytes / (1024 * 1024)).toFixed(1)}MB). Images must be ${VENDOR_MEDIA_MAX_BYTES / (1024 * 1024)}MB or smaller.`;
@@ -114,6 +121,9 @@ export const vendorImagesService = {
     const space = await spaceForUploader(role, requestingTenantId, userId, data.vendorSpaceId);
     await assertVendorImagesAvailable(space.tenantId);
 
+    // A service takes no picture (Ticket 16, Round 11): nothing could save it.
+    if (data.purpose === 'VENDOR_SERVICE') throw invalidUpload(SERVICE_NO_IMAGE_MESSAGE);
+
     let vendorServiceId: string | null = null;
     let productId: string | null = null;
     if (data.purpose === 'VENDOR_PRODUCT' && !data.vendorServiceId) throw invalidUpload('vendorServiceId is required for a product image.');
@@ -139,7 +149,7 @@ export const vendorImagesService = {
 
   // ── Saving ──────────────────────────────
 
-  // What a save does to a record's one image (Ticket 16, Round 4), or null
+  // What a save does to a space's one image (Ticket 16, Round 4), or null
   // when it sends none (both fields left out). imageUrl and imagePublicId go
   // together: both strings set or replace the image, both null remove it.
   // A new image is accepted here, before any transaction (no Cloudinary call
@@ -204,6 +214,118 @@ export const vendorImagesService = {
     }
   },
 
+  // What a save does to a product's gallery (Ticket 16, Round 11), or null
+  // when it sends no images (kept as it is). images is the whole list in
+  // the order to show it, at most PRODUCT_IMAGE_LIMIT: each { url, publicId }
+  // either a picture already on the product (kept; an older product's link
+  // with no public id is sent back with publicId null) or a new upload,
+  // which must be our uploader's link for exactly that public id and an
+  // upload accepted for this product (acceptUpload). Every shape check runs
+  // before anything is measured. A picture on the product left out of the
+  // list is removed: its file retired in the save's transaction. The old
+  // single imageUrl and imagePublicId (and the older lists) are refused, so
+  // an old frontend fails visibly rather than losing pictures.
+  planProductImages: async (
+    input: { images?: unknown; imageUrl?: unknown; imagePublicId?: unknown; imageUrls?: unknown; imagePublicIds?: unknown },
+    owner: { tenantId: string | null; vendorSpaceId: string; vendorServiceId: string; productId: string | null },
+    current: ProductImageRow[]
+  ): Promise<ProductGalleryChange | null> => {
+    if ([input.imageUrl, input.imagePublicId, input.imageUrls, input.imagePublicIds].some((v) => v !== undefined)) {
+      throw new HttpError(422, GALLERY_ONLY_MESSAGE, CODES.MEDIA_INVALID);
+    }
+    if (input.images === undefined) return null;
+    if (!Array.isArray(input.images)) throw new HttpError(422, GALLERY_SHAPE_MESSAGE, CODES.MEDIA_INVALID);
+    if (input.images.length > PRODUCT_IMAGE_LIMIT) {
+      throw new HttpError(422, `A product can have at most ${PRODUCT_IMAGE_LIMIT} pictures.`, CODES.MEDIA_LIMIT);
+    }
+
+    const keptByPublicId = new Map(current.flatMap((row) => (row.publicId ? [[row.publicId, row] as const] : [])));
+    const keptLinks = new Map(current.flatMap((row) => (row.publicId ? [] : [[row.url, row] as const])));
+    const seen = new Set<string>();
+    const planned: ({ kept: ProductImageRow } | { url: string; publicId: string })[] = [];
+    for (const item of input.images as unknown[]) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) throw new HttpError(422, GALLERY_SHAPE_MESSAGE, CODES.MEDIA_INVALID);
+      const { url, publicId } = item as { url?: unknown; publicId?: unknown };
+      if (typeof url !== 'string' || !url) throw new HttpError(422, GALLERY_SHAPE_MESSAGE, CODES.MEDIA_INVALID);
+      let key: string;
+      if (publicId === null || publicId === undefined) {
+        // Only an older product's link already on it has no public id.
+        const row = keptLinks.get(url);
+        if (!row) throw new HttpError(422, 'Each new picture needs the publicId our uploader returned for it.', CODES.MEDIA_INVALID);
+        key = `url:${url}`;
+        planned.push({ kept: row });
+      } else {
+        if (typeof publicId !== 'string' || !publicId) throw new HttpError(422, GALLERY_SHAPE_MESSAGE, CODES.MEDIA_INVALID);
+        key = `id:${publicId}`;
+        const row = keptByPublicId.get(publicId);
+        if (row) {
+          if (row.url !== url) throw new HttpError(422, IMAGE_URL_MISMATCH_MESSAGE, CODES.MEDIA_INVALID);
+          planned.push({ kept: row });
+        } else {
+          const { cloudName } = requireCloudinaryConfig();
+          if (!isCloudinaryDeliveryUrlFor(url, { cloudName, resourceType: 'image', publicId, extensions: URL_EXTENSIONS })) {
+            throw new HttpError(422, IMAGE_URL_MISMATCH_MESSAGE, CODES.MEDIA_INVALID);
+          }
+          planned.push({ url, publicId });
+        }
+      }
+      if (seen.has(key)) throw new HttpError(422, 'A picture is in the list twice.', CODES.MEDIA_INVALID);
+      seen.add(key);
+    }
+
+    // The new pictures accepted, once every shape check passed.
+    const newFileIds: string[] = [];
+    for (const image of planned) {
+      if ('kept' in image) continue;
+      if (!owner.tenantId) throw invalidUpload('Images can only be added to a vendor space that belongs to an organisation.');
+      const { file } = await storedFileService.acceptUpload({
+        publicId: image.publicId,
+        kind: 'VENDOR_PRODUCT',
+        resourceType: 'IMAGE',
+        tenantId: owner.tenantId,
+        eventId: null,
+        vendorSpaceId: owner.vendorSpaceId,
+        vendorServiceId: owner.vendorServiceId,
+        productId: owner.productId,
+        notFoundMessage: IMAGE_NOT_OURS_MESSAGE,
+        tooLarge: (bytes) => new HttpError(422, vendorImageTooLargeMessage(bytes), CODES.MEDIA_TOO_LARGE),
+      });
+      newFileIds.push(file.id);
+    }
+
+    const keptIds = new Set(planned.flatMap((image) => ('kept' in image ? [image.kept.id] : [])));
+    return {
+      images: planned.map((image) => ('kept' in image ? { keptId: image.kept.id } : { url: image.url, publicId: image.publicId })),
+      newFileIds,
+      removedPublicIds: current.filter((row) => !keptIds.has(row.id) && row.publicId).map((row) => row.publicId!),
+      plannedFrom: current.map((row) => row.id),
+    };
+  },
+
+  // Inside the save's transaction, once the product row is written (and so
+  // locked): the gallery checked unchanged since it was planned (another
+  // save in between: 409 VENDOR_MEDIA_CHANGED, nothing saved), the new
+  // uploads attached to the product (409 UPLOAD_ALREADY_USED if one was used
+  // meanwhile), the removed pictures' files requested for deletion, and the
+  // rows written in the new order.
+  applyProductImages: async (tx: Tx, change: ProductGalleryChange, tenantId: string | null, owner: { vendorSpaceId: string; vendorServiceId: string; productId: string }, now: Date = new Date()): Promise<void> => {
+    const productId = owner.productId;
+    const rows = await vendorRepository.findProductImageRows(productId, tx);
+    const sameAsPlanned = rows.length === change.plannedFrom.length && rows.every((row) => change.plannedFrom.includes(row.id));
+    if (!sameAsPlanned) {
+      throw new HttpError(409, "This product's pictures were changed by someone else just now. Reload it and save again.", CODES.MEDIA_CHANGED);
+    }
+    for (const fileId of change.newFileIds) await storedFileService.attach(tx, fileId, { eventId: null, vendor: owner }, now);
+    if (change.removedPublicIds.length > 0 && tenantId) {
+      await storedFileService.requestDeletion(
+        tx,
+        { tenantId, kind: 'VENDOR_PRODUCT', publicId: { in: change.removedPublicIds }, vendorSpaceId: owner.vendorSpaceId },
+        now
+      );
+    }
+    await vendorRepository.replaceProductImages(tx, productId, change.images);
+  },
+
   // Archiving a space, service or product: its uploads never saved are
   // requested at once (as an archived event's); its saved images stay for
   // 30 days (storage-retention.service.ts, rule 6), so a restore before then
@@ -211,6 +333,17 @@ export const vendorImagesService = {
   requestUnsavedForArchive: (tx: Tx, where: { vendorSpaceId: string; vendorServiceId?: string; productId?: string }, now: Date = new Date()): Promise<number> =>
     storedFileService.requestDeletion(tx, { ...where, status: { in: ['SIGNED', 'UPLOADED'] } }, now),
 };
+
+export interface ProductGalleryChange {
+  // The whole gallery to write, in order.
+  images: ProductImageWrite[];
+  // The new uploads to attach.
+  newFileIds: string[];
+  // The removed pictures' files, to request for deletion.
+  removedPublicIds: string[];
+  // The gallery's rows when it was planned (applyProductImages's check).
+  plannedFrom: string[];
+}
 
 export interface VendorImageChange {
   image: VendorImage;
