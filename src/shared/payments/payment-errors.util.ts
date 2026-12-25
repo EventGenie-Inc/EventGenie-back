@@ -69,7 +69,7 @@ export const NO_ORGANISATION_MESSAGE = "Your account isn't part of an organisati
 //                       pending once-off
 // ─────────────────────────────────────────
 export interface PendingPurchaseDetails {
-  product: 'EVENT_PASS' | 'SMS_BUNDLE' | 'SUBSCRIPTION' | 'CREDITS' | 'ONCE_OFF';
+  product: 'EVENT_PASS' | 'SMS_BUNDLE' | 'SUBSCRIPTION' | 'CREDITS' | 'ONCE_OFF' | 'CUSTOM_PLAN';
   onceOffTier?: string;
   purchaseId: string | null;
   passTier: string | null;

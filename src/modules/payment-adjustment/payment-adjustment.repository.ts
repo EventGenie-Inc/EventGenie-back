@@ -6,6 +6,7 @@ import { type OriginalPayment } from './payment-adjustment.types.js';
 import { ticketOrderRepository } from '../ticket-order/ticket-order.repository.js';
 import { creditPurchaseRepository } from '../credit-purchase/credit-purchase.repository.js';
 import { onceOffRepository } from '../once-off/once-off.repository.js';
+import { customPlanQuotePaymentService } from '../custom-plan-quote/custom-plan-quote-payment.service.js';
 
 const findNothingGrantedSubscriptionPayment = (keys: OriginalPaymentKeys, tx: Prisma.TransactionClient) => {
   const or: Prisma.PaymentLedgerEntryWhereInput[] = [];
@@ -99,6 +100,22 @@ export const paymentAdjustmentRepository = {
         transactionId: onceOff.paystackTransactionId ?? keys.transactionId,
         paidCents: onceOff.amountCents,
         currency: onceOff.currency,
+        ledgerEntryId: null,
+      };
+    }
+    // A custom plan quote's month (Ticket 22).
+    const customPlan = await customPlanQuotePaymentService.findByPaymentKeys(keys, tx);
+    if (customPlan) {
+      return {
+        product: 'CUSTOM_PLAN',
+        tenantId: customPlan.tenantId,
+        eventId: null,
+        relatedType: 'CustomPlanQuotePayment',
+        relatedId: customPlan.id,
+        reference: customPlan.paymentRef,
+        transactionId: customPlan.paystackTransactionId ?? keys.transactionId,
+        paidCents: customPlan.amountCents,
+        currency: customPlan.currency,
         ledgerEntryId: null,
       };
     }

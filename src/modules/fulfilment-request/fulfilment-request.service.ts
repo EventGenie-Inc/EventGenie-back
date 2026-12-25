@@ -6,7 +6,7 @@ import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
 import { type WebhookContext } from '../payment-webhook/payment-webhook.types.js';
 import { fulfilmentRequestRepository } from './fulfilment-request.repository.js';
 import { sendFulfilmentRequestEmail } from './fulfilment-request-email.util.js';
-import { describeItems, type CreditItem, type OnceOffItem, type PlanItem } from './fulfilment-request.types.js';
+import { describeItems, type CreditItem, type CustomPlanItem, type OnceOffItem, type PlanItem } from './fulfilment-request.types.js';
 
 // ─────────────────────────────────────────
 //  SMS FULFILMENT REQUESTS (Ticket 14, Round 7b; decided by Levy, 17 Dec)
@@ -24,6 +24,9 @@ import { describeItems, type CreditItem, type OnceOffItem, type PlanItem } from 
 //      renewals and downgrades create none.
 //    - every paid once-off plan (Round 8, once-off.service.ts's confirm):
 //      held like a subscribe, for the once-off's own credit period.
+//    - every paid custom plan quote (Ticket 22, custom-plan-quote-payment
+//      .service.ts's confirm): held like a once-off, for the custom tier's
+//      first credit period.
 //  No SMS involved: AUTO_APPROVED, everything credited at once. SMS involved:
 //  PROCESSING. Bought SMS is a held lot (MessageCreditLot.held), shown, not
 //  usable; on a subscribe or upgrade, the plan's SMS for that credit period
@@ -240,6 +243,54 @@ export const fulfilmentRequestService = {
     emailAfterCommit(ctx, request.id);
     return request;
   },
+
+  // A custom plan quote's month paid (Ticket 22; custom-plan-quote-payment
+  // .service.ts's confirm, in the webhook's transaction): like a once-off.
+  // SMS involved when the quote's plan has SMS (switched on, and not 0 a
+  // period): PROCESSING, and the plan's SMS of the credit period starting
+  // at `periodStart` (the custom tier's assignment, its first period) held
+  // until it is marked replenished. Everything else applies at once. Once
+  // per payment.
+  createForCustomPlan: async (
+    ctx: Pick<WebhookContext, 'tx' | 'after'>,
+    payment: { id: string; tenantId: string; createdById: string | null; amountCents: number; currency: string; paymentRef: string | null },
+    input: { quoteNumber: string; customTierId: string; periodStart: Date; periodEnd: Date; smsEnabled: boolean; smsAllowance: number | null }
+  ): Promise<FulfilmentRequest> => {
+    const sourceKey = `custom-plan:${payment.id}`;
+    const existing = await fulfilmentRequestRepository.findBySourceKey(ctx.tx, sourceKey);
+    if (existing) return existing;
+    const smsInvolved = input.smsEnabled && input.smsAllowance !== 0;
+    const item: CustomPlanItem = {
+      customPlan: {
+        quoteNumber: input.quoteNumber,
+        customTierId: input.customTierId,
+        startsAt: input.periodStart.toISOString(),
+        endsAt: input.periodEnd.toISOString(),
+        smsAllowance: input.smsAllowance,
+        smsEnabled: input.smsEnabled,
+      },
+    };
+    const request = await fulfilmentRequestRepository.create(ctx.tx, {
+      tenantId: payment.tenantId,
+      kind: 'CUSTOM_PLAN',
+      status: smsInvolved ? 'PROCESSING' : 'AUTO_APPROVED',
+      sourceKey,
+      customPlanPaymentId: payment.id,
+      boughtById: payment.createdById,
+      items: [item] as unknown as Prisma.InputJsonValue,
+      smsInvolved,
+      smsQuantity: smsInvolved ? input.smsAllowance : null,
+      periodStart: input.periodStart,
+      amountCents: payment.amountCents,
+      currency: payment.currency,
+      paymentRef: payment.paymentRef,
+    });
+    emailAfterCommit(ctx, request.id);
+    return request;
+  },
+
+  cancelForCustomPlanPayment: async (tx: Prisma.TransactionClient, customPlanPaymentId: string, now: Date = new Date()): Promise<number> =>
+    (await fulfilmentRequestRepository.cancelForCustomPlanPayment(tx, customPlanPaymentId, now)).count,
 
   cancelForOnceOffPurchase: async (tx: Prisma.TransactionClient, onceOffPurchaseId: string, now: Date = new Date()): Promise<number> =>
     (await fulfilmentRequestRepository.cancelForOnceOffPurchase(tx, onceOffPurchaseId, now)).count,

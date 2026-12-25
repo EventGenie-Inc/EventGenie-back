@@ -2,6 +2,7 @@ import { sendEmail } from '../../shared/messaging/email.engine.js';
 import { reportError } from '../../shared/monitoring/error-reporting.js';
 import { customTierRepository } from './custom-tier.repository.js';
 import { buildCustomTierEndingEmail } from './custom-tier-email.util.js';
+import { customPlanQuoteService } from '../custom-plan-quote/custom-plan-quote.service.js';
 
 // ─────────────────────────────────────────
 //  "YOUR PLAN ENDS IN 7 DAYS" (STEERING "Custom tiers")
@@ -61,6 +62,8 @@ export const startCustomTierSweeps = (): (() => void) => {
     running = true;
     try {
       await customTierEndingService.sweep();
+      // Ticket 22: open quotes past their valid-until settled as EXPIRED.
+      await customPlanQuoteService.expireDue();
     } catch (err) {
       console.error('[custom tiers] sweep failed:', err);
       reportError(err);

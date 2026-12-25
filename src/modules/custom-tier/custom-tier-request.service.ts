@@ -1,4 +1,12 @@
-import { type CustomTierRequestStatus, type Prisma } from '@prisma/client';
+import { Prisma, type CustomTierRequestStatus } from '@prisma/client';
+import { type PlanLimitKey } from '../subscription-tier-config/effective-plan.util.js';
+import {
+  PLAN_LIMIT_LABELS,
+  PLAN_SWITCH_LABELS,
+  parseWantedFeatures,
+  parseWantedLimits,
+  planSettingOptions,
+} from '../subscription-tier-config/plan-setting-catalogue.util.js';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { sendEmail } from '../../shared/messaging/email.engine.js';
@@ -21,13 +29,15 @@ import {
   NOTE_MAX_LENGTH,
   type CustomTierRequestInput,
   type CustomTierRequestUpdateInput,
+  type WantedLimits,
 } from './custom-tier.types.js';
 
 // ─────────────────────────────────────────
 //  REQUESTS FOR A CUSTOM TIER (STEERING "Custom tiers"; behind customTiers)
 //
 //  A tenant admin asks: what they need, roughly how many events and guests,
-//  and who to talk to. Saved, then emailed to the admin address (Reply-To:
+//  which plan settings they'd like (ticked from the plan settings catalogue)
+//  and the limits they want (Ticket 22), and who to talk to. Saved, then emailed to the admin address (Reply-To:
 //  their contact); a failed email never loses the request (it's listed for
 //  the super admin either way, and the response says whether it went).
 //  The super admin moves it through NEW → IN_DISCUSSION → ACCEPTED or
@@ -67,8 +77,17 @@ const parseRequest = (body: CustomTierRequestInput) => {
   const contactName = requiredText(body.contactName, CONTACT_NAME_MAX_LENGTH, 'Enter the name of the person we should talk to.');
   const contactEmail = normalizeEmail(typeof body.contactEmail === 'string' ? body.contactEmail : '');
   if (!isValidEmail(contactEmail)) throw new HttpError(422, 'Enter an email address we can reply to.');
-  return { needs, expectedEvents, expectedGuests, contactName, contactEmail, contactPhone: parseContactPhone(body.contactPhone, body.contactPhoneCountry) };
+  const contactPhone = parseContactPhone(body.contactPhone, body.contactPhoneCountry);
+  // Ticket 22: the plan settings ticked and the limits wanted, from the plan
+  // settings catalogue (GET /api/custom-tier-requests/options).
+  const wantedFeatures = parseWantedFeatures(body.features, CODES.FEATURES_INVALID);
+  const wantedLimits = parseWantedLimits(body.limits, CODES.LIMITS_INVALID);
+  return { needs, expectedEvents, expectedGuests, contactName, contactEmail, contactPhone, wantedFeatures, wantedLimits };
 };
+
+// "Seats: 5", "Max events: unlimited", for the admin email.
+const limitLines = (limits: WantedLimits | null): string[] =>
+  Object.entries(limits ?? {}).map(([key, value]) => `${PLAN_LIMIT_LABELS[key as PlanLimitKey]}: ${value === null ? 'unlimited' : value.toLocaleString('en-ZA')}`);
 
 const parseStatus = (value: unknown): CustomTierRequestStatus => {
   if (typeof value !== 'string' || !CUSTOM_TIER_REQUEST_STATUSES.includes(value as CustomTierRequestStatus)) {
@@ -82,13 +101,39 @@ export const customTierRequestService = {
   // adminNotified (whether the email to the admin address went).
   create: async (tenantId: string, userId: string, body: CustomTierRequestInput) => {
     const data = parseRequest(body ?? {});
-    const request = await customTierRequestRepository.create({ ...data, tenantId, requestedByUserId: userId });
-    const email = buildCustomTierRequestEmail({ organisationName: request.tenant.name, ...data });
+    const { wantedLimits, ...rest } = data;
+    // Ticket 22: recorded and audited together (who asked, for what).
+    const request = await prisma.$transaction(async (tx) => {
+      const created = await customTierRequestRepository.create(
+        { ...rest, wantedLimits: wantedLimits ?? Prisma.DbNull, tenantId, requestedByUserId: userId },
+        tx
+      );
+      await adminAuditService.record(
+        {
+          actorUserId: userId,
+          tenantId,
+          action: ADMIN_AUDIT_ACTIONS.CUSTOM_TIER_REQUEST_CREATED,
+          details: { requestId: created.id, wantedFeatures: created.wantedFeatures, wantedLimits: wantedLimits ?? null },
+        },
+        tx
+      );
+      return created;
+    });
+    const email = buildCustomTierRequestEmail({
+      organisationName: request.tenant.name,
+      ...rest,
+      features: data.wantedFeatures.map((k) => PLAN_SWITCH_LABELS[k]),
+      limits: limitLines(wantedLimits),
+    });
     const result = email ? await sendEmail(email) : { ok: false as const, reason: 'no admin address (ADMIN_EMAIL) is set' };
     if (!result.ok) console.error(`[custom tier requests] the email for request ${request.id} failed: ${result.reason}`);
     const { tenant: _tenant, ...view } = request;
     return { ...view, adminNotified: result.ok };
   },
+
+  // GET /api/custom-tier-requests/options (Ticket 22): the plan settings that
+  // can be ticked (features) and asked for (limits), with their labels.
+  options: () => planSettingOptions(),
 
   // GET /api/custom-tier-requests (tenant admin): their own, newest first.
   listForTenant: (tenantId: string) => customTierRequestRepository.findForTenant(tenantId),

@@ -12,6 +12,7 @@ import { subscriptionService } from '../subscription/subscription.service.js';
 import { eventPassService } from '../event-pass/event-pass.service.js';
 import { creditPurchaseService } from '../credit-purchase/credit-purchase.service.js';
 import { onceOffService } from '../once-off/once-off.service.js';
+import { customPlanQuotePaymentService } from '../custom-plan-quote/custom-plan-quote-payment.service.js';
 import { paymentAdjustmentService, REFUND_EVENTS, DISPUTE_EVENTS } from '../payment-adjustment/payment-adjustment.service.js';
 import { paymentAlertService } from '../payment-alert/payment-alert.service.js';
 import { runPostCommit, PAYMENT_TRANSACTION_OPTIONS, type PostCommitWork } from './payment-context.util.js';
@@ -107,6 +108,10 @@ const dispatchToFeatureHandler = async (ctx: WebhookContext): Promise<HandlerRes
       // Once-off plans (Ticket 14, Round 8).
       const onceOff = await onceOffService.confirmWithinTransaction(ctx, merchantReference);
       if (onceOff.outcome !== 'not_found') return { claimed: true };
+
+      // Custom plan quotes (Ticket 22).
+      const customPlan = await customPlanQuotePaymentService.confirmWithinTransaction(ctx, merchantReference);
+      if (customPlan.outcome !== 'not_found') return { claimed: true };
     }
     // The R1 Paystack takes to verify a replaced card (fix/payments-go-live):
     // only once no purchase of ours has claimed the reference, and only on
@@ -136,6 +141,9 @@ const dispatchToFeatureHandler = async (ctx: WebhookContext): Promise<HandlerRes
 
       const onceOff = await onceOffService.failWithinTransaction(ctx, merchantReference);
       if (onceOff.outcome !== 'not_found') return { claimed: true };
+
+      const customPlan = await customPlanQuotePaymentService.failWithinTransaction(ctx, merchantReference);
+      if (customPlan.outcome !== 'not_found') return { claimed: true };
     }
     return subscriptionService.handleChargeFailedWithinTransaction(ctx);
   }

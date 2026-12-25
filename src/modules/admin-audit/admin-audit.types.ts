@@ -132,6 +132,23 @@ export const ADMIN_AUDIT_ACTIONS = {
   // vendorSpaceId, vendorSpaceName, changes: { publicPageEnabled?: { from,
   // to }, pageSlug?: { from, to } } }.
   VENDOR_PAGE_UPDATED: 'VENDOR_PAGE_UPDATED',
+  // Ticket 22, custom plan quotes. A request made, by its tenant admin
+  // (details: { requestId, wantedFeatures, wantedLimits }). The price list
+  // changed, platform-wide (details: { changed: [{ key, before, after }] },
+  // { unitCents, unitSize } or null for unpriced). A quote's every state
+  // change, against its tenant (details: { quoteId, number, from, to, ... }):
+  // sent and withdrawn by a super admin, accepted and declined by a tenant
+  // admin; paid, recorded against whoever started the payment, with the
+  // custom tier it created and the month it runs (via: 'payment'). An
+  // expiry has no actor: it is in the quote's own history
+  // (CustomPlanQuoteEvent) only.
+  CUSTOM_TIER_REQUEST_CREATED: 'CUSTOM_TIER_REQUEST_CREATED',
+  CUSTOM_PLAN_PRICES_CHANGED: 'CUSTOM_PLAN_PRICES_CHANGED',
+  CUSTOM_PLAN_QUOTE_SENT: 'CUSTOM_PLAN_QUOTE_SENT',
+  CUSTOM_PLAN_QUOTE_WITHDRAWN: 'CUSTOM_PLAN_QUOTE_WITHDRAWN',
+  CUSTOM_PLAN_QUOTE_ACCEPTED: 'CUSTOM_PLAN_QUOTE_ACCEPTED',
+  CUSTOM_PLAN_QUOTE_DECLINED: 'CUSTOM_PLAN_QUOTE_DECLINED',
+  CUSTOM_PLAN_QUOTE_PAID: 'CUSTOM_PLAN_QUOTE_PAID',
   // Any other super admin write, recorded by admin-audit.middleware.ts from
   // the request itself (method, path, which fields were sent).
   API_WRITE: 'API_WRITE',

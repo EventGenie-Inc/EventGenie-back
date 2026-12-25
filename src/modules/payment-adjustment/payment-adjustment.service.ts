@@ -19,6 +19,7 @@ import { type OriginalPayment, type TakeBackResult } from './payment-adjustment.
 import { seatLockoutService } from '../user/seat-lockout.service.js';
 import { creditPurchaseService } from '../credit-purchase/credit-purchase.service.js';
 import { onceOffService } from '../once-off/once-off.service.js';
+import { customPlanQuotePaymentService } from '../custom-plan-quote/custom-plan-quote-payment.service.js';
 import { endSubscriptionNowWithinTransaction } from '../subscription/end-subscription-now.js';
 
 // ─────────────────────────────────────────
@@ -159,6 +160,11 @@ const takeBack = async (
   // Ticket 14, Round 8: a once-off's remaining days taken away.
   if (original.product === 'ONCE_OFF') {
     return onceOffService.takeBackWithinTransaction(ctx, original.relatedId, status);
+  }
+
+  // Ticket 22: a custom plan quote's month: the custom tier it made ends now.
+  if (original.product === 'CUSTOM_PLAN') {
+    return customPlanQuotePaymentService.takeBackWithinTransaction(ctx, original.relatedId, status);
   }
 
   if (original.product === 'SUBSCRIPTION') {

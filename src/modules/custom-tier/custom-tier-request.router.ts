@@ -8,6 +8,7 @@ import { customTierRequestService } from './custom-tier-request.service.js';
 // ─────────────────────────────────────────
 //  REQUESTS FOR A CUSTOM TIER (behind customTiers)
 //  /api/custom-tier-requests              POST (tenant admin) ask; GET their own
+//  /api/custom-tier-requests/options      GET what can be ticked (Ticket 22)
 //  /api/admin/custom-tier-requests        GET (super admin) every request, ?status=
 //  /api/admin/custom-tier-requests/:id    PATCH (super admin) { status?, note? }
 // ─────────────────────────────────────────
@@ -31,6 +32,11 @@ customTierRequestRouter.post('/', async (req: Request, res: Response, next: Next
     const auth = req as AuthenticatedRequest;
     res.status(201).json({ status: 'ok', data: await customTierRequestService.create(tenantId, auth.user.id, req.body) });
   } catch (err) { next(err); }
+});
+
+// Ticket 22: what the request form can tick and ask for.
+customTierRequestRouter.get('/options', (_req: Request, res: Response) => {
+  res.status(200).json({ status: 'ok', data: customTierRequestService.options() });
 });
 
 customTierRequestRouter.get('/', async (req: Request, res: Response, next: NextFunction) => {
