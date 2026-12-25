@@ -16,6 +16,7 @@ const tenantStatusSelect = {
   subscriptionGraceStartedAt: true,
   customTierId: true,
   customTierEndsAt: true,
+  customTierGraceEndsAt: true,
   // Ticket 14, Round 8: an active once-off is part of the plan.
   onceOffTier: true,
   onceOffStartsAt: true,

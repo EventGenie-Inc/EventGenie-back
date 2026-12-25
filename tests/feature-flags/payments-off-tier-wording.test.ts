@@ -159,10 +159,14 @@ const expectLaunchWording = async (status: number, fn: () => Promise<unknown>) =
 describe('payments off — every tier refusal is worded without plans, upgrades or prices', () => {
   it('events: the active-event limit, public events, paid ticketing and custom RSVP questions', async () => {
     await setConfig('FREE', { maxEvents: 0 });
-    // Checked at publish since Ticket 14, Round 3 (creating a draft is never
-    // refused).
-    await expect(assertEventCreatable(tenantId, {})).resolves.toBeUndefined();
+    // Ticket 22, Round 3: a plan with no events (maxEvents 0) refuses
+    // creating one at all, worded the same way.
+    await expectLaunchWording(403, () => assertEventCreatable(tenantId, {}));
     await expectLaunchWording(403, () => assertWithinEventLimit(tenantId));
+    await setConfig('FREE', { maxEvents: 1 });
+    // The limit is checked at publish since Ticket 14, Round 3 (creating a
+    // draft is never refused).
+    await expect(assertEventCreatable(tenantId, {})).resolves.toBeUndefined();
 
     await setConfig('FREE', {});
     // The verb and pronoun agree with the feature's name: plural names

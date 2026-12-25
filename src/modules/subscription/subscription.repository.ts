@@ -36,6 +36,7 @@ const SUBSCRIPTION_FIELDS = {
   // Custom tiers: the plan shown by getStatus may be a custom tier.
   customTierId: true,
   customTierEndsAt: true,
+  customTierGraceEndsAt: true,
   // Ticket 14, Round 8: the current once-off (getStatus shows it).
   onceOffTier: true,
   onceOffStartsAt: true,

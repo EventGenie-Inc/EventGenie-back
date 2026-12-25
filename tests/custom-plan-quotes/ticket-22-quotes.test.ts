@@ -432,7 +432,8 @@ describe('quote states and who may change them', () => {
     expect((await send({ tenantId: o.tenantId, finalCents: 99, adjustmentReason: 'x' })).body.code).toBe('CUSTOM_PLAN_QUOTE_PRICE_INVALID');
     const day = new Date(Date.now() + 30 * DAY).toISOString().slice(0, 10);
     const dated = await sendFor(o, { validUntil: day });
-    expect((await quoteRow(dated.id)).validUntil.toISOString()).toBe(`${day}T23:59:59.999Z`);
+    // Round 3: the end of that South African day (21:59:59.999Z).
+    expect((await quoteRow(dated.id)).validUntil.toISOString()).toBe(`${day}T21:59:59.999Z`);
   });
 
   it('one open quote per request: a new one replaces the old (WITHDRAWN), and the database holds it too', async () => {
@@ -605,7 +606,8 @@ describe('accept and pay', () => {
     expect(await prisma.paymentLedgerEntry.count({ where: { tenantId: o.tenantId, type: 'CUSTOM_PLAN_PAYMENT_SUCCEEDED' } })).toBe(1);
     const [paidAudit] = await auditOf(o.tenantId, 'CUSTOM_PLAN_QUOTE_PAID');
     expect(paidAudit).toMatchObject({ actorUserId: o.admin.id, details: { via: 'payment', paymentId: payment.id, customTierId: quote.customTierId, paidAfterExpiry: false } });
-    expect(await historyOf(q.id)).toEqual(['SENT:->SENT', 'ACCEPTED:SENT>ACCEPTED', 'PAYMENT_STARTED:->-', 'PAID:ACCEPTED>PAID']);
+    // Round 3: the first month's invoice, issued as PAID, then the quote PAID.
+    expect(await historyOf(q.id)).toEqual(['SENT:->SENT', 'ACCEPTED:SENT>ACCEPTED', 'PAYMENT_STARTED:->-', 'INVOICE_ISSUED_PAID:->-', 'PAID:ACCEPTED>PAID']);
     // Billing history shows it.
     const history = await request(app).get('/api/billing-history').set(as(o.admin));
     expect(history.status).toBe(200);
@@ -620,7 +622,7 @@ describe('accept and pay', () => {
     const { payment } = await pay(res.body.data.paymentId);
     expect(payment).toMatchObject({ status: 'PAID', paidAfterExpiry: true });
     expect((await quoteRow(q.id)).status).toBe('PAID');
-    expect(await historyOf(q.id)).toEqual(['SENT:->SENT', 'ACCEPTED:SENT>ACCEPTED', 'PAYMENT_STARTED:->-', 'EXPIRED:ACCEPTED>EXPIRED', 'PAID:EXPIRED>PAID']);
+    expect(await historyOf(q.id)).toEqual(['SENT:->SENT', 'ACCEPTED:SENT>ACCEPTED', 'PAYMENT_STARTED:->-', 'EXPIRED:ACCEPTED>EXPIRED', 'INVOICE_ISSUED_PAID:->-', 'PAID:EXPIRED>PAID']);
     const row = await prisma.paymentLedgerEntry.findFirstOrThrow({ where: { tenantId: o.tenantId, type: 'CUSTOM_PLAN_PAYMENT_SUCCEEDED' } });
     expect(row.payload).toMatchObject({ paidAfterExpiry: true, number: q.number });
     expect((await prisma.tenant.findUniqueOrThrow({ where: { id: o.tenantId } })).customTierId).not.toBeNull();
@@ -789,7 +791,11 @@ describe('the custom tier: exactly a month, SMS held until replenished', () => {
     expect(tenant.customTierEndsAt!.toISOString()).toBe('2027-02-28T10:00:00.000Z');
     const state = { ...tenant };
     expect(resolvePlanIdentity(state, new Date('2027-02-28T09:59:59.999Z')).kind).toBe('CUSTOM');
-    expect(resolvePlanIdentity(state, new Date('2027-02-28T10:00:00.000Z'))).toMatchObject({ kind: 'STANDARD', tier: 'FREE' });
+    // Round 3: then the grace period (5 days by default): still the plan,
+    // unpaid, and the plan underneath once it ends.
+    expect(tenant.customTierGraceEndsAt!.toISOString()).toBe('2027-03-05T10:00:00.000Z');
+    expect(resolvePlanIdentity(state, new Date('2027-03-05T09:59:59.999Z')).kind).toBe('CUSTOM');
+    expect(resolvePlanIdentity(state, new Date('2027-03-05T10:00:00.000Z'))).toMatchObject({ kind: 'STANDARD', tier: 'FREE' });
     expect(resolveCreditPeriod({ ...state, createdAt: tenant.createdAt }, new Date('2027-02-10T00:00:00Z')).start.toISOString()).toBe(now.toISOString());
   });
 

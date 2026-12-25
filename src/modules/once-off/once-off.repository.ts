@@ -17,6 +17,7 @@ export const ONCE_OFF_TENANT_FIELDS = {
   subscriptionNeedsSync: true,
   customTierId: true,
   customTierEndsAt: true,
+  customTierGraceEndsAt: true,
   onceOffTier: true,
   onceOffStartsAt: true,
   onceOffEndsAt: true,

@@ -47,6 +47,10 @@ export type TakeBackEffect =
   // ended or been replaced.
   | 'CUSTOM_PLAN_ENDED'
   | 'CUSTOM_PLAN_NOT_CURRENT'
+  // A monthly invoice's payment (Round 3): the month it paid for taken back
+  // (the plan's end date moved back to that month's start, or to now), when
+  // it was the latest paid month; otherwise CUSTOM_PLAN_NOT_CURRENT.
+  | 'CUSTOM_PLAN_MONTH_TAKEN_BACK'
   | 'PARTIAL_RECORDED_ONLY';
 
 export interface TakeBackResult {

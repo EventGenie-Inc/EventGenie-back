@@ -11,6 +11,7 @@ import { parseTicketCommissionBps } from '../../shared/payments/ticket-commissio
 import { PLAN_SWITCH_LABELS } from '../subscription-tier-config/plan-setting-catalogue.util.js';
 import { customTierRepository } from './custom-tier.repository.js';
 import { subscriptionService } from '../subscription/subscription.service.js';
+import { customPlanBillingSettingsService } from '../custom-plan-invoice/custom-plan-billing-settings.service.js';
 import { parsePreviewMaxSeats, seatLockoutService } from '../user/seat-lockout.service.js';
 import {
   CUSTOM_TIER_ERROR_CODES as CODES,
@@ -233,9 +234,13 @@ export const customTierService = {
 
       const previous = { customTierId: tenant.customTierId, endsAt: tenant.customTierEndsAt, current: isCustomTierCurrent(tenant, now) };
       const newAssignment = !previous.current || previous.customTierId !== tier.id;
+      // Ticket 22, Round 3: a new end date for a billed custom plan (still
+      // its tier, in force) keeps it billed: its grace follows the new date.
+      // Any other assignment by hand has no grace.
+      const graceEndsAt = !newAssignment && tenant.customTierGraceEndsAt && endsAt ? await customPlanBillingSettingsService.graceEndFor(endsAt, tx) : null;
       const updated = await customTierRepository.assign(
         tenantId,
-        { customTierId: tier.id, endsAt, now, resetBilling: activeSubscription, newAssignment },
+        { customTierId: tier.id, endsAt, now, resetBilling: activeSubscription, newAssignment, graceEndsAt },
         tx
       );
 

@@ -22,6 +22,7 @@ const TENANT_ASSIGNMENT_FIELDS = {
   isInternal: true,
   customTierId: true,
   customTierEndsAt: true,
+  customTierGraceEndsAt: true,
   customTierAssignedAt: true,
   subscriptionTier: true,
   subscriptionPeriod: true,
@@ -53,11 +54,15 @@ export const customTierRepository = {
   update: async (id: string, data: Prisma.CustomTierUpdateInput, db: Db = prisma): Promise<CustomTierRow> =>
     toPlain(await db.customTier.update({ where: { id }, data })),
 
-  // Tenants on each tier now: assigned and not past their end date.
+  // Tenants on each tier now: assigned and not past their end date, or a
+  // billed custom plan in its grace period (isCustomTierCurrent).
   countCurrentTenantsByTier: async (now: Date, db: Db = prisma): Promise<Map<string, number>> => {
     const rows = await db.tenant.groupBy({
       by: ['customTierId'],
-      where: { customTierId: { not: null }, OR: [{ customTierEndsAt: null }, { customTierEndsAt: { gt: now } }] },
+      where: {
+        customTierId: { not: null },
+        OR: [{ customTierEndsAt: null }, { customTierEndsAt: { gt: now } }, { customTierGraceEndsAt: { gt: now } }],
+      },
       _count: { _all: true },
     });
     return new Map(rows.map((r) => [r.customTierId as string, r._count._all]));
@@ -74,7 +79,9 @@ export const customTierRepository = {
 
   assign: (
     tenantId: string,
-    data: { customTierId: string; endsAt: Date | null; now: Date; resetBilling: boolean; newAssignment: boolean },
+    // graceEndsAt (Ticket 22, Round 3): a billed custom plan's grace end;
+    // left out (a super admin's assignment by hand), none.
+    data: { customTierId: string; endsAt: Date | null; now: Date; resetBilling: boolean; newAssignment: boolean; graceEndsAt?: Date | null },
     db: Db = prisma
   ) =>
     db.tenant.update({
@@ -82,6 +89,7 @@ export const customTierRepository = {
       data: {
         customTierId: data.customTierId,
         customTierEndsAt: data.endsAt,
+        customTierGraceEndsAt: data.graceEndsAt ?? null,
         customTierAssignedAt: data.now,
         // Ticket 14: a new assignment (another tier, or one after the last
         // ended) starts the credit periods from today. A new end date on the
@@ -110,20 +118,23 @@ export const customTierRepository = {
   unassign: (tenantId: string, db: Db = prisma) =>
     db.tenant.update({
       where: { id: tenantId },
-      data: { customTierId: null, customTierEndsAt: null, customTierAssignedAt: null, customTierEndingNoticeSentAt: null },
+      data: { customTierId: null, customTierEndsAt: null, customTierGraceEndsAt: null, customTierAssignedAt: null, customTierEndingNoticeSentAt: null },
       select: TENANT_ASSIGNMENT_FIELDS,
     }),
 
   // ── The "ends in 7 days" email ──
 
   // Tenants whose custom tier ends within `within` of now and who haven't
-  // had the email for this assignment and end date.
+  // had the email for this assignment and end date. Not a billed custom plan
+  // (one with a grace end): its reminders are the invoice's
+  // (custom-plan-billing-notice.service.ts), and it doesn't end on that date.
   findEndingSoon: (now: Date, until: Date, db: Db = prisma) =>
     db.tenant.findMany({
       where: {
         customTierId: { not: null },
         customTierEndsAt: { gt: now, lte: until },
         customTierEndingNoticeSentAt: null,
+        customTierGraceEndsAt: null,
         isInternal: false,
       },
       select: { id: true, name: true, email: true, customTierEndsAt: true, customTier: { select: { name: true } } },

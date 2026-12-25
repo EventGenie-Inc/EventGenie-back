@@ -562,6 +562,8 @@ describe('admin emails: ADMIN_EMAIL, with ADMIN_CC_EMAILS in CC', () => {
     expect(users.sort()).toEqual(
       [
         'modules/custom-tier/custom-tier-email.util.ts',
+        // Ticket 22, Round 3: grace started and fell back.
+        'modules/custom-plan-invoice/custom-plan-invoice-email.util.ts',
         'modules/fulfilment-request/fulfilment-request-email.util.ts',
         'modules/payment-account/payment-account-emails.ts',
         'modules/payment-alert/payment-alert.service.ts',

@@ -3,6 +3,7 @@ import prisma from '../../shared/prisma/prisma.client.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { sendEmail } from '../../shared/messaging/email.engine.js';
 import { parseClientDateTime } from '../../shared/utils/date-input.util.js';
+import { endOfSastDay } from '../../shared/utils/sast-date.util.js';
 import { formatDocumentNumber, nextDocumentNumber, QUOTE_NUMBER_PREFIX, QUOTE_NUMBER_SCOPE } from '../../shared/utils/document-number.util.js';
 import { adminAuditService } from '../admin-audit/admin-audit.service.js';
 import { ADMIN_AUDIT_ACTIONS, type AdminAuditAction } from '../admin-audit/admin-audit.types.js';
@@ -76,14 +77,15 @@ const reasonOf = (value: unknown, code: string, label: string): string | null =>
   return value.trim() || null;
 };
 
-// 'YYYY-MM-DD': the end of that (UTC) day, as custom tier end dates; an ISO
+// 'YYYY-MM-DD': the end of that South African day (Round 3: the quote email
+// dates it in SAST, so the date given is the date printed); an ISO
 // date-time: that moment. In the future, and at most a year away.
 export const parseValidUntil = (raw: unknown, now: Date): Date => {
   if (raw === undefined || raw === null || raw === '') return new Date(now.getTime() + QUOTE_DEFAULT_VALID_DAYS * DAY_MS);
   const invalid = new HttpError(422, `Choose a valid-until date in the future, up to ${QUOTE_MAX_VALID_DAYS} days away.`, CODES.VALID_UNTIL_INVALID);
   if (typeof raw !== 'string') throw invalid;
   const value = raw.trim();
-  const at = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(new Date(`${value}T00:00:00Z`).getTime() + DAY_MS - 1) : parseClientDateTime(value);
+  const at = /^\d{4}-\d{2}-\d{2}$/.test(value) ? endOfSastDay(value) : parseClientDateTime(value);
   if (Number.isNaN(at.getTime()) || at <= now || at.getTime() > now.getTime() + QUOTE_MAX_VALID_DAYS * DAY_MS) throw invalid;
   return at;
 };

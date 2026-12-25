@@ -481,6 +481,14 @@ model Tenant {
   // The "your plan ends in 7 days" email, sent once per assignment and end
   // date: cleared whenever either changes.
   customTierEndingNoticeSentAt DateTime?
+  // Ticket 22, Round 3: a custom plan billed monthly (made by a quote's
+  // payment) stays the plan after customTierEndsAt until this moment, the
+  // grace period (CustomPlanBillingSettings.graceDays after the end date).
+  // Null for a custom tier a super admin assigned by hand: no grace. Set by
+  // each payment (first month, invoice); left in place once passed, so the
+  // organisation is on the plan underneath and a later payment restores the
+  // same tier. Read only through effective-plan.util.ts's isCustomTierCurrent.
+  customTierGraceEndsAt        DateTime?
   // The internal e-velope organisation that holds the super admin's event
   // templates. Never a grant's recipient, never on a custom tier.
   isInternal                   Boolean             @default(false)
@@ -539,6 +547,8 @@ model Tenant {
   storedFiles             StoredFile[]
   customTierRequests      CustomTierRequest[]
   customPlanQuotes        CustomPlanQuote[]
+  customPlanInvoices      CustomPlanInvoice[]
+  customPlanBillingNotices CustomPlanBillingNotice[]
   eventGrantRecipients    EventGrantRecipient[]
   payoutAccountChanges PayoutAccountChange[]
   // Ticket 9, Round B: the organisation's acceptances of the Ticketing
@@ -2889,6 +2899,7 @@ model CustomPlanQuote {
 
   events   CustomPlanQuoteEvent[]
   payments CustomPlanQuotePayment[]
+  invoices CustomPlanInvoice[]
 
   @@index([tenantId, createdAt])
   @@index([status, validUntil])
@@ -2935,9 +2946,113 @@ model CustomPlanQuotePayment {
   periodEnd             DateTime?
   paidAfterExpiry       Boolean              @default(false)
   customTierId          String?
+  // Ticket 22, Round 3: a payment for one of the quote's monthly invoices
+  // (null: the quote's first month).
+  invoiceId             String?
+  invoice               CustomPlanInvoice?   @relation("InvoicePayments", fields: [invoiceId], references: [id], onDelete: NoAction)
 
   @@index([quoteId, status])
+  @@index([invoiceId, status])
   @@index([tenantId, status, purchasedAt])
+}
+
+// ─────────────────────────────────────────
+//  CUSTOM PLAN INVOICES (Ticket 22, Round 3)
+//
+//  Plain numbered invoices (EVL-INV-YYYY-NNNN, the gap-free counter's
+//  INVOICE scope). MashWare (Pty) Ltd is not VAT-registered: no VAT and no
+//  "tax invoice" anywhere. See custom-plan-invoice.service.ts.
+// ─────────────────────────────────────────
+
+// The super admin's billing settings: one row ("default"). The issuer's
+// details printed on every invoice (copied onto each invoice when issued),
+// and the grace period after a billed custom plan's end date.
+model CustomPlanBillingSettings {
+  id                 String   @id @default("default")
+  legalName          String?
+  registrationNumber String?
+  address            String?
+  contactEmail       String?
+  bankingDetails     String?
+  footerNote         String?
+  graceDays          Int      @default(5)
+  updatedById        String?
+  updatedAt          DateTime @default(now()) @updatedAt
+}
+
+enum CustomPlanInvoiceStatus {
+  ISSUED
+  PAID
+  VOID
+}
+
+enum CustomPlanInvoiceKind {
+  // The quote's first month, issued as PAID when its payment is confirmed.
+  FIRST_MONTH
+  // A month after it, sent by the super admin (Send invoice).
+  MONTHLY
+}
+
+model CustomPlanInvoice {
+  id               String                  @id @default(cuid())
+  // EVL-INV-2026-0001
+  number           String                  @unique
+  kind             CustomPlanInvoiceKind
+  tenantId         String
+  tenant           Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  // The quote whose custom tier it bills, and that tier.
+  quoteId          String
+  quote            CustomPlanQuote         @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  customTierId     String
+  status           CustomPlanInvoiceStatus @default(ISSUED)
+  // The issuer as it was when issued: { legalName, registrationNumber,
+  // address, contactEmail, bankingDetails, footerNote }.
+  issuer           Json
+  // { organisationName, contactName, contactEmail }
+  customer         Json
+  // [{ description, amountCents }]
+  items            Json
+  amountCents      Int
+  currency         String                  @default("ZAR")
+  // Set when the amount differs from the quote's monthly price.
+  adjustmentReason String?
+  periodStart      DateTime
+  periodEnd        DateTime
+  issuedAt         DateTime                @default(now())
+  issuedById       String?
+  // The period's start: the custom tier's end date when it was sent.
+  dueAt            DateTime
+  paidAt           DateTime?
+  // The payment that paid it (a FIRST_MONTH invoice: the quote's).
+  paymentId        String?                 @unique
+  voidedAt         DateTime?
+  voidedById       String?
+  voidReason       String?
+  // The pay link's secret, hashed (SHA-256, hex): the secret itself is only
+  // in the invoice email (GET /api/custom-plan-invoices/pay/:token). Works
+  // only while ISSUED. Column "payToken" (Levy, 25 Dec: stored hashed).
+  payTokenHash     String?                 @unique @map("payToken")
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
+
+  payments CustomPlanQuotePayment[] @relation("InvoicePayments")
+
+  @@index([tenantId, issuedAt])
+  @@index([status, dueAt])
+}
+
+// A billing notice, sent once (claimed before it is sent): per
+// organisation, kind and the custom tier's end date it is about.
+// INVOICE_DUE_SOON, GRACE_STARTED, GRACE_LAST_DAY, FELL_BACK.
+model CustomPlanBillingNotice {
+  id        String   @id @default(cuid())
+  tenantId  String
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  kind      String
+  endsAt    DateTime
+  createdAt DateTime @default(now())
+
+  @@unique([tenantId, kind, endsAt])
 }
 
 // ─────────────────────────────────────────

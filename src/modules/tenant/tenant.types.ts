@@ -69,6 +69,22 @@ export interface ClientTenantDetailDto extends ClientTenantDto {
   // inForce), else null. With inForce, planSettings are its tier's;
   // subscriptionTier stays the subscription's own.
   onceOff: OnceOffCurrent | null;
+  // Ticket 22, Round 3. eventsEnabled: false on a vendor-only plan (its
+  // event limit is 0): hide event creation (creating, restoring and
+  // publishing are refused, 403 EVENTS_NOT_ON_PLAN). customPlanBilling: a
+  // billed custom plan's state (null when the organisation has none):
+  // PAID_UP before endsAt, GRACE until graceEndsAt (still the plan, unpaid),
+  // ENDED after (on the plan underneath until paid); the open invoice, if any.
+  eventsEnabled: boolean;
+  customPlanBilling: CustomPlanBillingDto | null;
+}
+
+export interface CustomPlanBillingDto {
+  stage: 'PAID_UP' | 'GRACE' | 'ENDED';
+  customTierName: string | null;
+  endsAt: Date;
+  graceEndsAt: Date;
+  openInvoice: { id: string; number: string; amountCents: number; dueAt: Date } | null;
 }
 
 export interface PlanUsageDto {
