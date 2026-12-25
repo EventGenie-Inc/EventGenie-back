@@ -72,6 +72,7 @@ const EVENT_SELECT = {
       subscriptionNeedsSync: true,
       customTierId: true,
       customTierEndsAt: true,
+      customTierGraceEndsAt: true,
       // Ticket 14, Round 8: an active once-off raises the plan's name.
       onceOffTier: true,
       onceOffStartsAt: true,

@@ -42,6 +42,9 @@ import {
 } from './custom-plan-quote.service.js';
 import { CUSTOM_PLAN_QUOTE_CODES as CODES, QUOTE_EVENT_ACTIONS, SUBSCRIPTION_RENEWING_MESSAGE } from './custom-plan-quote.types.js';
 import { buildQuoteRefundAlert } from './custom-plan-quote-email.util.js';
+import { customPlanInvoicePaymentService } from '../custom-plan-invoice/custom-plan-invoice-payment.service.js';
+import { customPlanInvoiceService } from '../custom-plan-invoice/custom-plan-invoice.service.js';
+import { customPlanBillingSettingsService } from '../custom-plan-invoice/custom-plan-billing-settings.service.js';
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 //  ACCEPT AND PAY (Ticket 22, Round 1)
@@ -284,6 +287,12 @@ export const customPlanQuotePaymentService = {
       return { outcome: 'under_review' };
     }
 
+    // Round 3: a monthly invoice's payment (custom-plan-invoice-payment
+    // .service.ts): extends or restores the quote's custom tier.
+    if (payment.invoiceId) {
+      return customPlanInvoicePaymentService.confirmWithinTransaction(ctx, { payment, quote, transactionId, paidAt, now });
+    }
+
     if (quote.status === 'PAID') {
       await paymentRepository.markUnderReview(payment.id, transactionId, tx);
       const earlier = await tx.customPlanQuotePayment.findFirst({ where: { quoteId: quote.id, status: 'PAID' } });
@@ -325,7 +334,7 @@ export const customPlanQuotePaymentService = {
 
     const tenant = await tx.tenant.findUniqueOrThrow({
       where: { id: payment.tenantId },
-      select: { customTierId: true, customTierEndsAt: true, paystackSubscriptionCode: true, subscriptionCancelAtPeriodEnd: true },
+      select: { email: true, customTierId: true, customTierEndsAt: true, customTierGraceEndsAt: true, paystackSubscriptionCode: true, subscriptionCancelAtPeriodEnd: true },
     });
     const settings = quote.planSettings as unknown as PlanValues;
     const periodEnd = addCalendarMonths(now, 1);
@@ -336,11 +345,26 @@ export const customPlanQuotePaymentService = {
         ...tierColumnsOf(settings),
       } as Prisma.CustomTierCreateInput,
     });
-    await customTierRepository.assign(payment.tenantId, { customTierId: tier.id, endsAt: periodEnd, now, resetBilling: false, newAssignment: true }, tx);
+    // Round 3: a billed custom plan has a grace period after its end date.
+    const graceEndsAt = await customPlanBillingSettingsService.graceEndFor(periodEnd, tx);
+    await customTierRepository.assign(payment.tenantId, { customTierId: tier.id, endsAt: periodEnd, now, resetBilling: false, newAssignment: true, graceEndsAt }, tx);
     await tx.customPlanQuote.update({ where: { id: quote.id }, data: { status: 'PAID', paidAt: now, customTierId: tier.id } });
     const paid = await tx.customPlanQuotePayment.update({
       where: { id: payment.id },
       data: { status: 'PAID', paystackTransactionId: transactionId, confirmedAt: now, periodStart: now, periodEnd, paidAfterExpiry: late, customTierId: tier.id },
+    });
+
+    // Round 3: the first month's invoice, issued as PAID; an open invoice
+    // for a custom plan this one replaces is voided.
+    const voidedInvoices = await customPlanInvoiceService.voidReplaced(tx, payment.tenantId, tier.id, quote.number, now);
+    const firstInvoice = await customPlanInvoiceService.issueFirstMonthPaid(tx, {
+      payment: paid,
+      quote,
+      tenant: { name: quote.tenant.name, email: tenant.email },
+      customTierId: tier.id,
+      periodStart: now,
+      periodEnd,
+      now,
     });
 
     await fulfilmentRequestService.createForCustomPlan(ctx, paid, {
@@ -363,6 +387,7 @@ export const customPlanQuotePaymentService = {
           customTierId: tier.id,
           periodStart: now.toISOString(),
           periodEnd: periodEnd.toISOString(),
+          invoiceNumber: firstInvoice.number,
           paidAfterExpiry: late,
           ...(payment.status === 'FAILED' && { confirmedAfterFailure: true }),
           provider: ctx.payload,
@@ -385,6 +410,10 @@ export const customPlanQuotePaymentService = {
         customTierId: tier.id,
         periodStart: now,
         periodEnd,
+        graceEndsAt,
+        invoiceId: firstInvoice.id,
+        invoiceNumber: firstInvoice.number,
+        ...(voidedInvoices.length && { voidedInvoices }),
         paidAfterExpiry: late,
         previousCustomTier: { customTierId: tenant.customTierId, endsAt: tenant.customTierEndsAt, current: isCustomTierCurrent(tenant, now) },
         // Accepting refuses a renewing subscription; one started since is
@@ -392,9 +421,11 @@ export const customPlanQuotePaymentService = {
         renewingSubscriptionAtPayment: hasRenewingSubscription(tenant),
       },
     });
-    // The new plan may have fewer seats (Ticket 14, Round 4).
+    // The new plan may have fewer seats (Ticket 14, Round 4). Round 3: the
+    // first month's receipt, its PAID invoice attached.
     ctx.after(async () => {
       await seatLockoutService.applySeatDropSafely(payment.tenantId);
+      await customPlanInvoicePaymentService.emailReceipt(firstInvoice.id, periodEnd, false);
     });
     return { outcome: 'confirmed' };
   },
@@ -417,23 +448,40 @@ export const customPlanQuotePaymentService = {
   // confirmation as the webhook. customTierEndsAt: when the plan this
   // payment applied runs to, null until it is applied (and for a payment
   // that applied nothing: under review, failed, refunded).
-  reconcile: async (actor: QuoteActor, paymentId: string): Promise<{ status: PaymentAttemptStatus; quoteStatus: string; customTierEndsAt: Date | null }> => {
+  // Round 3: an invoice's payment also answers invoiceId and invoiceStatus.
+  reconcile: async (
+    actor: QuoteActor,
+    paymentId: string
+  ): Promise<{ status: PaymentAttemptStatus; quoteStatus: string; customTierEndsAt: Date | null; invoiceId?: string; invoiceStatus?: string | null }> => {
     const payment = await prisma.customPlanQuotePayment.findUnique({ where: { id: paymentId } });
     if (!payment) throw new HttpError(404, "We couldn't find that payment.");
     assertCustomer(actor, payment, 'pay for');
-    const answer = async () => {
-      const after = await prisma.customPlanQuotePayment.findUniqueOrThrow({ where: { id: paymentId }, include: { quote: true } });
-      const applied = after.status === 'PAID' && !!after.customTierId && after.quote.customTierId === after.customTierId;
-      return { status: after.status, quoteStatus: after.quote.status, customTierEndsAt: applied ? await customTierEndsAtOf(after.quote) : null };
+    await customPlanQuotePaymentService.settleWithPaystack(payment);
+    return customPlanQuotePaymentService.reconcileAnswer(paymentId);
+  },
+
+  // What a callback page shows about one payment once it has been settled.
+  reconcileAnswer: async (paymentId: string) => {
+    const after = await prisma.customPlanQuotePayment.findUniqueOrThrow({ where: { id: paymentId }, include: { quote: true, invoice: { select: { status: true } } } });
+    const applied = after.status === 'PAID' && !!after.customTierId && after.quote.customTierId === after.customTierId;
+    return {
+      status: after.status,
+      quoteStatus: after.quote.status,
+      customTierEndsAt: applied ? await customTierEndsAtOf(after.quote) : null,
+      ...(after.invoiceId && { invoiceId: after.invoiceId, invoiceStatus: after.invoice?.status ?? null }),
     };
-    if (!CONFIRMABLE_STATUSES.includes(payment.status) || !payment.paymentRef) return answer();
+  },
+
+  // Asks Paystack about a payment still open, and settles it as the webhook
+  // would: only a definite success confirms.
+  settleWithPaystack: async (payment: CustomPlanQuotePayment): Promise<void> => {
+    if (!CONFIRMABLE_STATUSES.includes(payment.status) || !payment.paymentRef) return;
     const verified = await verifyOrUnavailable(payment.paymentRef);
     if (verified.status === 'success') {
       await withPaymentContext('verify', verified.raw, (ctx) => customPlanQuotePaymentService.confirmWithinTransaction(ctx, payment.paymentRef!));
     } else if (VERIFY_NOT_PAID_STATUSES.has(verified.status)) {
       await withPaymentContext('verify', verified.raw, (ctx) => customPlanQuotePaymentService.failWithinTransaction(ctx, payment.paymentRef!));
     }
-    return answer();
   },
 
   // â”€â”€ TAKE BACK: a full refund or a lost chargeback â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -457,6 +505,18 @@ export const customPlanQuotePaymentService = {
     }
 
     const cancelled = await fulfilmentRequestService.cancelForCustomPlanPayment(tx, paymentId, now);
+    // Round 3: a monthly invoice's payment takes back its month only.
+    if (payment.invoiceId) {
+      const taken = await customPlanInvoicePaymentService.takeBackWithinTransaction(ctx, payment, now);
+      await recordQuoteChange(tx, quote, {
+        from: null,
+        to: null,
+        action: QUOTE_EVENT_ACTIONS.PAYMENT_TAKEN_BACK,
+        actorUserId: null,
+        details: { paymentId, status, granted: true, invoiceId: payment.invoiceId, effect: taken.effect, ...taken.details, fulfilmentCancelled: cancelled > 0 },
+      });
+      return { effect: taken.effect, details: { quoteId: quote.id, number: quote.number, ...taken.details, ...(cancelled > 0 && { fulfilmentCancelled: true }) } };
+    }
     await lockTenant(tx, payment.tenantId);
     const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: payment.tenantId }, select: { customTierId: true, customTierEndsAt: true } });
     const current = !!payment.customTierId && tenant.customTierId === payment.customTierId && isCustomTierCurrent(tenant, now);

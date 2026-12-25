@@ -58,6 +58,46 @@ export const paidTicketingRefusal = (plan: Pick<ResolvedPlan, 'name' | 'customTi
 // archived published one: told apart from the other tier 403s.
 export const EVENT_LIMIT_REACHED = 'EVENT_LIMIT_REACHED';
 
+// ─────────────────────────────────────────
+//  VENDOR-ONLY PLANS (Ticket 22, Round 3; Levy, 25 Dec)
+//
+//  A plan whose event limit is 0 (maxEvents 0: "no events", the setting a
+//  custom plan for a vendor-only business asks for) allows no events: no
+//  new event (POST /api/events, the wizard's materialize, duplicating), no
+//  archived event restored, no draft published: 403 EVENTS_NOT_ON_PLAN,
+//  which the frontend matches (GET /api/tenants/me's eventsEnabled hides
+//  event creation). Read from the organisation's plan on every call, so an
+//  organisation falling back from a vendor-only custom plan gets events
+//  again at once, and one falling onto it loses them at once. Its existing
+//  events stay readable; nothing is deleted. A granted event (the super
+//  admin's, with its own plan) is never refused; nor is the internal
+//  organisation. Vendors work on their own (vendor-tier-enforcement.util.ts
+//  never reads events).
+// ─────────────────────────────────────────
+export const EVENTS_NOT_ON_PLAN = 'EVENTS_NOT_ON_PLAN';
+
+export const planAllowsEvents = (values: { maxEvents: number | null }): boolean => values.maxEvents !== 0;
+
+// Worded as every tier refusal (tier-refusal-wording.util.ts): the plan's
+// name with payments on, the free trial's wording with them off, the custom
+// plan's name on one.
+const assertPlanHasEvents = (plan: ResolvedPlan, tenant: { isInternal?: boolean }, verb: 'created' | 'published' | 'restored'): void => {
+  if (tenant.isInternal === true || planAllowsEvents(plan.values)) return;
+  const message =
+    verb === 'restored'
+      ? tierRefusalMessage(
+          `This organisation's ${plan.name} plan doesn't include events, so this event can't be restored. Add events to its plan first.`,
+          `Events aren't available during its free trial, so this event can't be restored.`,
+          plan
+        )
+      : tierRefusalMessage(
+          `The ${plan.name} plan doesn't include events, so ${verb === 'created' ? "new events can't be created" : "this event can't be published"}. Contact us to add events to your plan.`,
+          launchUnavailableMessage('Events', { plural: true }),
+          plan
+        );
+  throw new HttpError(403, message, EVENTS_NOT_ON_PLAN);
+};
+
 // Called before creating a new event (POST /api/events, the wizard's
 // materialize, duplicating an event). CREATION-TIME: bound by the tenant's
 // CURRENT effective tier (Subscription Billing batch) — a lapsed tenant
@@ -73,7 +113,10 @@ export const assertEventCreatable = async (tenantId: string, input: EventTierChe
   const tenant = await tenantRepository.findById(tenantId);
   if (!tenant) throw new HttpError(404, 'Tenant not found');
 
-  if (asksForCapability(input)) assertCapabilityGates(await resolveTenantPlan(tenant), input);
+  const plan = await resolveTenantPlan(tenant);
+  // A vendor-only plan (Round 3): no events at all.
+  assertPlanHasEvents(plan, tenant, 'created');
+  if (asksForCapability(input)) assertCapabilityGates(plan, input);
 };
 
 // What becomes active, and so counts, once published or restored: not
@@ -122,6 +165,12 @@ export const assertWithinEventLimit = async (tenantId: string, tx?: Prisma.Trans
 // One that wouldn't count once published (an Event Pass or granted event,
 // or one whose days have all passed) is never refused.
 export const assertEventPublishable = async (event: EventLimitCandidate & { tenantId: string }, tx: Prisma.TransactionClient): Promise<void> => {
+  // A vendor-only plan (Round 3): no draft published, unless granted.
+  if (!event.eventGrantId) {
+    const tenant = await tenantRepository.findById(event.tenantId);
+    if (!tenant) throw new HttpError(404, 'Tenant not found');
+    assertPlanHasEvents(await resolveTenantPlan(tenant), tenant, 'published');
+  }
   if (!countsTowardsEventLimit(event)) return;
   await assertWithinEventLimit(event.tenantId, tx);
 };
@@ -137,11 +186,16 @@ export const assertEventRestorable = async (
   event: EventLimitCandidate & { tenantId: string; status: string },
   tx?: Prisma.TransactionClient
 ): Promise<void> => {
-  if (event.status !== 'PUBLISHED' || !countsTowardsEventLimit(event)) return;
   const tenant = await tenantRepository.findById(event.tenantId);
   if (!tenant) throw new HttpError(404, 'Tenant not found');
-
   const plan = await resolveTenantPlan(tenant);
+  // A vendor-only plan (Round 3): no event restored, whatever its state,
+  // unless granted.
+  if (!event.eventGrantId) {
+    assertPlanHasEvents(plan, tenant, 'restored');
+  }
+  if (event.status !== 'PUBLISHED' || !countsTowardsEventLimit(event)) return;
+
   const maxEvents = plan.values.maxEvents;
   if (maxEvents == null) return;
   if ((await eventRepository.countActive(event.tenantId, tx)) < maxEvents) return;

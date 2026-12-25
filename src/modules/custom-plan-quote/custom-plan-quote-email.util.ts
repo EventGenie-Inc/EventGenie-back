@@ -2,7 +2,7 @@ import { renderEmail } from '../../shared/messaging/email-layout.js';
 import { formatFromHeader, sanitizeDisplayName } from '../../shared/messaging/email-address.util.js';
 import { eventSenderAddress, type OutgoingEmail } from '../../shared/messaging/email.engine.js';
 import { frontendUrl } from '../../shared/utils/frontend-url.util.js';
-import { formatGuestDate } from '../../shared/utils/guest-date.util.js';
+import { formatSastDate } from '../../shared/utils/sast-date.util.js';
 import { LAUNCH_CONTACT_EMAIL } from '../subscription-tier-config/tier-refusal-wording.util.js';
 
 // ─────────────────────────────────────────
@@ -31,7 +31,8 @@ export const buildQuoteSentEmail = (input: {
 }): OutgoingEmail => {
   const organisation = sanitizeDisplayName(input.organisationName, 80) || 'your organisation';
   const subject = `Your custom plan quote ${input.number}`;
-  const until = formatGuestDate(input.validUntil);
+  // South African time (Round 3): the valid-until is a moment.
+  const until = formatSastDate(input.validUntil);
   const { html, text } = renderEmail({
     subject,
     preheader: `${formatZar(input.monthlyCents)} a month, valid until ${until}.`,

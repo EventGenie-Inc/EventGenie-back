@@ -467,10 +467,12 @@ describe('guests', () => {
 describe('the plan\'s event limit', () => {
   // Ticket 14, Round 3: a duplicate is a draft, and drafts never count, so
   // it is never refused for the event limit (checked when it's published).
-  it('a duplicate at the limit (even 0) is made, as a draft, and counts nothing', async () => {
+  // Ticket 22, Round 3: a plan with no events (maxEvents 0, vendor-only)
+  // refuses it instead; see the next test.
+  it('a duplicate at the limit is made, as a draft, and counts nothing', async () => {
     const source = await buildSource();
-    withLimits({ maxEvents: 0 });
     const before = await eventRepository.countActive(tenantId);
+    withLimits({ maxEvents: Math.max(before, 1) });
     const tag = randomUUID();
     const results = await Promise.all([
       duplicate(source.event.id, { name: `Copy A ${tag}`, firstDate: NEW_FIRST }),
@@ -480,6 +482,16 @@ describe('the plan\'s event limit', () => {
     const copies = await prisma.event.findMany({ where: { name: { contains: tag } } });
     expect(copies.map((c) => c.status)).toEqual(['DRAFT', 'DRAFT']);
     expect(await eventRepository.countActive(tenantId)).toBe(before);
+  }, 60_000);
+
+  it('a plan with no events (maxEvents 0) refuses the duplicate: 403 EVENTS_NOT_ON_PLAN, nothing made', async () => {
+    const source = await buildSource();
+    withLimits({ maxEvents: 0 });
+    const tag = randomUUID();
+    const res = await duplicate(source.event.id, { name: `Vendor only ${tag}`, firstDate: NEW_FIRST });
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe('EVENTS_NOT_ON_PLAN');
+    expect(await prisma.event.count({ where: { name: { contains: tag } } })).toBe(0);
   }, 60_000);
 });
 

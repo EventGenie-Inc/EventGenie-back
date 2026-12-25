@@ -3,6 +3,7 @@ import { reportError } from '../../shared/monitoring/error-reporting.js';
 import { customTierRepository } from './custom-tier.repository.js';
 import { buildCustomTierEndingEmail } from './custom-tier-email.util.js';
 import { customPlanQuoteService } from '../custom-plan-quote/custom-plan-quote.service.js';
+import { customPlanBillingNoticeService } from '../custom-plan-invoice/custom-plan-billing-notice.service.js';
 
 // ─────────────────────────────────────────
 //  "YOUR PLAN ENDS IN 7 DAYS" (STEERING "Custom tiers")
@@ -19,7 +20,9 @@ import { customPlanQuoteService } from '../custom-plan-quote/custom-plan-quote.s
 //  changes), BEFORE sending, so two sweeps never both send; a send that
 //  fails is logged and not retried (the end date still applies). An
 //  assignment made less than 7 days before its end is emailed on the next
-//  sweep.
+//  sweep. Not a billed custom plan (Ticket 22, Round 3: one a quote's
+//  payment made, with a grace period): its reminders are the invoice's
+//  (custom-plan-billing-notice.service.ts), run by the same sweep below.
 // ─────────────────────────────────────────
 
 export const CUSTOM_TIER_ENDING_NOTICE_DAYS = 7;
@@ -64,6 +67,8 @@ export const startCustomTierSweeps = (): (() => void) => {
       await customTierEndingService.sweep();
       // Ticket 22: open quotes past their valid-until settled as EXPIRED.
       await customPlanQuoteService.expireDue();
+      // Round 3: billed custom plans' reminders, grace and falling back.
+      await customPlanBillingNoticeService.sweep();
     } catch (err) {
       console.error('[custom tiers] sweep failed:', err);
       reportError(err);

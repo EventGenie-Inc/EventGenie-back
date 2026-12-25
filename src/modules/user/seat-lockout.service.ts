@@ -7,7 +7,7 @@ import { revokeFirebaseSessions } from '../../shared/firebase/firebase-account-s
 import { revokeAllDeviceTokensForUser, REVOKE_REASON } from '../auth/device-token.util.js';
 import { adminAuditService } from '../admin-audit/admin-audit.service.js';
 import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
-import { resolvePlanIdentity, resolveTenantPlan } from '../subscription-tier-config/effective-plan.util.js';
+import { customPlanBillingStage, resolvePlanIdentity, resolveTenantPlan } from '../subscription-tier-config/effective-plan.util.js';
 import { SEAT_ROLES, countSeats, resolveCreatorUserId } from '../subscription-tier-config/seat-tier-enforcement.util.js';
 import { userRepository } from './user.repository.js';
 import { sendEmail } from '../../shared/messaging/email.engine.js';
@@ -62,7 +62,34 @@ import { buildSeatDropEmail } from './seat-drop-email.util.js';
 // User.lockedReason.
 export const LOCK_REASON = {
   SEAT_LIMIT_DROP: 'SEAT_LIMIT_DROP',
+  // Ticket 22, Round 3 (Levy, 25 Dec): locked while the organisation's
+  // billed custom plan had fallen back to the plan underneath, unpaid past
+  // its grace. Stored as "CUSTOM_PLAN_FALLBACK:<grace end ISO>", naming the
+  // fallback, so a payment reinstates exactly these members and no one
+  // locked for any other reason.
+  CUSTOM_PLAN_FALLBACK: 'CUSTOM_PLAN_FALLBACK',
 } as const;
+
+// The lock reason for a drop applied now: the fallback's when the
+// organisation is on the plan underneath of its billed custom plan (by the
+// billing sweep, the hourly safety net or any other path), else the plain
+// seat-drop reason.
+export const lockReasonFor = (
+  tenant: Pick<Tenant, 'customTierId' | 'customTierEndsAt' | 'customTierGraceEndsAt'>,
+  now: Date
+): string =>
+  customPlanBillingStage(tenant, now) === 'ENDED'
+    ? `${LOCK_REASON.CUSTOM_PLAN_FALLBACK}:${tenant.customTierGraceEndsAt!.toISOString()}`
+    : LOCK_REASON.SEAT_LIMIT_DROP;
+
+export const isCustomPlanFallbackLock = (reason: string | null | undefined): boolean =>
+  !!reason && reason.startsWith(`${LOCK_REASON.CUSTOM_PLAN_FALLBACK}:`);
+
+export interface FallbackReinstateResult {
+  limit: number | null;
+  reinstatedUserIds: string[];
+  stillLockedUserIds: string[];
+}
 
 // The seat limit a preview asks about (?maxSeats=): empty, "null" or left
 // out = unlimited (null); otherwise a whole number from 0 to the database's
@@ -153,10 +180,31 @@ export const seatLockoutService = {
         },
         select: { id: true, firebaseUid: true },
       });
+      const lockedReason = lockReasonFor(tenant, now);
       await tx.user.updateMany({
         where: { id: { in: members.map((m) => m.id) }, lockedAt: null },
-        data: { lockedAt: now, lockedReason: LOCK_REASON.SEAT_LIMIT_DROP },
+        data: { lockedAt: now, lockedReason },
       });
+      // Which members this fallback locked, for the audit log (the members'
+      // lockedReason holds it too).
+      if (isCustomPlanFallbackLock(lockedReason) && members.length) {
+        await adminAuditService.record(
+          {
+            actorUserId: opts.actorUserId ?? 'system',
+            tenantId,
+            action: ADMIN_AUDIT_ACTIONS.CUSTOM_PLAN_FALLBACK_SEATS_LOCKED,
+            details: {
+              customTierId: tenant.customTierId,
+              graceEndsAt: tenant.customTierGraceEndsAt,
+              lockedReason,
+              limit,
+              seatsBefore,
+              lockedUserIds: members.map((m) => m.id),
+            },
+          },
+          tx
+        );
+      }
       const cancelled = await tx.teamInvite.updateMany({
         where: { tenantId, acceptedAt: null, revokedAt: null },
         data: { revokedAt: now },
@@ -211,6 +259,74 @@ export const seatLockoutService = {
       return await seatLockoutService.applySeatDrop(tenantId, opts);
     } catch (err) {
       console.error(`[seats] could not apply the seat drop rule to tenant ${tenantId}; the hourly job retries:`, err);
+      reportError(err);
+      return null;
+    }
+  },
+
+  // Ticket 22, Round 3 (Levy, 25 Dec): an invoice paid (in grace or after
+  // falling back) reinstates the members a custom plan fallback locked
+  // (lockedReason CUSTOM_PLAN_FALLBACK:…), oldest member first, up to the
+  // restored plan's seat limit; never anyone locked for another reason. A
+  // suspended one takes no seat, so is always reinstated; an archived one is
+  // left. Under the team lock, audited CUSTOM_PLAN_SEATS_REINSTATED.
+  reinstateFallbackLocked: async (
+    tenantId: string,
+    opts: { actorUserId?: string | null; invoiceId: string; invoiceNumber: string; now?: Date }
+  ): Promise<FallbackReinstateResult> => {
+    const none: FallbackReinstateResult = { limit: null, reinstatedUserIds: [], stillLockedUserIds: [] };
+    if (!isFeatureEnabled('teamMembers')) return none;
+    const now = opts.now ?? new Date();
+    return userRepository.withTenantTeamLock(tenantId, async (tx) => {
+      const tenant = await tx.tenant.findUnique({ where: { id: tenantId } });
+      if (!tenant) return none;
+      const candidates = await tx.user.findMany({
+        where: { tenantId, lockedAt: { not: null }, lockedReason: { startsWith: `${LOCK_REASON.CUSTOM_PLAN_FALLBACK}:` } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, isActive: true, isArchived: true, lockedReason: true },
+      });
+      if (candidates.length === 0) return none;
+      const limit = (await resolveTenantPlan(tenant, now)).values.maxSeats;
+      const reinstatedUserIds: string[] = [];
+      const stillLockedUserIds: string[] = [];
+      for (const member of candidates) {
+        const fits = !member.isArchived && (!member.isActive || limit == null || (await countSeats(tenantId, tx, now)) < limit);
+        if (!fits) {
+          stillLockedUserIds.push(member.id);
+          continue;
+        }
+        await userRepository.reinstate(member.id, tx);
+        reinstatedUserIds.push(member.id);
+      }
+      await adminAuditService.record(
+        {
+          actorUserId: opts.actorUserId ?? 'system',
+          tenantId,
+          action: ADMIN_AUDIT_ACTIONS.CUSTOM_PLAN_SEATS_REINSTATED,
+          details: {
+            invoiceId: opts.invoiceId,
+            invoiceNumber: opts.invoiceNumber,
+            limit,
+            reinstatedUserIds,
+            stillLockedUserIds,
+            lockedReasons: [...new Set(candidates.map((c) => c.lockedReason))],
+          },
+        },
+        tx
+      );
+      return { limit, reinstatedUserIds, stillLockedUserIds };
+    });
+  },
+
+  // As above, after a payment has committed: logged and reported, never thrown.
+  reinstateFallbackLockedSafely: async (
+    tenantId: string,
+    opts: { actorUserId?: string | null; invoiceId: string; invoiceNumber: string }
+  ): Promise<FallbackReinstateResult | null> => {
+    try {
+      return await seatLockoutService.reinstateFallbackLocked(tenantId, opts);
+    } catch (err) {
+      console.error(`[seats] could not reinstate tenant ${tenantId}'s members after invoice ${opts.invoiceNumber}; reinstate them one at a time:`, err);
       reportError(err);
       return null;
     }

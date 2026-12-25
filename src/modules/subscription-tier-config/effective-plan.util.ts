@@ -133,6 +133,11 @@ export type PlanValues = Record<PlanLimitKey, number | null> & Record<PlanSwitch
 export interface TenantPlanState extends TenantSubscriptionState, OnceOffState {
   customTierId: string | null;
   customTierEndsAt: Date | null;
+  // Ticket 22, Round 3: a billed custom plan's grace end (Tenant
+  // .customTierGraceEndsAt). Optional so a narrowed select still fits; left
+  // out, there is no grace (the plan ends at customTierEndsAt). Every select
+  // that feeds a plan check includes it.
+  customTierGraceEndsAt?: Date | null;
   // The internal e-velope organisation (templates): its events may always
   // have invitation designs (resolveEventPlan). Optional so a narrowed
   // tenant select still fits; left out, the plan alone decides.
@@ -165,8 +170,32 @@ const CAPABILITIES: readonly TierCapability[] = [
   'publicEventsOnWebsite',
 ];
 
-export const isCustomTierCurrent = (tenant: Pick<TenantPlanState, 'customTierId' | 'customTierEndsAt'>, now: Date = new Date()): boolean =>
-  !!tenant.customTierId && (tenant.customTierEndsAt === null || now < tenant.customTierEndsAt);
+// A custom tier is the plan while assigned and before its end date, or, for
+// a custom plan billed monthly (Ticket 22, Round 3), until its grace period
+// ends: the organisation keeps it, unpaid, for the grace days after the end
+// date. From then on it is on the plan underneath, on every read, until a
+// payment moves the dates on (custom-plan-invoice-payment.service.ts).
+export const isCustomTierCurrent = (
+  tenant: Pick<TenantPlanState, 'customTierId' | 'customTierEndsAt' | 'customTierGraceEndsAt'>,
+  now: Date = new Date()
+): boolean =>
+  !!tenant.customTierId &&
+  (tenant.customTierEndsAt === null ||
+    now < tenant.customTierEndsAt ||
+    (!!tenant.customTierGraceEndsAt && now < tenant.customTierGraceEndsAt));
+
+// Where a billed custom plan stands (null: not one, or no custom tier).
+// PAID_UP: before its end date; GRACE: past it, unpaid, still the plan;
+// ENDED: past the grace end, on the plan underneath.
+export type CustomPlanBillingStage = 'PAID_UP' | 'GRACE' | 'ENDED';
+export const customPlanBillingStage = (
+  tenant: Pick<TenantPlanState, 'customTierId' | 'customTierEndsAt' | 'customTierGraceEndsAt'>,
+  now: Date = new Date()
+): CustomPlanBillingStage | null => {
+  if (!tenant.customTierId || !tenant.customTierEndsAt || !tenant.customTierGraceEndsAt) return null;
+  if (now < tenant.customTierEndsAt) return 'PAID_UP';
+  return now < tenant.customTierGraceEndsAt ? 'GRACE' : 'ENDED';
+};
 
 export const resolvePlanIdentity = (tenant: TenantPlanState, now: Date = new Date()): PlanIdentity =>
   isCustomTierCurrent(tenant, now)

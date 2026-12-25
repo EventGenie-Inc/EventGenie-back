@@ -179,12 +179,16 @@ describe('what counts', () => {
 });
 
 describe('drafts are never refused', () => {
-  it('POST /api/events at a limit of 0 makes a draft', async () => {
-    const { tenantId, admin } = await setup(0);
+  // Ticket 22, Round 3: a limit of 0 is a vendor-only plan (no events), so
+  // creating is refused there (tests/custom-plan-invoices); at any other
+  // limit a draft is still made.
+  it('POST /api/events at the limit makes a draft', async () => {
+    const { tenantId, admin } = await setup(1);
+    await makeEvent(tenantId, admin.id); // at the limit
     const res = await request(app).post('/api/events').set(headersFor(admin)).send({ name: 'Draft at the limit', hostName: 'Host' });
     expect(res.status, JSON.stringify(res.body)).toBe(201);
     expect(res.body.data.status).toBe('DRAFT');
-    expect(await eventRepository.countActive(tenantId)).toBe(0);
+    expect(await eventRepository.countActive(tenantId)).toBe(1);
   }, 60_000);
 
   it("the wizard's materialize at the limit makes a draft", async () => {
@@ -264,12 +268,21 @@ describe('publishing is checked', () => {
     expect((await publish(draft.id, admin)).status).toBe(200);
   }, 60_000);
 
-  it('a limit of 0 refuses every publish (a custom tier names itself); empty never refuses', async () => {
+  it('at the limit a publish is refused (a custom tier names itself); a limit of 0 has no events at all; empty never refuses', async () => {
+    const one = await setup(1);
+    await makeEvent(one.tenantId, one.admin.id); // at the limit
+    const draft = await makeEvent(one.tenantId, one.admin.id, { status: 'DRAFT' });
+    const refused = await publish(draft.id, one.admin);
+    expect(refused.body.code).toBe('EVENT_LIMIT_REACHED');
+    expect(refused.body.message).toMatch(/limit of 1 active event\(s\) on your Trial \S+ plan/);
+
+    // Ticket 22, Round 3: a vendor-only plan.
     const zero = await setup(0);
     const first = await makeEvent(zero.tenantId, zero.admin.id, { status: 'DRAFT' });
-    const refused = await publish(first.id, zero.admin);
-    expect(refused.body.code).toBe('EVENT_LIMIT_REACHED');
-    expect(refused.body.message).toMatch(/limit of 0 active event\(s\) on your Trial \S+ plan/);
+    const none = await publish(first.id, zero.admin);
+    expect(none.status).toBe(403);
+    expect(none.body.code).toBe('EVENTS_NOT_ON_PLAN');
+    expect(none.body.message).toMatch(/Events aren't available on your Trial \S+ plan/);
 
     const open = await setup(null);
     for (let i = 0; i < 3; i++) await makeEvent(open.tenantId, open.admin.id);
@@ -288,12 +301,13 @@ describe('publishing is checked', () => {
   }, 60_000);
 
   it('a draft whose days have all passed publishes at the limit: it would be finished, so it never counts', async () => {
-    const { tenantId, admin } = await setup(0);
+    const { tenantId, admin } = await setup(1);
+    await makeEvent(tenantId, admin.id); // at the limit
     const past = await makeEvent(tenantId, admin.id, { status: 'DRAFT', day: -4 });
     const res = await publish(past.id, admin);
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(res.body.data.status).toBe('COMPLETED');
-    expect(await eventRepository.countActive(tenantId)).toBe(0);
+    expect(await eventRepository.countActive(tenantId)).toBe(1);
   }, 60_000);
 
   it('two publishes at once with room for one: exactly one goes through (under the event-limit lock)', async () => {

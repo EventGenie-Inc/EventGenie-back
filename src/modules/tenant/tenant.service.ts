@@ -7,22 +7,41 @@ import { withMediaRetention } from '../event/event-media-retention.util.js';
 import { withEffectiveTier } from '../subscription/effective-tier.util.js';
 import { currentOnceOffOf } from '../subscription/once-off-state.util.js';
 import { resolveVendorSpaceLimit } from '../vendor/vendor-tier-enforcement.util.js';
-import { resolveActiveEventUsage } from '../subscription-tier-config/event-tier-enforcement.util.js';
+import { planAllowsEvents, resolveActiveEventUsage } from '../subscription-tier-config/event-tier-enforcement.util.js';
 import { fitsWithinSeatLimit, resolveSeatUsage } from '../subscription-tier-config/seat-tier-enforcement.util.js';
 import { planSettingsFromValues } from '../subscription-tier-config/plan-settings.util.js';
-import { isCustomTierCurrent, resolveTenantPlan } from '../subscription-tier-config/effective-plan.util.js';
+import { customPlanBillingStage, isCustomTierCurrent, resolveTenantPlan } from '../subscription-tier-config/effective-plan.util.js';
 import { customTierRepository } from '../custom-tier/custom-tier.repository.js';
 import { type TenantCustomTierView } from '../custom-tier/custom-tier.types.js';
 import { adminAuditService } from '../admin-audit/admin-audit.service.js';
 import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
 import { HttpError } from '../../shared/errors/http-error.js';
-import { type ClientTenantDto, type ClientTenantDetailDto } from './tenant.types.js';
+import { type ClientTenantDto, type ClientTenantDetailDto, type CustomPlanBillingDto } from './tenant.types.js';
 import {
   suspendFirebaseAccount,
   reactivateFirebaseAccount,
 } from '../../shared/firebase/firebase-account-status.util.js';
 import { revokeAllDeviceTokensForUser, REVOKE_REASON } from '../auth/device-token.util.js';
 import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
+
+// Ticket 22, Round 3: a billed custom plan's state (null: none).
+const customPlanBillingOf = async (tenant: {
+  id: string;
+  customTierId: string | null;
+  customTierEndsAt: Date | null;
+  customTierGraceEndsAt: Date | null;
+}): Promise<CustomPlanBillingDto | null> => {
+  const stage = customPlanBillingStage(tenant);
+  if (!stage) return null;
+  const [tier, open] = await Promise.all([
+    customTierRepository.findById(tenant.customTierId!),
+    prisma.customPlanInvoice.findFirst({
+      where: { tenantId: tenant.id, customTierId: tenant.customTierId!, status: 'ISSUED' },
+      select: { id: true, number: true, amountCents: true, dueAt: true },
+    }),
+  ]);
+  return { stage, customTierName: tier?.name ?? null, endsAt: tenant.customTierEndsAt!, graceEndsAt: tenant.customTierGraceEndsAt!, openInvoice: open };
+};
 
 // Deliberate, hand-picked projection (ClientTenantDto) — see that
 // type's own comment. Every method below that hands a Tenant back to
@@ -118,6 +137,8 @@ export const tenantService = {
     const usage = {
       onceOff: currentOnceOffOf(tenant),
       eventLimit: await resolveActiveEventUsage(tenant),
+      eventsEnabled: tenant.isInternal || planAllowsEvents(plan.values),
+      customPlanBilling: await customPlanBillingOf(tenant),
       ...(isFeatureEnabled('teamMembers') && { seatLimit: await resolveSeatUsage(tenant) }),
     };
     // A switched-off feature's limit is never shown to a tenant: with

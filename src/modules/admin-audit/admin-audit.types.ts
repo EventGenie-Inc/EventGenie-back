@@ -149,6 +149,25 @@ export const ADMIN_AUDIT_ACTIONS = {
   CUSTOM_PLAN_QUOTE_ACCEPTED: 'CUSTOM_PLAN_QUOTE_ACCEPTED',
   CUSTOM_PLAN_QUOTE_DECLINED: 'CUSTOM_PLAN_QUOTE_DECLINED',
   CUSTOM_PLAN_QUOTE_PAID: 'CUSTOM_PLAN_QUOTE_PAID',
+  // Ticket 22, Round 3: monthly invoices and the grace period
+  // (custom-plan-invoice/). The billing settings (platform-wide: the
+  // issuer's details and the grace days, each field's before and after);
+  // an invoice sent, issued as paid for a quote's first month, paid, or
+  // voided (with the reason); a billed custom plan entering its grace
+  // period, and falling back to the plan underneath when it ends unpaid
+  // (both by the system: actorUserId "system"). A payment made with the
+  // invoice's pay link by nobody signed in is recorded against "system" too.
+  CUSTOM_PLAN_BILLING_SETTINGS_CHANGED: 'CUSTOM_PLAN_BILLING_SETTINGS_CHANGED',
+  CUSTOM_PLAN_INVOICE_SENT: 'CUSTOM_PLAN_INVOICE_SENT',
+  CUSTOM_PLAN_INVOICE_ISSUED_PAID: 'CUSTOM_PLAN_INVOICE_ISSUED_PAID',
+  CUSTOM_PLAN_INVOICE_PAID: 'CUSTOM_PLAN_INVOICE_PAID',
+  CUSTOM_PLAN_INVOICE_VOIDED: 'CUSTOM_PLAN_INVOICE_VOIDED',
+  CUSTOM_PLAN_GRACE_STARTED: 'CUSTOM_PLAN_GRACE_STARTED',
+  CUSTOM_PLAN_FELL_BACK: 'CUSTOM_PLAN_FELL_BACK',
+  // Members a custom plan's fallback locked (exactly which), and those an
+  // invoice's payment reinstated.
+  CUSTOM_PLAN_FALLBACK_SEATS_LOCKED: 'CUSTOM_PLAN_FALLBACK_SEATS_LOCKED',
+  CUSTOM_PLAN_SEATS_REINSTATED: 'CUSTOM_PLAN_SEATS_REINSTATED',
   // Any other super admin write, recorded by admin-audit.middleware.ts from
   // the request itself (method, path, which fields were sent).
   API_WRITE: 'API_WRITE',

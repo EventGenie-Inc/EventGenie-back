@@ -208,8 +208,11 @@ const describeText = (
     case 'ONCE_OFF_PURCHASE_FAILED':
       return { description: 'Once-off plan purchase failed', outcome: 'FAILED' };
 
-    // Ticket 22: payload.number, the quote's.
+    // Ticket 22: payload.number, the quote's (its first month). Round 3: a
+    // monthly invoice's payment has payload.invoiceNumber too.
     case 'CUSTOM_PLAN_PAYMENT_SUCCEEDED': {
+      const invoiceNumber = typeof payload['invoiceNumber'] === 'string' ? payload['invoiceNumber'] : null;
+      if (invoiceNumber && typeof payload['invoiceId'] === 'string') return { description: `Invoice ${invoiceNumber} paid`, outcome: 'SUCCESS' };
       const number = typeof payload['number'] === 'string' ? payload['number'] : null;
       return { description: number ? `Custom plan paid: quote ${number}` : 'Custom plan paid', outcome: 'SUCCESS' };
     }

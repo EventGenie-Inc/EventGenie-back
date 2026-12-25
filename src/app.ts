@@ -84,6 +84,12 @@ import creditPriceSettingsRouter from './modules/credit-purchase/credit-price-se
 import onceOffRouter from './modules/once-off/once-off.router.js';
 import { customTierRequestRouter, adminCustomTierRequestRouter } from './modules/custom-tier/custom-tier-request.router.js';
 import { customPlanQuoteRouter, adminCustomPlanPriceRouter, adminCustomPlanQuoteRouter } from './modules/custom-plan-quote/custom-plan-quote.router.js';
+import {
+  customPlanInvoiceRouter,
+  adminCustomPlanBillingSettingsRouter,
+  adminCustomPlanInvoiceRouter,
+  adminTenantCustomPlanInvoiceRouter,
+} from './modules/custom-plan-invoice/custom-plan-invoice.router.js';
 import { eventTemplateRouter, eventGrantRouter } from './modules/event-grant/event-grant.router.js';
 import { assertSmsProviderConfigValid } from './shared/messaging/sms-provider.js';
 import { assertShareUrlConfigValid } from './shared/utils/share-url.util.js';
@@ -446,6 +452,10 @@ app.use('/api/admin/storage', storageAdminRouter);
 //  /api/custom-plan-quotes                   — a tenant's quotes: accept and pay, decline (Ticket 22)
 //  /api/admin/custom-plan-prices             — the custom plan price list (Ticket 22)
 //  /api/admin/custom-plan-quotes             — the calculator, sending and withdrawing quotes (Ticket 22)
+//  /api/custom-plan-invoices                 — a tenant's invoices, and the pay link (Ticket 22, Round 3)
+//  /api/admin/custom-plan-billing-settings   — the issuer's details and the grace days (Round 3)
+//  /api/admin/custom-plan-invoices           — every invoice, void (Round 3)
+//  /api/admin/tenants/:tenantId/custom-plan-invoices — Send invoice (Round 3)
 //  /api/admin/event-templates                — event templates (internal organisation)
 //  /api/admin/event-grants                   — granting a template to tenants
 //  Super admin routes give anyone else the global 404.
@@ -466,6 +476,11 @@ app.use('/api/admin/custom-tier-requests', adminCustomTierRequestRouter);
 app.use('/api/custom-plan-quotes', customPlanQuoteRouter);
 app.use('/api/admin/custom-plan-prices', adminCustomPlanPriceRouter);
 app.use('/api/admin/custom-plan-quotes', adminCustomPlanQuoteRouter);
+// Round 3: monthly invoices, the pay link, the billing settings.
+app.use('/api/custom-plan-invoices', customPlanInvoiceRouter);
+app.use('/api/admin/custom-plan-billing-settings', adminCustomPlanBillingSettingsRouter);
+app.use('/api/admin/custom-plan-invoices', adminCustomPlanInvoiceRouter);
+app.use('/api/admin/tenants/:tenantId/custom-plan-invoices', adminTenantCustomPlanInvoiceRouter);
 app.use('/api/admin/event-templates', eventTemplateRouter);
 app.use('/api/admin/event-grants', eventGrantRouter);
 // Starter designs, made and published by the super admin (global 404 for anyone else).

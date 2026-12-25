@@ -115,6 +115,15 @@ export const QUOTE_EVENT_ACTIONS = {
   PAYMENT_NOT_GRANTED: 'PAYMENT_NOT_GRANTED',
   // A full refund or a lost chargeback of its payment.
   PAYMENT_TAKEN_BACK: 'PAYMENT_TAKEN_BACK',
+  // Round 3: the monthly invoices of the quote's custom tier (details: the
+  // invoice's id and number). Sent, issued as paid (the first month),
+  // paid (extended or restored), voided; the grace period and the fall-back.
+  INVOICE_SENT: 'INVOICE_SENT',
+  INVOICE_ISSUED_PAID: 'INVOICE_ISSUED_PAID',
+  INVOICE_PAID: 'INVOICE_PAID',
+  INVOICE_VOIDED: 'INVOICE_VOIDED',
+  GRACE_STARTED: 'GRACE_STARTED',
+  FELL_BACK: 'FELL_BACK',
 } as const;
 
 export const CUSTOM_PLAN_QUOTE_CODES = {
