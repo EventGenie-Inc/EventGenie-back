@@ -29,6 +29,9 @@ export const buildCustomTierRequestEmail = (input: {
   contactName: string;
   contactEmail: string;
   contactPhone: string | null;
+  // Ticket 22: what was ticked and asked for, as labels ("Seats: 5").
+  features?: string[];
+  limits?: string[];
 }): OutgoingEmail | null => {
   // To the admin addresses (ADMIN_EMAIL, ADMIN_CC_EMAILS in CC); null when
   // none is set (Round 7b, ticket 17).
@@ -51,6 +54,8 @@ export const buildCustomTierRequestEmail = (input: {
               `Guests: ${input.expectedGuests ?? 'not given'}`,
             ],
           },
+          ...(input.features?.length ? [{ heading: 'Features ticked', lines: input.features }] : []),
+          ...(input.limits?.length ? [{ heading: 'Limits wanted', lines: input.limits }] : []),
           {
             heading: 'Contact',
             lines: [input.contactName, input.contactEmail, ...(input.contactPhone ? [input.contactPhone] : [])],

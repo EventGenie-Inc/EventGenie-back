@@ -4,6 +4,7 @@ import { type AmountCheck } from '../../shared/payments/paystack-payload.util.js
 import { paymentLedgerRepository } from '../payment-ledger/payment-ledger.repository.js';
 import { paymentAlertService } from '../payment-alert/payment-alert.service.js';
 import { type WebhookContext } from '../payment-webhook/payment-webhook.types.js';
+import { type PaymentAlertInput } from '../payment-alert/payment-alert.types.js';
 import { paymentReconciliationRepository } from './payment-reconciliation.repository.js';
 
 export const formatRand = (cents: number | null | undefined, currency = 'ZAR'): string =>
@@ -17,7 +18,12 @@ export const formatRand = (cents: number | null | undefined, currency = 'ZAR'): 
 // and the daily reconciliation.
 export const isTicketLoss = (actualFeeCents: number, transactionChargeCents: number): boolean => actualFeeCents > transactionChargeCents;
 
-export type PaymentProduct = 'SUBSCRIPTION' | 'EVENT_PASS' | 'SMS_BUNDLE' | 'TICKET' | 'CREDITS' | 'ONCE_OFF';
+export type PaymentProduct = 'SUBSCRIPTION' | 'EVENT_PASS' | 'SMS_BUNDLE' | 'TICKET' | 'CREDITS' | 'ONCE_OFF' | 'CUSTOM_PLAN';
+
+// A product's own wording for the refund alert (Ticket 22, Round 1: a
+// custom plan quote names the organisation and the quote); the alert's kind
+// stays the caller's own (REFUND or DUPLICATE_PAYMENT).
+export type PaymentAlertOverride = Pick<PaymentAlertInput, 'subject' | 'lines' | 'facts'>;
 
 export const PRODUCT_LABEL: Record<PaymentProduct, string> = {
   SUBSCRIPTION: 'subscription',
@@ -28,6 +34,8 @@ export const PRODUCT_LABEL: Record<PaymentProduct, string> = {
   CREDITS: 'credits',
   // Ticket 14, Round 8: a once-off plan (OnceOffPurchase).
   ONCE_OFF: 'once-off plan',
+  // Ticket 22: a custom plan quote's month (CustomPlanQuotePayment).
+  CUSTOM_PLAN: 'custom plan',
 };
 
 // ─────────────────────────────────────────
@@ -136,6 +144,8 @@ export const recordDuplicatePayment = async (
     occurredAt?: Date;
     // The earlier payment this one duplicates.
     duplicates: { reference: string | null; relatedId: string | null; description: string };
+    // Replaces the generic alert's wording (still one alert, after commit).
+    alert?: PaymentAlertOverride;
   }
 ): Promise<void> => {
   await paymentLedgerRepository.create(
@@ -173,7 +183,7 @@ export const recordDuplicatePayment = async (
     ctx.tx
   );
   ctx.after(async () => {
-    await paymentAlertService.send({
+    await paymentAlertService.send(input.alert ? { kind: 'DUPLICATE_PAYMENT', ...input.alert } : {
       kind: 'DUPLICATE_PAYMENT',
       subject: `Duplicate payment: the ${PRODUCT_LABEL[input.product]} was paid for twice`,
       lines: [
@@ -216,6 +226,8 @@ export const recordUngrantedPayment = async (
     occurredAt?: Date;
     // Why it could not be granted, for the super admin.
     reason: string;
+    // Replaces the generic alert's wording (still one alert, after commit).
+    alert?: PaymentAlertOverride;
   }
 ): Promise<void> => {
   await paymentLedgerRepository.create(
@@ -259,7 +271,7 @@ export const recordUngrantedPayment = async (
     ctx.tx
   );
   ctx.after(async () => {
-    await paymentAlertService.send({
+    await paymentAlertService.send(input.alert ? { kind: 'REFUND', ...input.alert } : {
       kind: 'REFUND',
       subject: `A ${PRODUCT_LABEL[input.product]} was paid for but could not be granted`,
       lines: [

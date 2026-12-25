@@ -8,6 +8,7 @@ import { isCustomTierCurrent, PLAN_LIMIT_KEYS, PLAN_SWITCH_KEYS } from '../subsc
 import { adminAuditService } from '../admin-audit/admin-audit.service.js';
 import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
 import { parseTicketCommissionBps } from '../../shared/payments/ticket-commission.util.js';
+import { PLAN_SWITCH_LABELS } from '../subscription-tier-config/plan-setting-catalogue.util.js';
 import { customTierRepository } from './custom-tier.repository.js';
 import { subscriptionService } from '../subscription/subscription.service.js';
 import { parsePreviewMaxSeats, seatLockoutService } from '../user/seat-lockout.service.js';
@@ -35,22 +36,8 @@ import {
 const NAME_MAX_LENGTH = 60;
 const DESCRIPTION_MAX_LENGTH = 300;
 
-const SWITCH_LABELS: Record<(typeof PLAN_SWITCH_KEYS)[number], string> = {
-  emailEnabled: 'Email',
-  smsEnabled: 'SMS',
-  vendorMarketplace: 'Vendor marketplace',
-  memoryHubEnabled: 'Memory Hub',
-  guestExportEnabled: 'Guest list export',
-  publicEventsEnabled: 'Public events',
-  paidTicketingEnabled: 'Paid ticketing',
-  customRsvpFieldsEnabled: 'Additional fields',
-  qrCheckInEnabled: 'QR check-in',
-  invitationDesignsEnabled: 'Invitation designs',
-  eventCalendarEnabled: 'Events calendar',
-  publicEventsOnWebsite: "Events on e-velope's website",
-  publicVendorListing: "Vendors on e-velope's website",
-  vendorPublicPage: 'Vendor public page',
-};
+// The switches' labels: the plan settings catalogue's (Ticket 22).
+const SWITCH_LABELS = PLAN_SWITCH_LABELS;
 
 // The checked settings of a create or edit: only what was sent.
 const parseSettings = async (body: CustomTierInput, { creating, id }: { creating: boolean; id?: string }) => {

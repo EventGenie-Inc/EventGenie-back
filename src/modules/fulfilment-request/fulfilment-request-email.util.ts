@@ -22,6 +22,8 @@ const KIND_LABEL = {
   PLAN_UPGRADE: 'Plan upgrade',
   // Ticket 14, Round 8.
   ONCE_OFF: 'Once-off plan',
+  // Ticket 22.
+  CUSTOM_PLAN: 'Custom plan',
 } as const;
 
 export const buildFulfilmentRequestEmail = (input: {

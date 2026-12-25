@@ -339,6 +339,10 @@ enum LedgerEntryType {
   ONCE_OFF_PURCHASE_INITIATED
   ONCE_OFF_PURCHASE_SUCCEEDED
   ONCE_OFF_PURCHASE_FAILED
+  // Ticket 22: a custom plan quote's first month (CustomPlanQuotePayment).
+  CUSTOM_PLAN_PAYMENT_INITIATED
+  CUSTOM_PLAN_PAYMENT_SUCCEEDED
+  CUSTOM_PLAN_PAYMENT_FAILED
 }
 
 // ─────────────────────────────────────────
@@ -534,6 +538,7 @@ model Tenant {
   eventFeedback           EventFeedback[]
   storedFiles             StoredFile[]
   customTierRequests      CustomTierRequest[]
+  customPlanQuotes        CustomPlanQuote[]
   eventGrantRecipients    EventGrantRecipient[]
   payoutAccountChanges PayoutAccountChange[]
   // Ticket 9, Round B: the organisation's acceptances of the Ticketing
@@ -2125,6 +2130,8 @@ enum FulfilmentRequestKind {
   PLAN_UPGRADE
   // Round 8: a once-off plan bought (new, extended or replaced).
   ONCE_OFF
+  // Ticket 22: a custom plan quote's month paid.
+  CUSTOM_PLAN
 }
 
 // Ticket 14, Round 7b: a record, kept for good, of every credit purchase and
@@ -2141,6 +2148,8 @@ model FulfilmentRequest {
   creditPurchaseId String?                 @unique
   // Round 8: a once-off's (`once-off:<purchaseId>`).
   onceOffPurchaseId String?                @unique
+  // Ticket 22: a custom plan quote's payment (`custom-plan:<paymentId>`).
+  customPlanPaymentId String?              @unique
   // Who bought (a credit purchase's buyer; who started the subscribe or
   // upgrade, when known).
   boughtById       String?
@@ -2771,6 +2780,12 @@ model CustomTierRequest {
   contactName       String
   contactEmail      String
   contactPhone      String?
+  // Ticket 22: the plan settings ticked (PLAN_SWITCH_KEYS of
+  // effective-plan.util.ts) and the limits wanted ({ key: a whole number,
+  // or null for unlimited }, PLAN_LIMIT_KEYS). Older requests: none ticked
+  // ([]) and none asked (null).
+  wantedFeatures    String[]                @default([])
+  wantedLimits      Json?
   status            CustomTierRequestStatus @default(NEW)
   // The super admin's latest reply, as emailed.
   adminNote         String?
@@ -2778,8 +2793,151 @@ model CustomTierRequest {
   createdAt         DateTime                @default(now())
   updatedAt         DateTime                @updatedAt
 
+  quotes CustomPlanQuote[]
+
   @@index([tenantId, createdAt])
   @@index([status, createdAt])
+}
+
+// ─────────────────────────────────────────
+//  CUSTOM PLAN QUOTES (Ticket 22, Round 1; custom-plan-quote module)
+//
+//  The super admin's price list (CustomPlanPrice), a quote priced from a
+//  request or from scratch (CustomPlanQuote, numbered EVL-Q-YYYY-NNNN from
+//  DocumentNumberCounter), its history (CustomPlanQuoteEvent) and its
+//  payments (CustomPlanQuotePayment, a Paystack one-time checkout for the
+//  first month). Plain ZAR cents: MashWare (Pty) Ltd is not VAT-registered,
+//  so there is no VAT anywhere.
+// ─────────────────────────────────────────
+
+enum CustomPlanPriceKind {
+  FEATURE
+  LIMIT
+}
+
+// One price per plan setting. FEATURE: a switch, unitCents a month. LIMIT:
+// unitCents a month per unitSize of the limit (per 1 seat, per 100 SMS, per
+// 1 GB as 1073741824 bytes). A setting with no row is unpriced: R0 in the
+// calculator, flagged.
+model CustomPlanPrice {
+  key         String              @id
+  kind        CustomPlanPriceKind
+  unitCents   Int
+  unitSize    Int                 @default(1)
+  updatedAt   DateTime            @updatedAt
+  updatedById String?
+}
+
+// Gap-free numbering: one row per scope and year ("QUOTE:2026"), its last
+// number taken. Incremented in the transaction that uses the number, under
+// the row's lock, so a rolled-back transaction gives its number back and
+// two at once never share one. Round 3's invoices take their own scope.
+model DocumentNumberCounter {
+  scope     String   @id
+  lastValue Int
+  updatedAt DateTime @default(now())
+}
+
+enum CustomPlanQuoteStatus {
+  SENT
+  ACCEPTED
+  PAID
+  EXPIRED
+  WITHDRAWN
+  DECLINED
+}
+
+model CustomPlanQuote {
+  id               String                @id @default(cuid())
+  // EVL-Q-2026-0001
+  number           String                @unique
+  tenantId         String
+  tenant           Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  // The request it answers; null for one priced from scratch.
+  requestId        String?
+  request          CustomTierRequest?    @relation(fields: [requestId], references: [id], onDelete: SetNull)
+  status           CustomPlanQuoteStatus @default(SENT)
+  // [{ kind, key, label, quantity, unitSize, unitCents, units, amountCents, flag }]
+  lineItems        Json
+  subtotalCents    Int
+  // The monthly price asked: the subtotal, or the super admin's own figure
+  // with a reason (adjustmentReason).
+  finalCents       Int
+  adjustmentReason String?
+  currency         String                @default("ZAR")
+  // Every plan setting the custom tier gets when paid (limits and switches).
+  planSettings     Json
+  validUntil       DateTime
+  sentAt           DateTime              @default(now())
+  sentById         String
+  acceptedAt       DateTime?
+  acceptedById     String?
+  paidAt           DateTime?
+  declinedAt       DateTime?
+  declinedById     String?
+  declineReason    String?
+  withdrawnAt      DateTime?
+  withdrawnById    String?
+  withdrawReason   String?
+  expiredAt        DateTime?
+  // The quote that replaced this one (WITHDRAWN by it).
+  replacedById     String?
+  // The custom tier its payment created.
+  customTierId     String?
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+
+  events   CustomPlanQuoteEvent[]
+  payments CustomPlanQuotePayment[]
+
+  @@index([tenantId, createdAt])
+  @@index([status, validUntil])
+  @@index([requestId])
+}
+
+// A quote's history, kept for good: every state change and payment, who
+// (null for the system: an expiry, a payment Paystack confirmed), and what
+// changed.
+model CustomPlanQuoteEvent {
+  id          String                 @id @default(cuid())
+  quoteId     String
+  quote       CustomPlanQuote        @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  tenantId    String
+  fromStatus  CustomPlanQuoteStatus?
+  toStatus    CustomPlanQuoteStatus?
+  action      String
+  actorUserId String?
+  details     Json
+  createdAt   DateTime               @default(now())
+
+  @@index([quoteId, createdAt])
+}
+
+// A payment for a quote's first month (Round 3's invoices pay the months
+// after). Like OnceOffPurchase: one Paystack one-time checkout each.
+model CustomPlanQuotePayment {
+  id                    String               @id @default(cuid())
+  quoteId               String
+  quote                 CustomPlanQuote      @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  tenantId              String
+  createdById           String?
+  amountCents           Int
+  currency              String               @default("ZAR")
+  paymentRef            String?              @unique
+  paystackTransactionId String?
+  authorizationUrl      String?
+  status                PaymentAttemptStatus @default(PENDING)
+  purchasedAt           DateTime             @default(now())
+  confirmedAt           DateTime?
+  // Set when paid: the month it bought, whether it came after the quote's
+  // valid-until (honoured all the same), and the custom tier it created.
+  periodStart           DateTime?
+  periodEnd             DateTime?
+  paidAfterExpiry       Boolean              @default(false)
+  customTierId          String?
+
+  @@index([quoteId, status])
+  @@index([tenantId, status, purchasedAt])
 }
 
 // ─────────────────────────────────────────

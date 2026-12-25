@@ -14,6 +14,7 @@ import { paymentReconciliationService, utcDay } from './payment-reconciliation.s
 import { seatLockoutService } from '../user/seat-lockout.service.js';
 import { creditPurchaseService } from '../credit-purchase/credit-purchase.service.js';
 import { onceOffService } from '../once-off/once-off.service.js';
+import { customPlanQuotePaymentService } from '../custom-plan-quote/custom-plan-quote-payment.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const PAYMENT_MAINTENANCE_INTERVAL_MS = 60 * 60 * 1000;
@@ -134,6 +135,21 @@ export const paymentMaintenanceService = {
         confirmed++;
       } else if (verdict === 'not_paid') {
         await onceOffService.markStaleFailed(purchase, status ?? null);
+        failed++;
+      } else {
+        skipped++;
+      }
+    }
+
+    // Custom plan quotes (Ticket 22): the same.
+    for (const payment of await customPlanQuotePaymentService.findStalePending(before, options.tenantIds)) {
+      if (!payment.paymentRef) continue;
+      const { verdict, raw, status } = await verdictFor(payment.paymentRef);
+      if (verdict === 'paid' && raw) {
+        await withPaymentContext('sweep', raw, (ctx) => customPlanQuotePaymentService.confirmWithinTransaction(ctx, payment.paymentRef!));
+        confirmed++;
+      } else if (verdict === 'not_paid') {
+        await customPlanQuotePaymentService.markStaleFailed(payment, status ?? null);
         failed++;
       } else {
         skipped++;

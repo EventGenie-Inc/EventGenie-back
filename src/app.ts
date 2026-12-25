@@ -83,6 +83,7 @@ import creditPurchaseRouter from './modules/credit-purchase/credit-purchase.rout
 import creditPriceSettingsRouter from './modules/credit-purchase/credit-price-settings.router.js';
 import onceOffRouter from './modules/once-off/once-off.router.js';
 import { customTierRequestRouter, adminCustomTierRequestRouter } from './modules/custom-tier/custom-tier-request.router.js';
+import { customPlanQuoteRouter, adminCustomPlanPriceRouter, adminCustomPlanQuoteRouter } from './modules/custom-plan-quote/custom-plan-quote.router.js';
 import { eventTemplateRouter, eventGrantRouter } from './modules/event-grant/event-grant.router.js';
 import { assertSmsProviderConfigValid } from './shared/messaging/sms-provider.js';
 import { assertShareUrlConfigValid } from './shared/utils/share-url.util.js';
@@ -442,6 +443,9 @@ app.use('/api/admin/storage', storageAdminRouter);
 //  Behind customTiers:
 //  /api/custom-tier-requests                 — a tenant asks for a custom tier
 //  /api/admin/custom-tier-requests           — the super admin's list and replies
+//  /api/custom-plan-quotes                   — a tenant's quotes: accept and pay, decline (Ticket 22)
+//  /api/admin/custom-plan-prices             — the custom plan price list (Ticket 22)
+//  /api/admin/custom-plan-quotes             — the calculator, sending and withdrawing quotes (Ticket 22)
 //  /api/admin/event-templates                — event templates (internal organisation)
 //  /api/admin/event-grants                   — granting a template to tenants
 //  Super admin routes give anyone else the global 404.
@@ -458,6 +462,10 @@ app.use('/api/admin/tenants/:tenantId/ticketing-controls', ticketingControlRoute
 app.use('/api/admin/audit-log', auditLogRouter);
 app.use('/api/custom-tier-requests', customTierRequestRouter);
 app.use('/api/admin/custom-tier-requests', adminCustomTierRequestRouter);
+// Ticket 22: custom plan quotes, their price list, accept and pay.
+app.use('/api/custom-plan-quotes', customPlanQuoteRouter);
+app.use('/api/admin/custom-plan-prices', adminCustomPlanPriceRouter);
+app.use('/api/admin/custom-plan-quotes', adminCustomPlanQuoteRouter);
 app.use('/api/admin/event-templates', eventTemplateRouter);
 app.use('/api/admin/event-grants', eventGrantRouter);
 // Starter designs, made and published by the super admin (global 404 for anyone else).

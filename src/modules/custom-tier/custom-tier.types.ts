@@ -1,4 +1,5 @@
 import { type CustomTier, type CustomTierRequestStatus } from '@prisma/client';
+import { type PlanLimitKey } from '../subscription-tier-config/effective-plan.util.js';
 
 // ─────────────────────────────────────────
 //  CUSTOM TIERS (STEERING "Custom tiers")
@@ -106,6 +107,12 @@ export interface CustomTierRequestInput {
   // ISO 3166 two-letter code for a number written without a country code;
   // South Africa when left out (the shared phone rules).
   contactPhoneCountry?: unknown;
+  // Ticket 22: the plan settings ticked, switch keys from GET
+  // /api/custom-tier-requests/options (left out: none), and the limits
+  // wanted, { key: a whole number of 0 or more, or null for unlimited }
+  // (left out: none asked).
+  features?: unknown;
+  limits?: unknown;
 }
 
 export interface CustomTierRequestUpdateInput {
@@ -119,7 +126,14 @@ export const CUSTOM_TIER_REQUEST_ERROR_CODES = {
   NOT_FOUND: 'CUSTOM_TIER_REQUEST_NOT_FOUND',
   STATUS_INVALID: 'CUSTOM_TIER_REQUEST_STATUS_INVALID',
   NOTHING_TO_UPDATE: 'CUSTOM_TIER_REQUEST_NOTHING_TO_UPDATE',
+  // Ticket 22: a ticked feature or a limit that isn't a plan setting on offer,
+  // or the wrong shape.
+  FEATURES_INVALID: 'CUSTOM_TIER_REQUEST_FEATURES_INVALID',
+  LIMITS_INVALID: 'CUSTOM_TIER_REQUEST_LIMITS_INVALID',
 } as const;
+
+// Ticket 22: the limits wanted, as stored (CustomTierRequest.wantedLimits).
+export type WantedLimits = Partial<Record<PlanLimitKey, number | null>>;
 
 export const NEEDS_MAX_LENGTH = 2000;
 export const NOTE_MAX_LENGTH = 1000;

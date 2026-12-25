@@ -93,8 +93,9 @@ type FeatureSettingKey =
   | 'maxSeats'
   | 'announcementsPerPeriod';
 
-// Which feature flag each optional setting belongs to.
-const SETTING_FEATURE: Record<FeatureSettingKey, FeatureName> = {
+// Which feature flag each optional setting belongs to (also the plan
+// settings catalogue's, plan-setting-catalogue.util.ts).
+export const SETTING_FEATURE: Record<FeatureSettingKey, FeatureName> = {
   maxSmsPerMonth: 'sms',
   smsEnabled: 'sms',
   maxVendorSpaces: 'vendors',

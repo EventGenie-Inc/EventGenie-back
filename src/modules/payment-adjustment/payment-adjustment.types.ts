@@ -42,6 +42,11 @@ export type TakeBackEffect =
   | 'ONCE_OFF_ENDED'
   | 'ONCE_OFF_SHORTENED'
   | 'ONCE_OFF_NOT_CURRENT'
+  // A custom plan quote's payment (Ticket 22). ENDED: the custom tier it made
+  // was the one in force and has stopped now. NOT_CURRENT: it had already
+  // ended or been replaced.
+  | 'CUSTOM_PLAN_ENDED'
+  | 'CUSTOM_PLAN_NOT_CURRENT'
   | 'PARTIAL_RECORDED_ONLY';
 
 export interface TakeBackResult {
