@@ -7,6 +7,9 @@ import { vendorCategoryList } from '../vendor/vendor-categories.js';
 import { listPublicEvents } from '../public-website/public-events.service.js';
 import { parsePublicEventQuery, parsePublicProfileLocation, parsePublicVendorQuery } from '../public-website/public-query.util.js';
 import { cachedPublicAnswer, publicCacheKey, setPublicCacheHeaders } from '../public-website/public-cache.util.js';
+import { recordAction, recordAppearances } from '../analytics/analytics-recorder.js';
+import { trackGuard } from '../analytics/analytics-track.middleware.js';
+import { parseTrack, resolvePublicSubject } from '../analytics/analytics-track.service.js';
 import { publicPageBody, vendorPageService, VENDOR_PAGE_ERROR_CODES, VENDOR_PAGE_UNAVAILABLE_MESSAGE } from '../vendor-page/vendor-page.service.js';
 
 // ─────────────────────────────────────────
@@ -15,8 +18,9 @@ import { publicPageBody, vendorPageService, VENDOR_PAGE_ERROR_CODES, VENDOR_PAGE
 //  What e-velope's public website reads, with a publishable key (the
 //  X-Api-Key header) and never a sign-in. Off (publicWebsite): 404 for
 //  every caller, before any key is looked at. Every route is behind the
-//  key gate (api-key.middleware.ts) and only reads. The full description,
-//  for integrators: docs/public-api.md.
+//  key gate (api-key.middleware.ts) and only reads, but /track, which has
+//  its own (analytics-track.middleware.ts). The full description, for
+//  integrators: docs/public-api.md.
 //
 //  GET /public/v1/ping           proves a key works from where it's called
 //  GET /public/v1/events         upcoming events (publicEvents)
@@ -24,6 +28,10 @@ import { publicPageBody, vendorPageService, VENDOR_PAGE_ERROR_CODES, VENDOR_PAGE
 //  GET /public/v1/vendors/:id    one vendor's public profile (vendors)
 //  GET /public/v1/categories     the vendor service categories (vendors)
 //  GET /public/v1/vendor-pages/:slug   a vendor's public page (vendors; Ticket 21)
+//  POST /public/v1/track         a view or a click, counted (Round 5)
+//
+//  /events and /vendors count an appearance for each item they send, an
+//  answer from the cache included (analytics-recorder.ts).
 //
 //  Each answer is public data through an explicit allowlist (STEERING
 //  "Guest-facing responses"): the events by public-events.service.ts, the
@@ -37,7 +45,20 @@ import { publicPageBody, vendorPageService, VENDOR_PAGE_ERROR_CODES, VENDOR_PAGE
 // ─────────────────────────────────────────
 
 const router = Router();
-router.use(requireFeature('publicWebsite'), ...publicApiGuard);
+router.use(requireFeature('publicWebsite'));
+
+// { subjectType, subjectId, metric, source }: what a browser saw and the
+// server didn't (analytics-track.service.ts). 204 whether it was counted or
+// left out (a bot, a repeat), so the answer says nothing about the visitor.
+router.post('/track', ...trackGuard, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const input = parseTrack(req.body);
+    recordAction(req, await resolvePublicSubject(input), input.metric, input.source);
+    res.set('Cache-Control', 'no-store').status(204).end();
+  } catch (err) { next(err); }
+});
+
+router.use(...publicApiGuard);
 
 router.get('/ping', (_req: Request, res: Response) => {
   res.set('Cache-Control', 'no-store');
@@ -48,6 +69,7 @@ router.get('/events', requireFeature('publicEvents'), async (req: Request, res: 
   try {
     const query = parsePublicEventQuery(req.query);
     const result = await cachedPublicAnswer(publicCacheKey('events', query), () => listPublicEvents(query));
+    recordAppearances(req, 'EVENT', result.items, 'WEBSITE');
     setPublicCacheHeaders(res);
     res.status(200).json({ status: 'ok', data: result.items, page: result.page });
   } catch (err) { next(err); }
@@ -57,6 +79,7 @@ router.get('/vendors', requireFeature('vendors'), async (req: Request, res: Resp
   try {
     const query = parsePublicVendorQuery(req.query);
     const result = await cachedPublicAnswer(publicCacheKey('vendors', query), () => discoverVendors(query, { audience: 'WEBSITE' }));
+    recordAppearances(req, 'VENDOR', result.items, 'WEBSITE');
     setPublicCacheHeaders(res);
     res.status(200).json({ status: 'ok', data: result.items, page: result.page });
   } catch (err) { next(err); }

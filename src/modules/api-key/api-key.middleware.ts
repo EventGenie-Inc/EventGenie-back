@@ -63,7 +63,7 @@ export const requireApiKey = async (req: Request, _res: Response, next: NextFunc
   }
 };
 
-const rateLimited = (_req: Request, res: Response): void => {
+export const rateLimited = (_req: Request, res: Response): void => {
   res.status(429).json({ status: 'error', message: 'Too many requests. Please try again in a minute.', code: CODES.RATE_LIMITED });
 };
 

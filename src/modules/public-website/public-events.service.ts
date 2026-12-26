@@ -150,6 +150,28 @@ const plansAllow = async (tenants: Tenant[], now: Date): Promise<Set<string>> =>
   return new Set(allowed.filter((id): id is string => id !== null));
 };
 
+// ── One event, for the analytics beacon (analytics-track.service.ts) ──
+// Named by its id or its share token; its id, or null.
+const named = (idOrToken: string): Prisma.EventWhereInput => ({ OR: [{ id: idOrToken }, { shareToken: idOrToken }] });
+
+// Whether it is on the website right now, by exactly the listing's rule.
+export const findListedEvent = async (idOrToken: string, now: Date = new Date()): Promise<string | null> => {
+  if (!isFeatureEnabled('publicWebsite') || !isFeatureEnabled('publicEvents')) return null;
+  const event = await prisma.event.findFirst({ where: { AND: [listedWhere(now, null), named(idOrToken)] }, select: { id: true, tenant: true } });
+  return event && (await plansAllow([event.tenant], now)).has(event.tenant.id) ? event.id : null;
+};
+
+// Whether its public page opens (event-public.service.ts: PUBLIC, not
+// archived) for a published event, on the website or not.
+export const findEventWithPublicPage = async (idOrToken: string): Promise<string | null> => {
+  if (!isFeatureEnabled('publicEvents')) return null;
+  const event = await prisma.event.findFirst({
+    where: { ...named(idOrToken), visibility: 'PUBLIC', status: 'PUBLISHED', isArchived: false, shareToken: { not: null } },
+    select: { id: true },
+  });
+  return event?.id ?? null;
+};
+
 const formatOf = (days: ListedDay[]): PublicEventFormat => {
   const online = days.filter(isOnline).length;
   return online === 0 ? 'IN_PERSON' : online === days.length ? 'ONLINE' : 'MIXED';

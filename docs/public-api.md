@@ -1,9 +1,10 @@
 # e-velope public API (v1)
 
-The public API gives read-only access to e-velope's public data: upcoming
+The public API gives read access to e-velope's public data: upcoming
 events that organisers have chosen to show on e-velope's website, and the
 vendors listed there. It is what e-velope's own website uses. Every route
-answers with public data only.
+answers with public data only. One route, [`POST /track`](#post-track), counts
+a view or a click.
 
 Base URLs:
 
@@ -52,7 +53,8 @@ left of it.
 
 ## Requests and answers
 
-Every route is a `GET`. Parameters go in the query string. Answers are JSON:
+Every route is a `GET`, but [`POST /track`](#post-track). Parameters go in the
+query string. Answers are JSON:
 
 ```json
 { "status": "ok", "data": … }
@@ -89,6 +91,8 @@ as they are, without converting them to a time zone.
 | 404 | (none), message `Route not found` | The route doesn't exist, or the feature is switched off on this environment. |
 | 404 | `PUBLIC_VENDOR_NOT_FOUND` | The vendor doesn't exist or isn't shown on the website. |
 | 404 | `VENDOR_PAGE_UNAVAILABLE`, message `This site is currently unavailable.` | No vendor page is available under that name, for any reason. |
+| 400 | `TRACK_INVALID` | A beacon's body can't be read. The message says which field. |
+| 404 | `TRACK_SUBJECT_NOT_FOUND` | A beacon names an event or vendor that isn't public there. |
 | 429 | `API_KEY_RATE_LIMITED` | A rate limit was reached. Try again in a minute. |
 
 ### Caching and how fresh answers are
@@ -366,6 +370,57 @@ Show that message as it is. Nothing is deleted when a page becomes
 unavailable: it comes back as it was once the vendor's plan or switch
 allows it again. Like every read, an answer may be up to about 2 minutes
 old (see Caching).
+
+### `POST /track`
+
+Counts one view or click, so organisers and vendors can see what their
+listing brings them. Send it from the visitor's browser when the page opens
+or the link is clicked. e-velope keeps daily totals only: nothing about the
+visitor is stored, no cookie is set, and no visitor id is sent or made.
+
+```json
+{ "subjectType": "VENDOR", "subjectId": "cmx9…", "metric": "CLICK_WEBSITE", "source": "WEBSITE" }
+```
+
+| Field | For an event | For a vendor |
+|---|---|---|
+| `subjectType` | `EVENT` | `VENDOR` |
+| `subjectId` | Its `id`, or the token in its page's address | Its `id` |
+| `metric` | `VIEW`, `CLICK_REGISTER`, `CLICK_TICKETS` | `VIEW`, `CLICK_WEBSITE` |
+| `source`, where it happened | `WEBSITE`, `EVENT_PAGE` | `WEBSITE` (its profile there), `VENDOR_PAGE` (its `/v/` page), `APP_DISCOVERY` |
+
+The answer is `204` with no body, also when nothing was counted: known bots
+and repeats are left out quietly. A repeat is the same visitor address
+doing the same thing to the same event or vendor within 10 minutes, whatever
+the source.
+
+**Don't report** an event or vendor appearing in a list, or a share link
+(`/e/…`, `/v/…` on the share host) being opened: the server counts those
+itself.
+
+**Who may send it.** With an `X-Api-Key`, the same rules as every other
+route. e-velope's own sites may leave the key out; their `Origin` is
+checked instead. The limit is 120 a minute from one IP address, apart from
+the 60 for reads; with a key, beacons count towards the key's own limit.
+
+**Refused:** `400 TRACK_INVALID` for a field or a combination not in the
+table; `404 TRACK_SUBJECT_NOT_FOUND` when the event or vendor doesn't exist
+or isn't public at that `source` (not listed on the website, its page not
+live), whatever the reason. The answer to that may be up to a minute old.
+
+Use `fetch` with `keepalive`, so a click that leaves the page is still sent,
+and ignore the result:
+
+```js
+fetch(`${base}/track`, {
+  method: 'POST',
+  keepalive: true,
+  headers: { 'Content-Type': 'application/json', 'X-Api-Key': key },
+  body: JSON.stringify({ subjectType, subjectId, metric, source }),
+}).catch(() => {});
+```
+
+(`navigator.sendBeacon` can't send the key.)
 
 ## Availability
 

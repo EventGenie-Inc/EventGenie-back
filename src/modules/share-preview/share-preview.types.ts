@@ -1,3 +1,5 @@
+import { type AnalyticsSubject } from '../analytics/analytics.types.js';
+
 export interface SharePreviewImage {
   url: string;
   type: 'image/jpeg' | 'image/png';
@@ -21,4 +23,8 @@ export interface SharePreview {
   // Whether the link named a live event (false: the default preview). Read
   // by the failed-lookup rate limiter only; never shown.
   found: boolean;
+  // The public event or vendor the link opens, counted as a view (Ticket 18,
+  // Round 5); never shown. None on the default preview, nor on a text's
+  // short link: a personal invitation isn't a public listing.
+  counts?: AnalyticsSubject;
 }

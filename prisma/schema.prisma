@@ -4401,3 +4401,61 @@ model ApiKey {
 
   @@index([createdAt])
 }
+
+// ─────────────────────────────────────────
+//  PUBLIC ANALYTICS (Ticket 18, Round 5; Levy, 26 Dec)
+//
+//  How often an event or a vendor was shown, opened and clicked through
+//  from, per South African day: counts only. NEVER anything about the
+//  visitor: no address, hash, cookie, user agent, account or time of day has
+//  a column here, and none may be added.
+//
+//  One row per subject, day, metric and source, added to in batches by
+//  analytics-buffer.ts and by nothing else. subjectId is an Event's or a
+//  VendorSpace's id, by subjectType, so it has no foreign key; tenantId is
+//  the subject's organisation, copied when the row is made (null: a vendor
+//  space with no organisation), so an organisation's range is one index
+//  read. Rows stay when an event or vendor is archived.
+// ─────────────────────────────────────────
+enum AnalyticsSubjectType {
+  EVENT
+  VENDOR
+}
+
+enum AnalyticsMetric {
+  // Shown in a list of results.
+  APPEARANCE
+  // Its page or profile opened.
+  VIEW
+  CLICK_WEBSITE
+  CLICK_REGISTER
+  CLICK_TICKETS
+}
+
+enum AnalyticsSource {
+  // e-velope's public website: its lists and a vendor's profile there.
+  WEBSITE
+  // A vendor's own public page (/v/<name>).
+  VENDOR_PAGE
+  // An event's public page (registration and tickets).
+  EVENT_PAGE
+  // A link on the share host (/e/<token>, /v/<name>).
+  SHARE_LINK
+  // Vendor discovery in the signed-in app.
+  APP_DISCOVERY
+}
+
+model AnalyticsDailyCount {
+  subjectType AnalyticsSubjectType
+  subjectId   String
+  // The South African calendar day.
+  date        DateTime             @db.Date
+  metric      AnalyticsMetric
+  source      AnalyticsSource
+  tenantId    String?
+  count       Int
+
+  @@id([subjectType, subjectId, date, metric, source])
+  @@index([tenantId, date])
+  @@index([date])
+}

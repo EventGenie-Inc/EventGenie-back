@@ -169,7 +169,15 @@ export const sharePreviewService = {
     const url = sharedUrl(`${PUBLIC_EVENT_LINK_PATH}/${encodeURIComponent(shareToken)}`, redirectTo);
     const event = isFeatureEnabled('publicEvents') ? await sharePreviewRepository.findEventByShareToken(shareToken) : null;
     if (!event || event.visibility !== 'PUBLIC' || !isPreviewable(event)) return fallbackPreview(url, redirectTo);
-    return { title: event.name, description: publicEventLine(event), image: imageFor(event), url, redirectTo, found: true };
+    return {
+      title: event.name,
+      description: publicEventLine(event),
+      image: imageFor(event),
+      url,
+      redirectTo,
+      found: true,
+      counts: { subjectType: 'EVENT', subjectId: event.id },
+    };
   },
 
   // GET /v/:name (a vendor's public page, Ticket 21). Available (by
@@ -195,6 +203,7 @@ export const sharePreviewService = {
       canonicalUrl: url,
       redirectTo: frontendVendorPageTarget(outcome.slug),
       found: true,
+      counts: { subjectType: 'VENDOR', subjectId: outcome.spaceId },
     };
   },
 

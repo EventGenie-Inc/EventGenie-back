@@ -316,6 +316,13 @@ export const vendorPageService = {
     if (raw !== live.slug) return { kind: 'MOVED', spaceId: space.id, slug: live.slug };
     return { kind: 'PAGE', spaceId: space.id, slug: live.slug, vendor: live.vendor };
   },
+
+  // Whether a space's page is live right now, by the same rule (the
+  // analytics beacon, Ticket 18).
+  isPageLive: async (spaceId: string): Promise<boolean> => {
+    const space = await prisma.vendorSpace.findUnique({ where: { id: spaceId }, select: PUBLIC_SPACE_SELECT });
+    return space !== null && (await findLivePage(space)) !== null;
+  },
 };
 
 // The page's public answer: the vendor's public profile with its area only
