@@ -29,7 +29,9 @@ import { publicPageBody, vendorPageService, VENDOR_PAGE_ERROR_CODES, VENDOR_PAGE
 //  "Guest-facing responses"): the events by public-events.service.ts, the
 //  vendors by the in-app discovery engine unchanged, with the WEBSITE
 //  audience (vendor-discovery.ts: the organisation's plan has
-//  publicVendorListing; never a platform-level vendor). Successful answers
+//  publicVendorListing; never a platform-level vendor), each with pageSlug
+//  on top: its public page's name while the page is live, by the same rule
+//  as /vendor-pages/:slug (livePageSlug), else null. Successful answers
 //  are cached for at most 60 seconds on the server and say
 //  Cache-Control: public, max-age=60 (public-cache.util.ts).
 // ─────────────────────────────────────────
