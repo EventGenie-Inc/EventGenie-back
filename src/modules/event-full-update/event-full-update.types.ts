@@ -13,8 +13,11 @@ import { type UpdateRsvpFieldDto } from '../rsvp-field/rsvp-field.types.js';
 //  endpoint (PUT /days/:id, /tickets/:id, /rsvp-fields/:id, /program/...).
 // ─────────────────────────────────────────
 
-// PUT /api/events/:id's own body.
-export type FullUpdateEventFields = UpdateEventDto;
+// PUT /api/events/:id's own body, plus the website switch (PUT
+// /api/events/:id/website's body and rules, event-switches.service.ts).
+export interface FullUpdateEventFields extends UpdateEventDto {
+  showOnWebsite?: boolean;
+}
 
 export interface FullUpdateDay extends UpdateEventDayDto {
   id?: string;
