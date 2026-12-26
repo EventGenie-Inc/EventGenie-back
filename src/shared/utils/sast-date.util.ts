@@ -27,3 +27,7 @@ export const formatSastDateTime = (date: Date): string => {
 // 'YYYY-MM-DD' read as that South African day: its last millisecond
 // (23:59:59.999 SAST, 21:59:59.999Z).
 export const endOfSastDay = (ymd: string): Date => new Date(new Date(`${ymd}T00:00:00Z`).getTime() + DAY_MS - 1 - SAST_OFFSET_MS);
+
+// The South African day a moment is in, 'YYYY-MM-DD': 22:00Z on 25 December
+// is already '2026-12-26'.
+export const sastDay = (date: Date): string => shifted(date).toISOString().slice(0, 10);

@@ -11,6 +11,7 @@ import {
   frontendVendorPageTarget,
   shareBaseUrl,
 } from '../../shared/utils/share-url.util.js';
+import { recordAction } from '../analytics/analytics-recorder.js';
 import { renderSharePreview } from './share-preview.html.js';
 import { sharePreviewService } from './share-preview.service.js';
 import { type SharePreview } from './share-preview.types.js';
@@ -31,6 +32,10 @@ import { type SharePreview } from './share-preview.types.js';
 //  guest); the rate-limited answer is never cached. A vendor page, a
 //  minute (VENDOR_PAGE_PREVIEW_CACHE_SECONDS), as the public API's reads,
 //  so a page switched off or a lapsed plan leaves previews as quickly.
+//
+//  A person opening an event's or a vendor's link is counted as a view
+//  (analytics-recorder.ts; Ticket 18, Round 5); the apps fetching its
+//  preview are known bots, and aren't.
 // ─────────────────────────────────────────
 
 const router = Router();
@@ -69,6 +74,7 @@ const handle =
     try {
       const preview = await lookup(value);
       res.locals['sharePreviewFound'] = preview.found;
+      if (preview.counts) recordAction(req, preview.counts, 'VIEW', 'SHARE_LINK');
       send(res, preview, 200, maxAge);
     } catch (err) {
       // Never the error itself: a database error's message can quote the

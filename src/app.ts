@@ -93,6 +93,7 @@ import {
 import { eventTemplateRouter, eventGrantRouter } from './modules/event-grant/event-grant.router.js';
 import { assertSmsProviderConfigValid } from './shared/messaging/sms-provider.js';
 import { assertShareUrlConfigValid } from './shared/utils/share-url.util.js';
+import { analyticsAdminRouter, analyticsRouter } from './modules/analytics/analytics.router.js';
 import sharePreviewRouter from './modules/share-preview/share-preview.router.js';
 
 // ─────────────────────────────────────────
@@ -490,13 +491,24 @@ app.use('/api/admin/invitation-starters', adminInvitationStarterRouter);
 app.use('/api/admin/api-keys', apiKeyAdminRouter);
 
 // ─────────────────────────────────────────
+//  PUBLIC ANALYTICS (Ticket 18, Round 5; publicWebsite)
+//  /api/analytics/{summary,events/:id,vendors/:id} — an organisation's own
+//  numbers, scoped by role; /api/admin/analytics — every organisation's
+//  (global 404 for anyone but a super admin). Counted by /public/v1, the
+//  share links and vendor discovery: src/modules/analytics/.
+// ─────────────────────────────────────────
+app.use('/api/analytics', analyticsRouter);
+app.use('/api/admin/analytics', analyticsAdminRouter);
+
+// ─────────────────────────────────────────
 //  THE PUBLIC API (Ticket 18; publicWebsite)
 //  /public/v1/* — e-velope's public website reads public data here with an
 //  API key (the X-Api-Key header), never by signing in. Every route is
 //  behind api-key.middleware.ts: a valid, unrevoked key, a publishable key
 //  only from its allowed origins, rate-limited per key. Browser calls also
 //  pass the CORS check above, so only e-velope's own sites reach it.
-//  Round 1 has only GET /public/v1/ping. Before the share links' root router.
+//  POST /public/v1/track (the analytics beacon) alone writes, and has its
+//  own gate. Before the share links' root router.
 // ─────────────────────────────────────────
 app.use('/public/v1', publicApiRouter);
 

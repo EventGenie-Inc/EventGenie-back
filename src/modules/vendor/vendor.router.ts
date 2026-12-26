@@ -15,6 +15,8 @@ import { HttpError } from '../../shared/errors/http-error.js';
 import { canAccessEvents } from '../../shared/utils/event-access.util.js';
 import { parseCoordinates, parseDiscoveryQuery } from './vendor-discovery-query.util.js';
 import { vendorCategoryList } from './vendor-categories.js';
+import { DEFAULT_PAGE_SIZE } from './vendor-discovery.js';
+import { recordAction, recordAppearances } from '../analytics/analytics-recorder.js';
 import { vendorPageService, type VendorPageActor } from '../vendor-page/vendor-page.service.js';
 
 const router = Router();
@@ -58,8 +60,17 @@ router.param('vendorSpaceId', requireVendorSpaceAccess);
 //  region, radius, page and pageSize. Each search answers
 //  { status, data: [listings], page: { page, pageSize, total } }; pageSize
 //  is null when no paging was asked for (every result). Registered before
-//  /:id, or Express would match "browse" as an :id.
+//  /:id, or Express would match "browse" as an :id. Each vendor
+//  shown is counted as an appearance (countShown), a profile as a view
+//  (source APP_DISCOVERY; Ticket 18, Round 5).
 // ─────────────────────────────────────────
+
+// The app shows DEFAULT_PAGE_SIZE vendors at a time (the frontend's
+// VENDOR_SEARCH_PAGE_SIZE), so an answer counts no more than its first that
+// many, however many were sent: a search without paging sends every one
+// (Levy, 26 Dec).
+const countShown = (req: Request, items: { id: string }[]): void =>
+  recordAppearances(req, 'VENDOR', items.slice(0, DEFAULT_PAGE_SIZE), 'APP_DISCOVERY');
 
 const searcherOf = (req: Request) => {
   const { user } = req as AuthenticatedRequest;
@@ -92,6 +103,7 @@ router.get('/nearby', requireEventAdminOrVendor, async (req: Request, res: Respo
       if (!canAccessEvents(auth.user.role)) throw new HttpError(403, 'You do not have permission to access this resource');
       const query = parseDiscoveryQuery(req.query, { eventLocated: true });
       const result = await vendorService.getNearbyVendorsForEvent(eventId, auth.user.role, auth.user.tenantId, query);
+      countShown(req, result.items);
       res.status(200).json({ status: 'ok', data: result.items, page: result.page });
       return;
     }
@@ -102,6 +114,7 @@ router.get('/nearby', requireEventAdminOrVendor, async (req: Request, res: Respo
       return;
     }
     const result = await vendorService.searchVendors(query, searcherOf(req));
+    countShown(req, result.items);
     res.status(200).json({ status: 'ok', data: result.items, page: result.page });
   } catch (err) { next(err); }
 });
@@ -113,6 +126,7 @@ router.get('/nearby', requireEventAdminOrVendor, async (req: Request, res: Respo
 router.get('/browse', requireEventAdminOrVendor, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const result = await vendorService.searchVendors(parseDiscoveryQuery(req.query), searcherOf(req));
+    countShown(req, result.items);
     res.status(200).json({ status: 'ok', data: result.items, page: result.page });
   } catch (err) { next(err); }
 });
@@ -125,6 +139,7 @@ router.get('/browse', requireEventAdminOrVendor, async (req: Request, res: Respo
 router.get('/discover/:id', requireEventAdminOrVendor, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const vendor = await vendorService.getPublicVendor(req.params['id'] as string, searcherOf(req), parseCoordinates(req.query));
+    recordAction(req, { subjectType: 'VENDOR', subjectId: vendor.id }, 'VIEW', 'APP_DISCOVERY');
     res.status(200).json({ status: 'ok', data: vendor });
   } catch (err) { next(err); }
 });

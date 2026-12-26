@@ -20,6 +20,8 @@ import { assertCheckInQrSecretConfigured } from './modules/check-in-pass/check-i
 import { logAdminEmailConfig } from './shared/messaging/admin-recipients.util.js';
 import { startPaymentMaintenance } from './modules/payment-reconciliation/payment-maintenance.service.js';
 import { startPayoutAccountWorker } from './modules/payment-account/payment-account.worker.js';
+import { startAnalytics } from './modules/analytics/analytics-buffer.js';
+import { closeDown } from './shutdown.js';
 import { startTicketOrderWorker } from './modules/ticket-order/ticket-order.worker.js';
 
 // ─────────────────────────────────────────
@@ -42,7 +44,8 @@ const PORT = process.env.PORT ?? 5000;
 //     worker (reminder-schedule.worker.ts: due schedules into that queue)
 //     and the custom tiers sweeps (custom-tier-ending.service.ts: the
 //     "your plan ends in 7 days" email; event-grant.service.ts: grants to
-//     every tenant) —
+//     every tenant) and the analytics counts' flush
+//     (analytics-buffer.ts: every few seconds) —
 //     here, not in app.ts, so nothing that imports the app (the tests)
 //     starts a timer
 // ─────────────────────────────────────────
@@ -81,6 +84,7 @@ const start = async (): Promise<void> => {
     startPaymentMaintenance();
     startPayoutAccountWorker();
     startTicketOrderWorker();
+    startAnalytics();
   } catch (error) {
     console.error('✘  Failed to start server:', error);
     reportError(error);
@@ -92,12 +96,13 @@ const start = async (): Promise<void> => {
 
 // ─────────────────────────────────────────
 //  GRACEFUL SHUTDOWN
-//  Ensures Prisma disconnects cleanly when
-//  the process is stopped (Ctrl+C or deploy).
+//  Saves the analytics counts still in memory,
+//  then disconnects Prisma cleanly, when the
+//  process is stopped (Ctrl+C or deploy).
 // ─────────────────────────────────────────
 const shutdown = async (signal: string): Promise<void> => {
   console.log(`\n[${signal}] Shutting down gracefully...`);
-  await prisma.$disconnect();
+  await closeDown();
   console.log('✔  Database disconnected');
   process.exit(0);
 };
