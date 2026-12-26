@@ -227,6 +227,7 @@ Each vendor:
   "email": "hello@example.co.za",
   "phoneNumber": "+27…",
   "website": "https://example.co.za",
+  "pageSlug": "bloom-and-co",
   "vendorServices": [
     {
       "id": "…",
@@ -256,6 +257,14 @@ Each vendor:
 }
 ```
 
+`pageSlug` is the current name of the vendor's own public page while that
+page is live, to link to as `/v/<pageSlug>`; `null` otherwise (no page, one
+switched off, or a plan that doesn't include it). It is always there, and
+follows exactly the rule of [`/vendor-pages/:slug`](#get-vendor-pagesslug): a
+name given here is a page available there. After a rename it is the new
+name. Like every read it may be up to about 2 minutes old (see Caching), so
+a link can briefly lead to a page that has just become unavailable.
+
 `imageUrl` is the vendor's own picture, or `null`. A service has no
 picture. Each product has `images`, its pictures in the vendor's order
 (`position` 0, 1, 2 …, at most 20; `[]` when it has none), and
@@ -271,8 +280,8 @@ address or the organisation.
 
 ### `GET /vendors/:id`
 
-One vendor's public profile: the same fields as in `/vendors`, under the same
-rules. Optional `latitude` and `longitude` add `distanceKm` and `ringKm`. A
+One vendor's public profile: the same fields as in `/vendors` (`pageSlug`
+included), under the same rules. Optional `latitude` and `longitude` add `distanceKm` and `ringKm`. A
 vendor that doesn't exist or isn't shown on the website is a `404` with the
 code `PUBLIC_VENDOR_NOT_FOUND`.
 
@@ -330,7 +339,8 @@ Every rule is checked each time the server reads the page:
 ```
 
 `vendor` is the same profile as `/vendors/:id`, but with the area only: no
-`latitude`, `longitude`, `distanceKm` or `ringKm`. `email`, `phoneNumber`
+`latitude`, `longitude`, `distanceKm`, `ringKm` or `pageSlug` (the page's
+name is `slug`). `email`, `phoneNumber`
 and `website` are there only when the vendor chose to show them.
 `operatingSchedule` is null for a service without hours. `url` is the link
 to share.

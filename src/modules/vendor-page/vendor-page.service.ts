@@ -8,7 +8,7 @@ import { launchUnavailableMessage, tierRefusalMessage } from '../subscription-ti
 import { adminAuditService } from '../admin-audit/admin-audit.service.js';
 import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
 import { vendorRepository } from '../vendor/vendor.repository.js';
-import { discoverVendor, type PublicVendorListing } from '../vendor/vendor-discovery.js';
+import { discoverVendor, livePageSlug, type PublicVendorListing } from '../vendor/vendor-discovery.js';
 import { isPageSlugShaped, normalisePageSlug, pageSlugProblem, slugBaseFromName, slugCandidate, type PageSlugProblem } from './vendor-page-slug.util.js';
 
 // ─────────────────────────────────────────
@@ -46,7 +46,9 @@ import { isPageSlugShaped, normalisePageSlug, pageSlugProblem, slugBaseFromName,
 //     publicWebsite features on, never a space with no organisation.
 //  Otherwise the page is unavailable: one answer for every reason (an
 //  unknown name, switched off, a lapsed plan, hidden, archived, suspended),
-//  with nothing about the vendor. An earlier name of an available page
+//  with nothing about the vendor. The rule is livePageSlug's
+//  (vendor-discovery.ts), which also gives the website's vendor listing its
+//  pageSlug. An earlier name of an available page
 //  answers with the current one. Nothing is deleted when a page becomes
 //  unavailable, so it comes back as it was.
 // ─────────────────────────────────────────
@@ -187,10 +189,18 @@ const assertSlugShape = (slug: string): void => {
   if (problem === 'RESERVED') throw new HttpError(422, SLUG_MESSAGES.RESERVED, CODES.SLUG_RESERVED);
 };
 
-// Whether the space's page is showing: switched on, named, and found by the
-// PAGE audience.
-const isLive = async (space: { id: string; publicPageEnabled: boolean; pageSlug: string | null }): Promise<boolean> =>
-  space.publicPageEnabled && !!space.pageSlug && (await discoverVendor(space.id, undefined, { audience: 'PAGE' })) !== null;
+// The space's page while it is live (livePageSlug, the one rule), with the
+// vendor it shows; null otherwise. A page off or unnamed isn't looked up.
+const findLivePage = async (space: {
+  id: string;
+  publicPageEnabled: boolean;
+  pageSlug: string | null;
+}): Promise<{ slug: string; vendor: PublicVendorListing } | null> => {
+  if (livePageSlug(space, true) === null) return null;
+  const vendor = await discoverVendor(space.id, undefined, { audience: 'PAGE' });
+  const slug = livePageSlug(space, vendor !== null);
+  return vendor && slug ? { slug, vendor } : null;
+};
 
 const buildView = async (space: ManagedSpace): Promise<VendorPageSettingsView> => {
   const plan = await tenantPlanOf(space.tenantId);
@@ -200,7 +210,7 @@ const buildView = async (space: ManagedSpace): Promise<VendorPageSettingsView> =
     suggestedSlug: space.pageSlug ? null : await suggestPageSlug(space.name, space.id),
     shareUrl: space.pageSlug ? vendorPageLinkFor(space.pageSlug) : null,
     planAllows: !!plan?.values.vendorPublicPage,
-    live: await isLive(space),
+    live: (await findLivePage(space)) !== null,
   };
 };
 
@@ -300,12 +310,11 @@ export const vendorPageService = {
       (await prisma.vendorSpace.findUnique({ where: { pageSlug: slug }, select: PUBLIC_SPACE_SELECT })) ??
       (await prisma.vendorPageSlugHistory.findUnique({ where: { slug }, select: { vendorSpace: { select: PUBLIC_SPACE_SELECT } } }))?.vendorSpace ??
       null;
-    if (!space || !space.publicPageEnabled || !space.pageSlug) return UNAVAILABLE;
-    const vendor = await discoverVendor(space.id, undefined, { audience: 'PAGE' });
-    if (!vendor) return UNAVAILABLE;
+    const live = space && (await findLivePage(space));
+    if (!live) return UNAVAILABLE;
     // An earlier name, or the name written differently: the current one.
-    if (raw !== space.pageSlug) return { kind: 'MOVED', spaceId: space.id, slug: space.pageSlug };
-    return { kind: 'PAGE', spaceId: space.id, slug: space.pageSlug, vendor };
+    if (raw !== live.slug) return { kind: 'MOVED', spaceId: space.id, slug: live.slug };
+    return { kind: 'PAGE', spaceId: space.id, slug: live.slug, vendor: live.vendor };
   },
 };
 

@@ -17,8 +17,9 @@ import { ALLOWED, kmNorth, makePublicKey, publicGet } from './helpers.js';
 //  the website's two rules on top: the vendor's organisation's plan has
 //  publicVendorListing, and never a platform-level vendor. So for the same
 //  inputs the website's results are the app's, less the vendors the
-//  website may not show, in the same order with the same listings. This
-//  file's spaces carry its own word, searched as q.
+//  website may not show, in the same order with the same listings, plus
+//  pageSlug (Round 4a, public-vendors-page-slug.test.ts; null here, no
+//  space has a page). This file's spaces carry its own word, searched as q.
 // ─────────────────────────────────────────
 
 const run = `Pubvn${randomUUID().slice(0, 6)}`;
@@ -132,6 +133,9 @@ const website = async (query: Record<string, string | number>) => {
   return res.body as { data: Listing[]; page: { page: number; pageSize: number; total: number } };
 };
 
+// The app's listing as the website gives it: pageSlug on top, nothing else.
+const onWebsite = (listing: Listing) => ({ ...listing, pageSlug: null });
+
 const inApp = async (query: Record<string, string | number>) => {
   const res = await request(app).get('/api/vendors/browse').query({ pageSize: 100, ...query }).set(headersFor(superAdmin));
   expect(res.status, JSON.stringify(res.body)).toBe(200);
@@ -184,7 +188,7 @@ describe('GET /public/v1/vendors: the engine, plus the website\'s two rules', ()
       const size = Number(query['pageSize'] ?? 100);
       const pageNo = Number(query['page'] ?? 1);
       const web = await website(query);
-      expect(web.data, JSON.stringify(query)).toEqual(app.slice((pageNo - 1) * size, pageNo * size));
+      expect(web.data, JSON.stringify(query)).toEqual(app.slice((pageNo - 1) * size, pageNo * size).map(onWebsite));
       expect(web.page, JSON.stringify(query)).toEqual({ page: pageNo, pageSize: size, total: app.length });
       expect(web.data.every((v) => eligible.includes(v.id))).toBe(true);
     }
@@ -198,7 +202,7 @@ describe('GET /public/v1/vendors: the engine, plus the website\'s two rules', ()
     await space(elevate, { name: `${run} ${word} b`, at: kmNorth(HERE, 31) });
     const web = await website({ q: word, latitude: -33.9249, longitude: 18.4151 });
     const app = await inApp({ q: word, latitude: -33.92, longitude: 18.42 });
-    expect(web.data).toEqual(app.data);
+    expect(web.data).toEqual(app.data.map(onWebsite));
   }, 60_000);
 
   it('always paged: 25 by default, at most 100; bad parameters are the app\'s 400s', async () => {
@@ -228,7 +232,7 @@ describe('GET /public/v1/vendors/:id: the public profile', () => {
     const res = await publicGet(`/public/v1/vendors/${plain}`, key);
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     const appProfile = await request(app).get(`/api/vendors/discover/${plain}`).set(headersFor(superAdmin));
-    expect(res.body.data).toEqual(appProfile.body.data);
+    expect(res.body.data).toEqual(onWebsite(appProfile.body.data));
     expect(res.body.data).toMatchObject({ id: plain, area: 'Claremont, Cape Town', imageUrl: 'https://res.cloudinary.com/demo/image/upload/space.jpg' });
     expect(res.body.data.vendorServices[0]).toMatchObject({ name: `Menu ${run}`, category: 'CATERING' });
     expect(res.body.data.vendorServices[0].products[0]).toMatchObject({ name: 'Platter', price: 250 });

@@ -32,7 +32,8 @@ import { publicVendorWebsite, roundPublicCoordinate } from './vendor-area.util.j
 //     organisation's plan has vendorPublicPage (not publicVendorListing:
 //     the page and the website's listing are separate settings) and
 //     publicWebsite is on; a space with no organisation has no page. The
-//     page's own switch is the caller's (vendor-page.service.ts).
+//     page's own switch is livePageSlug's (below), the one rule of whether a
+//     page is live, for vendor-page.service.ts and the website's pageSlug.
 //
 //  INPUTS, all optional:
 //   - q: words, each matched (case and accent-insensitive, Postgres unaccent)
@@ -58,7 +59,8 @@ import { publicVendorWebsite, roundPublicCoordinate } from './vendor-area.util.j
 //  passes today's rule), services and products not archived. Each product
 //  with its gallery (images: url and position, in the vendor's order) and
 //  coverImageUrl, the first picture's (Ticket 16, Round 11); services carry
-//  no picture.
+//  no picture. For the website only, also pageSlug: the name of the vendor's
+//  public page while it is live, else null (Ticket 18, Round 4a).
 // ─────────────────────────────────────────
 
 export const DISCOVERY_RINGS_KM = [10, 30, 50, 100] as const;
@@ -123,6 +125,9 @@ const publicListingSelect = {
   showEmail: true,
   showPhone: true,
   showWebsite: true,
+  // The page's switch and name: never sent as they are (livePageSlug).
+  publicPageEnabled: true,
+  pageSlug: true,
   vendorServices: {
     where: { isArchived: false },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -155,7 +160,11 @@ const publicListingSelect = {
 type PublicListingRow = Prisma.VendorSpaceGetPayload<{ select: typeof publicListingSelect }>;
 
 const toPublicListing = (space: PublicListingRow) => {
-  const { email, phoneNumber, website: savedWebsite, showEmail, showPhone, showWebsite, latitude, longitude, ...rest } = space;
+  const {
+    email, phoneNumber, website: savedWebsite, showEmail, showPhone, showWebsite, latitude, longitude,
+    publicPageEnabled: _pageEnabled, pageSlug: _pageSlug,
+    ...rest
+  } = space;
   const website = showWebsite ? publicVendorWebsite(savedWebsite) : null;
   return {
     ...rest,
@@ -171,7 +180,12 @@ const toPublicListing = (space: PublicListingRow) => {
   };
 };
 
-export type PublicVendorListing = ReturnType<typeof toPublicListing> & { distanceKm?: number; ringKm?: number | null };
+export type PublicVendorListing = ReturnType<typeof toPublicListing> & {
+  distanceKm?: number;
+  ringKm?: number | null;
+  // The website's listing only (audience WEBSITE).
+  pageSlug?: string | null;
+};
 
 // ── Distance ──────────────────────────────
 const EARTH_RADIUS_KM = 6371;
@@ -215,6 +229,10 @@ interface CandidateRow {
   longitude: number;
 }
 
+// A candidate that may be found, and whether the PAGE audience would find it
+// too: a space with no organisation never.
+type VisibleRow = CandidateRow & { foundByPage: boolean };
+
 const findCandidates = (query: DiscoveryQuery, coords: { latitude: number; longitude: number } | null, radiusKm: number | null) => {
   const where: Prisma.Sql[] = [discoveryVisibility];
 
@@ -250,19 +268,35 @@ const findCandidates = (query: DiscoveryQuery, coords: { latitude: number; longi
 const audienceAllows = (audience: DiscoveryAudience, values: { publicVendorListing: boolean; vendorPublicPage: boolean }): boolean =>
   audience === 'APP' ? true : audience === 'WEBSITE' ? values.publicVendorListing : values.vendorPublicPage;
 
-// The organisations among the candidates whose plan has the marketplace
-// (and, for the website, the public vendor listing; for a page, the
-// vendor public page).
-const planAllows = async (tenantIds: string[], audience: DiscoveryAudience, now: Date): Promise<Set<string>> => {
-  if (tenantIds.length === 0) return new Set();
+// Whether an organisation's plan lets an audience find its vendors: the
+// marketplace, and the audience's own setting.
+const planFinds = (
+  audience: DiscoveryAudience,
+  values: { vendorMarketplace: boolean; publicVendorListing: boolean; vendorPublicPage: boolean }
+): boolean => values.vendorMarketplace && audienceAllows(audience, values);
+
+// WHETHER A VENDOR'S PUBLIC PAGE IS LIVE, and its current name: null unless
+// the page is switched on, has its name, and its space is found by the PAGE
+// audience (listed, its organisation active, its plan with the marketplace
+// and vendorPublicPage). The one rule: /public/v1/vendor-pages, the share
+// host and the settings screen read it (vendor-page.service.ts), and so does
+// the website listing's pageSlug.
+export const livePageSlug = (space: { publicPageEnabled: boolean; pageSlug: string | null }, foundByPage: boolean): string | null =>
+  foundByPage && space.publicPageEnabled && space.pageSlug ? space.pageSlug : null;
+
+// The organisations among the candidates whose plan lets the audience find
+// them, each with whether the PAGE audience would too (the same plan, so
+// it costs no query).
+const planAllows = async (tenantIds: string[], audience: DiscoveryAudience, now: Date): Promise<Map<string, { foundByPage: boolean }>> => {
+  if (tenantIds.length === 0) return new Map();
   const tenants = await prisma.tenant.findMany({ where: { id: { in: tenantIds } } });
   const allowed = await Promise.all(
     tenants.map(async (t) => {
       const { values } = await resolveTenantPlan(t, now);
-      return values.vendorMarketplace && audienceAllows(audience, values) ? t.id : null;
+      return planFinds(audience, values) ? ([t.id, { foundByPage: planFinds('PAGE', values) }] as const) : null;
     })
   );
-  return new Set(allowed.filter((id): id is string => id !== null));
+  return new Map(allowed.filter((entry) => entry !== null));
 };
 
 // Whether the features the audience needs are on (a super admin's search
@@ -279,11 +313,15 @@ const findVisible = async (
   radiusKm: number | null,
   options: DiscoveryOptions,
   now: Date
-): Promise<CandidateRow[]> => {
+): Promise<VisibleRow[]> => {
   const audience = options.audience ?? 'APP';
   const candidates = await findCandidates(query, coords, radiusKm);
   const allowed = await planAllows([...new Set(candidates.map((c) => c.tenantId).filter((id): id is string => id !== null))], audience, now);
-  return candidates.filter((c) => (c.tenantId === null ? audience === 'APP' : allowed.has(c.tenantId)));
+  return candidates.flatMap((c) => {
+    if (c.tenantId === null) return audience === 'APP' ? [{ ...c, foundByPage: false }] : [];
+    const plan = allowed.get(c.tenantId);
+    return plan ? [{ ...c, ...plan }] : [];
+  });
 };
 
 // How many spaces may be found by an audience, with no other filter: the
@@ -317,7 +355,7 @@ export const discoverVendors = async (
 
   // Ordered: nearest first by the exact distance (never sent), the name
   // breaking a tie; or by name.
-  let ordered: (CandidateRow & { distance?: number })[];
+  let ordered: (VisibleRow & { distance?: number })[];
   if (coords) {
     ordered = visible
       .map((c) => ({ ...c, distance: haversineDistanceKm(coords.latitude, coords.longitude, c.latitude, c.longitude) }))
@@ -343,13 +381,17 @@ export const discoverVendors = async (
   for (const row of pageRows) {
     const listing = byId.get(row.id);
     if (!listing) continue;
+    const item: PublicVendorListing = {
+      ...toPublicListing(listing),
+      ...(options.audience === 'WEBSITE' && { pageSlug: livePageSlug(listing, row.foundByPage) }),
+    };
     if (row.distance === undefined) {
-      items.push(toPublicListing(listing));
+      items.push(item);
     } else {
       // Whole kilometres (Levy, 14 Dec): exact distances from chosen points
       // would pinpoint a space despite the rounded coordinates.
       const distanceKm = Math.round(row.distance);
-      items.push({ ...toPublicListing(listing), distanceKm, ringKm: ringOf(distanceKm) });
+      items.push({ ...item, distanceKm, ringKm: ringOf(distanceKm) });
     }
   }
   return { items, page };
