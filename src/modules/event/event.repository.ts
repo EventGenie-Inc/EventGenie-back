@@ -253,8 +253,8 @@ export const eventRepository = {
   // Ticket 18, Round 2 (Levy, 23 Dec): a share token only if the event has
   // none, so the website can link to its public page. Never changes one an
   // organiser may already have shared. Returns how many rows changed.
-  ensureShareToken: async (id: string): Promise<number> =>
-    (await prisma.event.updateMany({ where: { id, shareToken: null }, data: { shareToken: newShareToken() } })).count,
+  ensureShareToken: async (id: string, db: Tx | typeof prisma = prisma): Promise<number> =>
+    (await db.event.updateMany({ where: { id, shareToken: null }, data: { shareToken: newShareToken() } })).count,
 
   // Accepted invites ≈ accepted guests: createWithInvite/bulkCreateWithInvites
   // (guest.repository.ts) create exactly one Invite per Guest, and
@@ -385,9 +385,9 @@ export const eventRepository = {
   // change to private racing it can't leave a private event on the website
   // (that change also clears it: update above). Returns how many rows
   // changed (0: no longer public).
-  setShowOnWebsite: async (id: string, userId: string, showOnWebsite: boolean): Promise<number> =>
+  setShowOnWebsite: async (id: string, userId: string, showOnWebsite: boolean, db: Tx | typeof prisma = prisma): Promise<number> =>
     (
-      await prisma.event.updateMany({
+      await db.event.updateMany({
         where: { id, isArchived: false, ...(showOnWebsite && { visibility: 'PUBLIC' as const }) },
         data: { showOnWebsite, updatedBy: userId },
       })

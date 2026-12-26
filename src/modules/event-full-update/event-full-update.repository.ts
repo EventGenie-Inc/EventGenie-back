@@ -61,7 +61,8 @@ export const eventFullUpdateRepository = {
 
   // afterEventUpdate: the service's own step inside this transaction,
   // right after the event row is written (the cover's file changing hands,
-  // event-cover-image.util.ts's applyCoverChange).
+  // event-cover-image.util.ts's applyCoverChange; the website switch,
+  // event-switches.service.ts's applyWebsiteSwitch).
   apply: (
     eventId: string,
     userId: string,

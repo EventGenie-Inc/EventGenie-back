@@ -1,4 +1,4 @@
-import { type PlatformRole } from '@prisma/client';
+import { PlatformRole } from '@prisma/client';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
 import { parseClientDateTime, isSameUtcDate } from '../../shared/utils/date-input.util.js';
@@ -7,6 +7,7 @@ import {
   assertEventFieldsValid,
   assertEventUpdateAllowed,
 } from '../event/event.service.js';
+import { parseShowOnWebsite, planWebsiteSwitch, applyWebsiteSwitch, type WebsiteSwitchChange } from '../event/event-switches.service.js';
 import { applyCoverChange, type CoverChange } from '../event/event-cover-image.util.js';
 import { normalizeHostName } from '../event/event.repository.js';
 import { assertHostNamePresentAfterEdit } from '../event/event-host-name.util.js';
@@ -49,6 +50,7 @@ import { assertValidOpensAt } from '../memory-hub/memory-hub-validation.util.js'
 import { eventFullUpdateRepository, type FullUpdatePlan, type DayRef, type PlannedItem } from './event-full-update.repository.js';
 import {
   type FullEventUpdateDto,
+  type FullUpdateEventFields,
   type FullUpdateDay,
   type FullUpdateTicket,
   type FullUpdateRsvpField,
@@ -68,7 +70,8 @@ import {
 //  2. Plan: every part is checked by the SAME helpers its own endpoint
 //     calls (event-day-validation.util.ts, ticket-validation.util.ts,
 //     rsvp-field-validation.util.ts, program-item-validation.util.ts, and
-//     event.service.ts's assertEventFieldsValid/assertEventUpdateAllowed),
+//     event.service.ts's assertEventFieldsValid/assertEventUpdateAllowed,
+//     event-switches.service.ts's planWebsiteSwitch),
 //     so every refusal is that endpoint's refusal, same status, words and
 //     code. A child id that isn't this event's live child is that
 //     endpoint's 404. Nothing has been written yet.
@@ -81,6 +84,8 @@ import {
 //  Removing a day archives it, as DELETE .../days/:id does, with the same
 //  (lack of) refusals.
 // ─────────────────────────────────────────
+
+const WEBSITE_UNAVAILABLE_MESSAGE = "Showing events on e-velope's website isn't available yet.";
 
 // ── Request shape (400 for a malformed body, as a wrong type is elsewhere) ──
 
@@ -404,6 +409,22 @@ const planMemoryHub = (event: LoadedEvent, input: Record<string, unknown> | unde
   return { hubId: hub?.id ?? null, opensAt };
 };
 
+// ── Show on e-velope's website (event.showOnWebsite) ──
+
+// PUT /api/events/:id/website's rule, judged on the visibility this save
+// leaves. Left out: unchanged (going private still clears it,
+// eventRepository.update). That route is a 404 while `publicWebsite` is off,
+// except for a super admin (requireFeature); here only switching it on is
+// refused, so the rest of the form still saves with the stored value re-sent.
+const planWebsite = async (event: LoadedEvent, input: FullUpdateEventFields | undefined, requestingRole: PlatformRole): Promise<WebsiteSwitchChange | null> => {
+  if (input?.showOnWebsite === undefined) return null;
+  const showOnWebsite = parseShowOnWebsite(input.showOnWebsite);
+  if (showOnWebsite && !event.showOnWebsite && !isFeatureEnabled('publicWebsite') && requestingRole !== PlatformRole.SUPER_ADMIN) {
+    throw new HttpError(422, WEBSITE_UNAVAILABLE_MESSAGE);
+  }
+  return planWebsiteSwitch(event, showOnWebsite, input.visibility ?? event.visibility);
+};
+
 const hasChanges = (plan: FullUpdatePlan): boolean =>
   plan.event !== null ||
   plan.days.creates.length + plan.days.updates.length + plan.days.archives.length + (plan.days.capacityOnly?.ids.length ?? 0) > 0 ||
@@ -420,7 +441,7 @@ export const eventFullUpdateService = {
   update: async (eventId: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, body: unknown) => {
     if (!isPlainObject(body)) throw new HttpError(400, 'The request body must be an object.');
     const dto = body as FullEventUpdateDto;
-    const eventFields = optionalObject(dto.event, 'event') as UpdateEventDto | undefined;
+    const eventFields = optionalObject(dto.event, 'event') as FullUpdateEventFields | undefined;
     const daysInput = optionalList<FullUpdateDay>(dto.days, 'days');
     const ticketsInput = optionalList<FullUpdateTicket>(dto.tickets, 'tickets');
     const fieldsInput = optionalList<FullUpdateRsvpField>(dto.rsvpFields, 'rsvpFields');
@@ -439,6 +460,9 @@ export const eventFullUpdateService = {
     if (legacy) logLegacyCapacity('PUT /api/events/:eventId/full', eventId);
     const days = planDays(event, daysInput, legacy ? (eventFields!.capacity ?? null) : undefined);
     const coverChange: CoverChange | null = eventFields ? await assertEventUpdateAllowed(event, eventFields, days.resulting) : null;
+    // After the visibility's own checks: making the event public has to be
+    // allowed before showing it on the website can be.
+    const websiteChange = await planWebsite(event, eventFields, requestingRole);
 
     const tickets = await planTickets(eventId, days.resulting, ticketsInput);
     // A day removed while a ticket type with sales admits it, or that is the
@@ -488,14 +512,18 @@ export const eventFullUpdateService = {
       memoryHub,
     };
 
-    if (hasChanges(plan)) {
-      // The new cover attached and the replaced one requested for deletion
-      // in the same transaction as the save.
+    if (hasChanges(plan) || websiteChange) {
+      // In the same transaction as the save, after the event row (so after a
+      // new visibility): the new cover attached and the replaced one
+      // requested for deletion, and the website switch.
       await eventFullUpdateRepository.apply(
         eventId,
         userId,
         plan,
-        plan.event && coverChange ? (tx) => applyCoverChange(tx, eventId, coverChange) : undefined
+        async (tx) => {
+          if (plan.event && coverChange) await applyCoverChange(tx, eventId, coverChange);
+          if (websiteChange) await applyWebsiteSwitch(eventId, userId, websiteChange, tx);
+        }
       );
     }
 
