@@ -46,6 +46,9 @@ Two limits apply to every key, per minute, and both must hold:
 - **Per key:** the key's own limit, across all its visitors: 10,000
   requests a minute by default, set per key by e-velope.
 
+[`/places/suggest`](#get-placessuggest) has a tighter limit per visitor of its
+own, 30 a minute, apart from those 60.
+
 Requests refused for a missing or wrong key or origin don't count. Over a
 limit, the answer is a `429` with the code `API_KEY_RATE_LIMITED`. The
 `RateLimit-*` headers (IETF draft) give the per-visitor limit and what is
@@ -94,11 +97,13 @@ as they are, without converting them to a time zone.
 | 400 | `TRACK_INVALID` | A beacon's body can't be read. The message says which field. |
 | 404 | `TRACK_SUBJECT_NOT_FOUND` | A beacon names an event or vendor that isn't public there. |
 | 429 | `API_KEY_RATE_LIMITED` | A rate limit was reached. Try again in a minute. |
+| 503 | `PLACES_UNAVAILABLE` | The place search isn't available right now. Everything else still works. |
 
 ### Caching and how fresh answers are
 
 Successful answers carry `Cache-Control: public, max-age=60` and
-`Vary: X-Api-Key`. The server also keeps each answer for up to 60 seconds.
+`Vary: X-Api-Key`. The server also keeps each answer for up to 60 seconds
+(place suggestions for up to a day).
 So a change (an event taken off the website, a vendor hidden, a plan
 changed) can take **up to about 2 minutes** to show: up to 60 seconds on the
 server, then up to 60 in a browser or shared cache. Every rule is checked
@@ -421,6 +426,48 @@ fetch(`${base}/track`, {
 ```
 
 (`navigator.sendBeacon` can't send the key.)
+
+### `GET /places/suggest`
+
+Places in South Africa matching what a visitor has typed (a suburb, town,
+street, address or landmark), with their coordinates, to search events and
+vendors from.
+
+| Parameter | Meaning |
+|---|---|
+| `q` | Required. The text typed so far, at least 2 characters (else a `400`). Case and extra spaces don't matter. |
+
+At most 8, the best match first; `[]` when nothing matches:
+
+```json
+{
+  "status": "ok",
+  "data": [
+    { "id": "here:cm:namedplace:…", "label": "Claremont, Cape Town, Western Cape, South Africa", "lat": -33.98056, "lng": 18.46528 }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | The place's id, to tell items apart. No route takes it. |
+| `label` | Its full name, to show as it is. |
+| `lat`, `lng` | Its coordinates, in degrees. |
+
+To search from a place, send its `lat` as `latitude` and its `lng` as
+`longitude` to [`/events`](#get-events) or [`/vendors`](#get-vendors): those
+routes don't read `lat` and `lng`.
+
+The limit is 30 a minute from one IP address, apart from the 60 for other
+reads; it counts towards the key's own limit too. Wait for a pause in the
+typing (about 300 ms) before asking. The server keeps each answer for up to
+a day.
+
+**When it isn't available** the answer is a `503` within about 3 seconds:
+
+```json
+{ "status": "error", "message": "Place search isn't available right now. Please try again in a moment.", "code": "PLACES_UNAVAILABLE" }
+```
 
 ## Availability
 

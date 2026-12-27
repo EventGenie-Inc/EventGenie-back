@@ -6,6 +6,7 @@ import { discoverVendor, discoverVendors } from '../vendor/vendor-discovery.js';
 import { vendorCategoryList } from '../vendor/vendor-categories.js';
 import { listPublicEvents } from '../public-website/public-events.service.js';
 import { parsePublicEventQuery, parsePublicProfileLocation, parsePublicVendorQuery } from '../public-website/public-query.util.js';
+import { placesGuard, suggestPublicPlaces } from '../public-website/public-places.service.js';
 import { cachedPublicAnswer, publicCacheKey, setPublicCacheHeaders } from '../public-website/public-cache.util.js';
 import { recordAction, recordAppearances } from '../analytics/analytics-recorder.js';
 import { trackGuard } from '../analytics/analytics-track.middleware.js';
@@ -19,7 +20,8 @@ import { publicPageBody, vendorPageService, VENDOR_PAGE_ERROR_CODES, VENDOR_PAGE
 //  X-Api-Key header) and never a sign-in. Off (publicWebsite): 404 for
 //  every caller, before any key is looked at. Every route is behind the
 //  key gate (api-key.middleware.ts) and only reads, but /track, which has
-//  its own (analytics-track.middleware.ts). The full description, for
+//  its own (analytics-track.middleware.ts). /places/suggest has the same
+//  gate with its own limit per visitor (public-places.service.ts). The full description, for
 //  integrators: docs/public-api.md.
 //
 //  GET /public/v1/ping           proves a key works from where it's called
@@ -28,6 +30,7 @@ import { publicPageBody, vendorPageService, VENDOR_PAGE_ERROR_CODES, VENDOR_PAGE
 //  GET /public/v1/vendors/:id    one vendor's public profile (vendors)
 //  GET /public/v1/categories     the vendor service categories (vendors)
 //  GET /public/v1/vendor-pages/:slug   a vendor's public page (vendors; Ticket 21)
+//  GET /public/v1/places/suggest places in South Africa, with coordinates (Round 4b)
 //  POST /public/v1/track         a view or a click, counted (Round 5)
 //
 //  /events and /vendors count an appearance for each item they send, an
@@ -55,6 +58,17 @@ router.post('/track', ...trackGuard, async (req: Request, res: Response, next: N
     const input = parseTrack(req.body);
     recordAction(req, await resolvePublicSubject(input), input.metric, input.source);
     res.set('Cache-Control', 'no-store').status(204).end();
+  } catch (err) { next(err); }
+});
+
+// ?q= (2 characters or more): up to 8 { id, label, lat, lng }, from HERE, to
+// search /events and /vendors from. Nothing here is counted. Before the
+// shared guard: it has its own limit per visitor.
+router.get('/places/suggest', ...placesGuard, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const places = await suggestPublicPlaces(req.query);
+    setPublicCacheHeaders(res);
+    res.status(200).json({ status: 'ok', data: places });
   } catch (err) { next(err); }
 });
 
