@@ -50,6 +50,7 @@ separate clean-up.)
 
 Newest first:
 
+- 2026-12-27 · `2026-12-27-1726-ticket-19-look.md` · Ticket 19, public website v1, Round 3 (frontend, `feat/ticket-19-look`): e-velope as event management for people who plan together (headline "Event management at your fingertips", "team" never spelled out, the invitation-first copy retired); a CSS-only vendor-discovery card in the hero in place of the device screenshots (rings 10/30/50 km, four invented vendors, still under reduced motion, captioned, labelled an illustration); the home page and `/features` rewritten to lead with vendor discovery and planning together; eleven prerendered feature pages at `/features/<slug>` from one list (`feature-pages.ts`), each with its own title, description, canonical and breadcrumbs; the header's Product and Discover menus (click and keyboard, one line from 1024px, sections in the phone menu) and the footer's feature columns; every "Find vendors" now "Discover vendors"; SMS named where the code sends it (live since 2026-12-27; scheduled reminders email only) and STEERING's SMS rule updated; the dark theme's white edge gone from the website's pages; the unused device pictures and old hero background removed. The backend's `website-pages.ts` needs the eleven paths (Round 4) · Done (merged into dev)
 - 2026-12-27 · `2026-12-27-1602-ticket-19-guide-frontend.md` · Ticket 19, public website v1, Round 2 (frontend, `feat/ticket-19-guide-frontend`, on the backend's Round 1): the super admin's Get Started Guide manager at `/admin/get-started-guide` (folders made, renamed, described, reordered by drag or keyboard, published, deleted only when empty; videos uploaded to Cloudinary with a progress bar and the 100 MB limit, titled, moved, reordered, published, removed after asking; "Preparing video…" until playable); the public `/get-started-guide` (folders in order, video cards, in the header and footer even while `publicWebsite` is off) and one player at the app's root (large, docked bottom right and still playing across the website's pages, the browser's full screen, Space/K/Esc/Tab, a captions slot, `playbackUrl` then `fallbackUrl`, upright videos); every website event's page at `/upcoming-events/:ref` (local times, venue and map, Register/Get tickets to `/register`, `redirectTo` replaced, 404 noindex, schema.org `Event`, its own tags, EVENT_PAGE beacons), opened by the cards and the home section; MashWare without its logo; the header's gap narrowed for the seventh link. 58 revert-and-fail mutations all caught; full suite 4,385 tests, 0 failures; build and both typechecks clean; real run on a local backend with Cloudinary mocked · Done (merged into dev); the header's crowding is Round 3, poster sizes Round 4
 - 2026-12-27 · `2026-12-27-1122-ticket-19-guide-sitemap.md` · Ticket 19, public website v1, Round 1 (backend, `feat/ticket-19-guide-sitemap`): the Get Started Guide's folders and videos (`/api/admin/guide`, super admin, audited; signed video uploads of at most 100 MB, playback versions and poster made at upload; optionally its own Cloudinary account, `GUIDE_CLOUDINARY_*`), read at `GET /public/v1/guide` even while `publicWebsite` is off; every event on the website gets `websitePath`, `/upcoming-events/<name>-<short id>`, and `GET /public/v1/events/:ref` (an outdated name answers `redirectTo`; 404 `PUBLIC_EVENT_NOT_FOUND` when not on the website); the sitemap `GET /sitemaps/website.xml` on the share host (the site's pages, live vendor pages, website events; kept an hour; an index over 50,000). One additive migration, `20261227120000_ticket_19_guide_sitemap`. 74 revert-and-fail mutations all caught; db:check-drift passes; full suite only the 2 known db-guard failures once two exact-shape tests took the new fields · Done (merged into dev); production's Cloudinary plan awaits Levy; one real video to be tried on dev
 - 2026-12-27 · `2026-12-27-1035-ticket-18-website-places.md` · Ticket 18, the public website, Round 4c (frontend, `feat/ticket-18-website-places`, on the backend's Round 4b): a place search on Upcoming events and Discover vendors (`WebsitePlaceSearch`: `GET /public/v1/places/suggest` from 2 characters after a 300 ms pause, an ARIA combobox with Up, Down, Enter and Esc) replaces the fixed city list and `region`; a picked place searches by distance (its `lat` sent as `latitude`, `lng` as `longitude`), rings "Within 30 km of Midrand", a removable chip back to no location; it and "Use my location" replace each other in `VisitorPlace`, in memory for the visit only (the home sections and the vendor profile use it too); a 503 or 429 says "Place search isn't available just now. Try again shortly." and the name search keeps working; "Find vendors" renamed "Discover vendors" across the website (path still `/vendors`); Upcoming events first in the header, footer and home page, both home sections 4 cards with the same button; beacons unchanged, suggestions never counted. 58 revert-and-fail mutations all caught; full suite 4,315 tests, 0 failures; build and both typechecks clean; real run on a local backend with HERE mocked · Done (merged into dev)
@@ -133,6 +134,7 @@ Newest first:
 One line each, newest first. Where an older section below disagrees, the
 rule here wins; its changelog has the detail.
 
+- The website's feature pages come from one list, `core/seo/feature-pages.ts` (`/features/<slug>`, prerendered; the header's Product menu, `/features` and the footer read it): a new one also gets a line in `seo/production/sitemap.xml` and in the backend's `website-pages.ts`. Their copy describes what v1 runs whatever the flags say (the website is prerendered with every flag off), so it names only what is live and how: invitations and the button's reminders by email or SMS, scheduled reminders by email only. (`2026-12-27-1726-ticket-19-look.md`)
 - On the website an event opens its own page, `websitePath` (`/upcoming-events/:ref`, `features/public/website/event-page/`); a card links there, never straight to `/register`, which stays the page's Register/Get tickets button and noindex. (`2026-12-27-1602-ticket-19-guide-frontend.md`)
 - A Get Started Guide video plays only in `GuidePlayer` (one `<video>` at the app's root, `GuidePlayerService`): pages call `open`, and a new website page that should keep it playing joins `WEBSITE_PLAYER_SECTIONS`. (`2026-12-27-1602-ticket-19-guide-frontend.md`)
 - The Get Started Guide (`src/modules/guide/`) is the platform's: written only at `/api/admin/guide` (super admin, audited, every write under the `get-started-guide` lock), read only at `GET /public/v1/guide`, the one public read that stays up while `publicWebsite` is off (key, origin and limits as the rest). (`2026-12-27-1122-ticket-19-guide-sitemap.md`)
@@ -6419,8 +6421,13 @@ receive one, open yours.
   your e-velope", "Your reply is on its way back to Thandi & Sipho".
   Guests still never see internal feature names (see "Guest-facing
   responses"): "photo album", not "Memory Hub".
-- **Landing and marketing copy uses it.** "Send an e-velope",
-  "Invitations people actually open".
+- **Landing and marketing copy uses it**, once a page at most ("Open
+  your e-velope", "Send an e-velope"). Since Ticket 19, Round 3 (Levy)
+  the website presents e-velope as event management for people planning
+  together: the headline is "Event management at your fingertips", vendor
+  discovery and planning together come first, and the invitation-first
+  line "Invitations people actually open" is retired. Working together is
+  shown (a shared calendar, roles, vendors), never named as "team".
 - **Organiser working screens don't.** Guest lists, check-in, payments,
   settings and tables keep plain words ("event", "invitation",
   "guests"), so they stay clear. The two exceptions are the main send
@@ -6679,12 +6686,19 @@ Carried deliberately. Do not treat as bugs to fix opportunistically.
   together exceed 6 a second; the 429 retry absorbs it. A 300-guest send
   takes about 50 seconds to finish in the background (the request itself
   answers at once).
-- **SMS is switched off at launch**, and real texts need
-  `SMSPORTAL_TEST_MODE=false` on top. Not yet verified against SMSPortal
-  itself (only its documentation): the destination format (sent as
+- **SMS is on** (Levy, 2026-12-27; it was switched off at launch). What
+  is live: invitations and resends by SMS, and the organiser's "Remind
+  non-responders" button, which texts each guest whose invitation went by
+  SMS. Texts go only to South African mobile numbers, need the plan's SMS
+  setting (`smsEnabled`) and use SMS credits. With `sms` on, a guest may
+  have a phone number and no email. Scheduled reminders and announcements
+  stay email only (below). Real texts need the `sms` flag on (not in
+  `FEATURES_DISABLED`) and `SMSPORTAL_TEST_MODE=false`. If a text or a
+  delivery report goes wrong, look first at what was only checked against
+  SMSPortal's documentation: the destination format (sent as
   `27821234567`), the delivery report's body (one object or a list, camel
   or Pascal keys are all accepted), and the signature's URL behind Render's
-  proxy. Check with one real text and one report before switching it on.
+  proxy.
 - **A text whose provider call got no clear answer is never re-sent**
   (SMSPortal has no idempotency key): it is FAILED as unconfirmed until its
   delivery report, if one comes, says otherwise. The organiser can resend
