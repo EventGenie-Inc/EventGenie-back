@@ -1,7 +1,7 @@
 import { type GuideFolder, type Prisma } from '@prisma/client';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { requireCloudinaryConfig } from '../../shared/cloudinary/cloudinary.client.js';
-import { guideVideoUrls } from '../../shared/cloudinary/guide-video-delivery.util.js';
+import { guidePosterUrls, guideVideoUrls } from '../../shared/cloudinary/guide-video-delivery.util.js';
 import { adminAuditService } from '../admin-audit/admin-audit.service.js';
 import { ADMIN_AUDIT_ACTIONS, type AdminAuditAction } from '../admin-audit/admin-audit.types.js';
 import { storedFileService } from '../storage/stored-file.service.js';
@@ -46,7 +46,8 @@ const internalTenantId = async (): Promise<string> => {
   return tenant.id;
 };
 
-const urlsOf = (video: GuideVideoRow) => guideVideoUrls(video.storedFile.cloudName ?? requireCloudinaryConfig().cloudName, video.storedFile.publicId);
+const cloudOf = (video: GuideVideoRow): string => video.storedFile.cloudName ?? requireCloudinaryConfig().cloudName;
+const urlsOf = (video: GuideVideoRow) => guideVideoUrls(cloudOf(video), video.storedFile.publicId);
 
 const toAdminVideo = (v: GuideVideoRow): AdminGuideVideo => ({
   id: v.id,
@@ -253,6 +254,8 @@ export const guideService = {
         width: v.width,
         height: v.height,
         ...urlsOf(v),
+        // In the sizes the website shows, in place of the large one.
+        ...guidePosterUrls(cloudOf(v), v.storedFile.publicId, v.width),
       })),
     })),
 };

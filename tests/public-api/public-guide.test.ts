@@ -40,6 +40,11 @@ const guide = async (ids: string[]) => {
   return (res.body.data as Folder[]).filter((f) => ids.includes(f.id));
 };
 
+const CLOUD = () => `https://res.cloudinary.com/${process.env['CLOUDINARY_CLOUD_NAME']}/video/upload`;
+const poster = (publicId: string, width: number) => `${CLOUD()}/c_limit,w_${width}/so_auto/f_auto/q_auto/${publicId}.jpg`;
+const srcSet = (publicId: string, sizes: [asked: number, real: number][]) => sizes.map(([asked, real]) => `${poster(publicId, asked)} ${real}w`).join(', ');
+const posters = (publicId: string) => ({ posterUrl: poster(publicId, 640), posterSrcSet: srcSet(publicId, [[320, 320], [640, 640], [960, 960]]) });
+
 describe('GET /public/v1/guide', () => {
   it('published folders and videos only, in their order, with exactly the public fields', async () => {
     const shown = await makeFolder(admin, { name: 'Shown', description: 'About', isPublished: true });
@@ -59,7 +64,7 @@ describe('GET /public/v1/guide', () => {
       id: shown, name: 'Shown', description: 'About',
       videos: [a, b].map((v, i) => ({
         id: v.id, title: ['A', 'B'][i], description: null, durationSeconds: 61, width: 1080, height: 1920,
-        posterUrl: v.data.posterUrl, playbackUrl: v.data.playbackUrl, fallbackUrl: v.data.fallbackUrl,
+        ...posters(v.publicId), playbackUrl: v.data.playbackUrl, fallbackUrl: v.data.fallbackUrl,
       })),
     });
 
@@ -74,6 +79,43 @@ describe('GET /public/v1/guide', () => {
     await call(admin, 'put', `/folders/${empty}`, { isPublished: false });
     folders = await guide(mine);
     expect(folders.map((f) => [f.id, f.videos.map((v) => v.id)])).toEqual([[shown, [a.id]]]);
+  });
+
+  it('posters by width, for landscape and upright, never said to be wider than the video', async () => {
+    const id = await makeFolder(admin, { isPublished: true });
+    const cases: [width: number | null, height: number | null, sizes: [number, number][]][] = [
+      [1920, 1080, [[320, 320], [640, 640], [960, 960]]],
+      [1080, 1920, [[320, 320], [640, 640], [960, 960]]],
+      [720, 1280, [[320, 320], [640, 640], [960, 720]]],
+      [640, 360, [[320, 320], [640, 640]]],
+      [480, 848, [[320, 320], [640, 480]]],
+      [null, null, [[320, 320], [640, 640], [960, 960]]],
+    ];
+    const made: { publicId: string }[] = [];
+    for (const [width, height] of cases) {
+      const video = await makeVideo(admin, id, { isPublished: true });
+      await prisma.guideVideo.update({ where: { id: video.id }, data: { width, height } });
+      made.push(video);
+    }
+    const videos = (await guide([id]))[0]!.videos as unknown as { posterUrl: string; posterSrcSet: string }[];
+    cases.forEach(([width, , sizes], i) => {
+      expect(videos[i]!.posterUrl, String(width)).toBe(poster(made[i]!.publicId, 640));
+      expect(videos[i]!.posterSrcSet, String(width)).toBe(srcSet(made[i]!.publicId, sizes));
+    });
+  });
+
+  it('every poster size is made at the upload, in each format f_auto serves', async () => {
+    const id = await makeFolder(admin, { isPublished: true });
+    const { publicId } = await makeVideo(admin, id, { isPublished: true });
+    const eager = ((await call(admin, 'post', '/videos/upload-signature', {})).body.data.params.eager as string).split('|');
+    const video = (await guide([id]))[0]!.videos[0] as unknown as { posterUrl: string; posterSrcSet: string };
+    const urls = [video.posterUrl, ...video.posterSrcSet.split(', ').map((part) => part.split(' ')[0]!)];
+    expect(urls).toHaveLength(4);
+    for (const url of urls) {
+      const version = url.slice(CLOUD().length + 1).replace(`/${publicId}.`, '/');
+      // The exact stored versions f_auto reuses, as measured on Cloudinary.
+      for (const format of ['f_avif,fl_aavif', 'f_webp', 'f_auto']) expect(eager).toContain(version.replace('f_auto', format));
+    }
   });
 
   it('works while publicWebsite is off, when the rest of the public API is gone', async () => {
