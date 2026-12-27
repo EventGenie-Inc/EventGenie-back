@@ -104,6 +104,21 @@ export const MEMORY_ITEM_VIDEO_ALLOWED_FORMATS = 'mp4,mov,webm';
 export const MEMORY_HUB_GUEST_UPLOAD_REQUESTS_PER_5_MIN = 60;
 
 // ─────────────────────────────────────────
+//  GET STARTED GUIDE VIDEOS (Ticket 19)
+//
+//  GUIDE_VIDEO_MAX_MB: 100 by default. It can only lower the limit: 100 MB is
+//  Cloudinary's ceiling for one (non-chunked) upload, and the Free plan's
+//  for a video.
+// ─────────────────────────────────────────
+export const GUIDE_VIDEO_ALLOWED_FORMATS = 'mp4,mov,webm';
+const GUIDE_VIDEO_CEILING_MB = 100;
+
+export const guideVideoMaxBytes = (): number => {
+  const mb = Number(process.env['GUIDE_VIDEO_MAX_MB']);
+  return Math.floor((mb > 0 ? Math.min(mb, GUIDE_VIDEO_CEILING_MB) : GUIDE_VIDEO_CEILING_MB) * 1024 * 1024);
+};
+
+// ─────────────────────────────────────────
 //  FEEDBACK LOGO (a company's logo, given with an event's feedback)
 //
 //  2MB: a logo is a small graphic, and a larger file is almost always a

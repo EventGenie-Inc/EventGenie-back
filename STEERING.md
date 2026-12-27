@@ -50,6 +50,7 @@ separate clean-up.)
 
 Newest first:
 
+- 2026-12-27 · `2026-12-27-1122-ticket-19-guide-sitemap.md` · Ticket 19, public website v1, Round 1 (backend, `feat/ticket-19-guide-sitemap`): the Get Started Guide's folders and videos (`/api/admin/guide`, super admin, audited; signed video uploads of at most 100 MB, playback versions and poster made at upload; optionally its own Cloudinary account, `GUIDE_CLOUDINARY_*`), read at `GET /public/v1/guide` even while `publicWebsite` is off; every event on the website gets `websitePath`, `/upcoming-events/<name>-<short id>`, and `GET /public/v1/events/:ref` (an outdated name answers `redirectTo`; 404 `PUBLIC_EVENT_NOT_FOUND` when not on the website); the sitemap `GET /sitemaps/website.xml` on the share host (the site's pages, live vendor pages, website events; kept an hour; an index over 50,000). One additive migration, `20261227120000_ticket_19_guide_sitemap`. 74 revert-and-fail mutations all caught; db:check-drift passes; full suite only the 2 known db-guard failures once two exact-shape tests took the new fields · Done (merged into dev); production's Cloudinary plan awaits Levy; one real video to be tried on dev
 - 2026-12-27 · `2026-12-27-1035-ticket-18-website-places.md` · Ticket 18, the public website, Round 4c (frontend, `feat/ticket-18-website-places`, on the backend's Round 4b): a place search on Upcoming events and Discover vendors (`WebsitePlaceSearch`: `GET /public/v1/places/suggest` from 2 characters after a 300 ms pause, an ARIA combobox with Up, Down, Enter and Esc) replaces the fixed city list and `region`; a picked place searches by distance (its `lat` sent as `latitude`, `lng` as `longitude`), rings "Within 30 km of Midrand", a removable chip back to no location; it and "Use my location" replace each other in `VisitorPlace`, in memory for the visit only (the home sections and the vendor profile use it too); a 503 or 429 says "Place search isn't available just now. Try again shortly." and the name search keeps working; "Find vendors" renamed "Discover vendors" across the website (path still `/vendors`); Upcoming events first in the header, footer and home page, both home sections 4 cards with the same button; beacons unchanged, suggestions never counted. 58 revert-and-fail mutations all caught; full suite 4,315 tests, 0 failures; build and both typechecks clean; real run on a local backend with HERE mocked · Done (merged into dev)
 - 2026-12-27 · `2026-12-27-0840-ticket-18-public-places.md` · Ticket 18, the public website, Round 4b (backend, `feat/ticket-18-public-places`): `GET /public/v1/places/suggest?q=` (2 characters or more): up to 8 places in South Africa, `{ id, label, lat, lng }`, from HERE's Autosuggest (a lookup only for one without coordinates), kept a day per query, 30 a minute per visitor apart from their 60 reads, 503 `PLACES_UNAVAILABLE` when HERE fails or takes over 3 seconds; not counted by analytics. `/events` and `/vendors` already took `latitude` and `longitude` with the rings: unchanged. No migration. 32 revert-and-fail mutations all caught; db:check-drift passes; full suite only the 2 known db-guard failures · Done (merged into dev)
 - 2026-12-26 · `2026-12-26-2326-ticket-18-analytics-frontend.md` · Ticket 18, the public website, Round 6 (frontend, `feat/ticket-18-analytics-frontend`, on the backend's Round 5): the public pages send the beacon (`AnalyticsBeaconService`: `POST /public/v1/track` with keepalive, the key and no cookies, browser only, behind `publicWebsite`, failures ignored; views on the event page, `/v/` and the website profile, clicks on Register, Continue and every "Visit their website", once per page); a shared Reach component (`shared/components/reach/`, for Ticket 26 too) with totals, a daily chart with a table, the split by source and 7/30/90 SAST days; Reach in Manage event, on the vendor page and in the vendor portal, and the super admin's Analytics; "Counts only. We never record who visited." under each; no Reach call for a role that can't see it. Revert-and-fail, full suite, build, both typechecks and a real run on a local backend · Done (approved by Levy, merged into dev)
@@ -131,6 +132,11 @@ Newest first:
 One line each, newest first. Where an older section below disagrees, the
 rule here wins; its changelog has the detail.
 
+- The Get Started Guide (`src/modules/guide/`) is the platform's: written only at `/api/admin/guide` (super admin, audited, every write under the `get-started-guide` lock), read only at `GET /public/v1/guide`, the one public read that stays up while `publicWebsite` is off (key, origin and limits as the rest). (`2026-12-27-1122-ticket-19-guide-sitemap.md`)
+- A guide video's versions are made when it is uploaded (`GUIDE_VIDEO_EAGER`), because Cloudinary refuses to make them later for a large original; every address given out names exactly one of them, so the two change together, in `guide-video-delivery.util.ts`. (`2026-12-27-1122-ticket-19-guide-sitemap.md`)
+- A stored file that isn't in the main Cloudinary account names its account (`StoredFile.cloudName`), and every call about it uses that account's keys: today only guide videos can (`GUIDE_CLOUDINARY_*`, all three or none). Keep an account's keys set while it still holds files. (`2026-12-27-1122-ticket-19-guide-sitemap.md`)
+- An event's address on the website is `websitePath`, `/upcoming-events/<name>-<websiteId>`, made only by `event-ref.util.ts`: the id (`Event.websiteId`, given the first time the website reads the event, never changed) finds it, the name is decoration, and an outdated one is answered with the current. (`2026-12-27-1122-ticket-19-guide-sitemap.md`)
+- The website's sitemap is `GET /sitemaps/website.xml` on the share host: a new website page that search engines should find gets a line in `website-pages.ts`; vendor pages and events come from the listing rules themselves (`listLiveVendorPages`, `listWebsiteEventPages`), never a copy of them. (`2026-12-27-1122-ticket-19-guide-sitemap.md`)
 - On the website, the visit's place is `VisitorPlace` alone (`features/public/website/visitor-place.service.ts`): the visitor's location or a place picked from `/public/v1/places/suggest` (through `PublicWebsiteService.places` and `WebsitePlaceSearch`, never `/api/geocoding`), one replacing the other, held in memory only (never stored, never in the address); every website page and section searches from its `location()`. (`2026-12-27-1035-ticket-18-website-places.md`)
 - HERE is called only from the server, through `here.client.ts`, always limited to South Africa: its key and its own error text never reach a browser. The public website's place search is `/public/v1/places/suggest` alone (`public-places.service.ts`: its own limit per visitor, a day's cache, 503 `PLACES_UNAVAILABLE`), never the signed-in `/api/geocoding`. (`2026-12-27-0840-ticket-18-public-places.md`)
 - Analytics hold counts only (`AnalyticsDailyCount`): nothing about a visitor (address, hash, cookie, user agent, account, time of day) is ever stored, logged or sent, and no such column is added. A route counts through `analytics-recorder.ts` alone, in memory; only `analytics-buffer.ts` writes the table, in batches, and no request waits for it. One thing is counted in one place: what the server sees, on the server; the beacon only what a browser alone sees. A source counts while its own feature is on (`FEATURE_OF` in the recorder): a new source is added there. (`2026-12-26-2114-ticket-18-analytics.md`)
@@ -661,7 +667,9 @@ has a record, and is deleted only through it** (`src/modules/storage/`).
   `kind` (COVER, MEMORY_ITEM, INVITATION_DESIGN, FEEDBACK_LOGO,
   GUEST_DOCUMENT, and for a CANVAS design DESIGN_ASSET, an image placed in
   it, and DESIGN_RENDER, its rendered card; for a starter design
-  STARTER_ASSET and STARTER_RENDER, with `starterId`), `tenantId`, `eventId`, `draftId` (a wizard draft
+  STARTER_ASSET and STARTER_RENDER, with `starterId`; GUIDE_VIDEO, a Get
+  Started Guide video), `cloudName` (its Cloudinary account; null: the main
+  one), `tenantId`, `eventId`, `draftId` (a wizard draft
   holding a cover), the uploader (`uploadedByUserId` or
   `uploadedByInviteId`), `bytes` and `format` (Cloudinary's, never the
   browser's), `status`, timestamps, `deleteAttempts`,
@@ -673,7 +681,8 @@ has a record, and is deleted only through it** (`src/modules/storage/`).
   `Event.coverFileId`, `MemoryItem.storedFileId`,
   `InvitationDesign.storedFileId` (an UPLOAD's image),
   `InvitationDesign.pngStoredFileId` (a CANVAS design's card),
-  `EventFeedback.logoFileId`, `GuestDocument.storedFileId`. A CANVAS
+  `EventFeedback.logoFileId`, `GuestDocument.storedFileId`,
+  `GuideVideo.storedFileId`. A CANVAS
   design's images have no pointer: they are the event's ATTACHED
   DESIGN_ASSET files (one active design per event). Attaching is a conditional write, so one
   upload can't be saved twice (409 `UPLOAD_ALREADY_USED`, "This upload has
@@ -689,7 +698,8 @@ has a record, and is deleted only through it** (`src/modules/storage/`).
   `<env>/platform/starters/<starterId>/<asset|preview>/<uuid>` for the
   platform's own (a starter design's: its rows held by the internal
   e-velope organisation, no event; see "Invitation designs: starter
-  designs"). Nothing depends on any other file existing. `<env>` is **`STORAGE_ENV`**: `dev`,
+  designs"), and `<env>/platform/guide/<uuid>` for the Get Started Guide's
+  videos (also the internal organisation's). Nothing depends on any other file existing. `<env>` is **`STORAGE_ENV`**: `dev`,
   `staging` or `prod`, required, checked at startup (`server.ts` refuses
   to start without it) and again whenever anything is signed. Dev and
   staging share one Cloudinary account; prod has its own. Files stored

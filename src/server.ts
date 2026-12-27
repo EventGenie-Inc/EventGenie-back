@@ -15,6 +15,7 @@ import { startReminderScheduleWorker } from './modules/reminder-schedule/reminde
 import { startCustomTierSweeps } from './modules/custom-tier/custom-tier-ending.service.js';
 import { startEventGrantSweeps } from './modules/event-grant/event-grant.service.js';
 import { assertStorageEnvValid } from './modules/upload/upload-folders.js';
+import { assertGuideCloudinaryConfigValid } from './shared/cloudinary/cloudinary.client.js';
 import { assertPaystackKeyMode } from './shared/payments/paystack.client.js';
 import { assertCheckInQrSecretConfigured } from './modules/check-in-pass/check-in-pass-token.util.js';
 import { logAdminEmailConfig } from './shared/messaging/admin-recipients.util.js';
@@ -52,6 +53,8 @@ const PORT = process.env.PORT ?? 5000;
 const start = async (): Promise<void> => {
   try {
     assertStorageEnvValid();
+    // The guide's own Cloudinary account, when set: all of it or none.
+    assertGuideCloudinaryConfigValid();
     // Live keys in production (STORAGE_ENV=prod), test keys everywhere else.
     assertPaystackKeyMode();
     // The key that signs check-in QR codes: required on a deployed server

@@ -23,10 +23,13 @@ export interface FakeAsset {
   // An image's pixel size, reported by explicit as Cloudinary does (absent: not reported).
   width?: number;
   height?: number;
+  // A video's length, reported by explicit when asked for its metadata.
+  duration?: number;
 }
 
 export interface FakeCall {
   method: string;
+  cloudName: string;
   endpoint: string; // 'explicit' | 'destroy' | 'upload' | 'delete_resources' | 'list'
   resourceType: string;
   publicIds: string[];
@@ -94,6 +97,7 @@ const formParams = async (init: RequestInit | undefined): Promise<Record<string,
 
 const handle = async (url: URL, init: RequestInit | undefined): Promise<Response> => {
   // /v1_1/<cloud>/<rest...>
+  const cloudName = url.pathname.split('/').filter(Boolean)[1] ?? '';
   const parts = url.pathname.split('/').filter(Boolean).slice(2);
   const method = (init?.method ?? 'GET').toUpperCase();
   const params = await formParams(init);
@@ -103,13 +107,13 @@ const handle = async (url: URL, init: RequestInit | undefined): Promise<Response
     const [, resourceType = 'image', type = 'upload'] = parts;
     if (method === 'DELETE') {
       const ids = url.searchParams.getAll('public_ids[]');
-      fakeCloudinary.calls.push({ method, endpoint: 'delete_resources', resourceType, publicIds: ids, params: {} });
+      fakeCloudinary.calls.push({ method, cloudName, endpoint: 'delete_resources', resourceType, publicIds: ids, params: {} });
       const deleted: Record<string, string> = {};
       for (const id of ids) deleted[id] = fakeCloudinary.assets.delete(id) ? 'deleted' : 'not_found';
       return json(200, { deleted, partial: false });
     }
     const prefix = url.searchParams.get('prefix') ?? '';
-    fakeCloudinary.calls.push({ method, endpoint: 'list', resourceType, publicIds: [], params: { prefix } });
+    fakeCloudinary.calls.push({ method, cloudName, endpoint: 'list', resourceType, publicIds: [], params: { prefix } });
     const matching = [...fakeCloudinary.assets.entries()]
       .filter(([id, a]) => id.startsWith(prefix) && a.resourceType === resourceType && a.type === type)
       .sort(([a], [b]) => a.localeCompare(b));
@@ -125,7 +129,7 @@ const handle = async (url: URL, init: RequestInit | undefined): Promise<Response
   // Upload API: /<rt>/<action>
   const [resourceType = 'image', action = ''] = parts;
   const publicId = params['public_id'] ?? '';
-  fakeCloudinary.calls.push({ method, endpoint: action, resourceType, publicIds: [publicId], params });
+  fakeCloudinary.calls.push({ method, cloudName, endpoint: action, resourceType, publicIds: [publicId], params });
 
   if (action === 'explicit') {
     if (fakeCloudinary.failExplicit) return json(500, { error: { message: 'fake explicit failure' } });
@@ -138,6 +142,7 @@ const handle = async (url: URL, init: RequestInit | undefined): Promise<Response
       resource_type: asset.resourceType,
       ...(asset.width !== undefined && { width: asset.width }),
       ...(asset.height !== undefined && { height: asset.height }),
+      ...(asset.duration !== undefined && params['media_metadata'] === 'true' && { duration: asset.duration }),
       secure_url: `https://res.cloudinary.com/fake/${asset.resourceType}/upload/${publicId}.${asset.format}`,
     });
   }

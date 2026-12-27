@@ -4,7 +4,9 @@ import { HttpError } from '../../shared/errors/http-error.js';
 import { publicApiGuard } from './api-key.middleware.js';
 import { discoverVendor, discoverVendors } from '../vendor/vendor-discovery.js';
 import { vendorCategoryList } from '../vendor/vendor-categories.js';
-import { listPublicEvents } from '../public-website/public-events.service.js';
+import { guideService } from '../guide/guide.service.js';
+import { websiteIdOf } from '../public-website/event-ref.util.js';
+import { findPublicEvent, listPublicEvents } from '../public-website/public-events.service.js';
 import { parsePublicEventQuery, parsePublicProfileLocation, parsePublicVendorQuery } from '../public-website/public-query.util.js';
 import { placesGuard, suggestPublicPlaces } from '../public-website/public-places.service.js';
 import { cachedPublicAnswer, publicCacheKey, setPublicCacheHeaders } from '../public-website/public-cache.util.js';
@@ -25,7 +27,9 @@ import { publicPageBody, vendorPageService, VENDOR_PAGE_ERROR_CODES, VENDOR_PAGE
 //  integrators: docs/public-api.md.
 //
 //  GET /public/v1/ping           proves a key works from where it's called
+//  GET /public/v1/guide          the Get Started Guide (Ticket 19; publicWebsite off too)
 //  GET /public/v1/events         upcoming events (publicEvents)
+//  GET /public/v1/events/:ref    one event's page (publicEvents; Ticket 19)
 //  GET /public/v1/vendors        vendors (vendors)
 //  GET /public/v1/vendors/:id    one vendor's public profile (vendors)
 //  GET /public/v1/categories     the vendor service categories (vendors)
@@ -48,6 +52,18 @@ import { publicPageBody, vendorPageService, VENDOR_PAGE_ERROR_CODES, VENDOR_PAGE
 // ─────────────────────────────────────────
 
 const router = Router();
+
+// The Get Started Guide (guide.service.ts), with the same key, origin and
+// limits as every read. Before the publicWebsite check: the guide is live
+// before the rest of the website is (Levy, 27 Dec).
+router.get('/guide', ...publicApiGuard, async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const folders = await cachedPublicAnswer(publicCacheKey('guide', {}), () => guideService.publicGuide());
+    setPublicCacheHeaders(res);
+    res.status(200).json({ status: 'ok', data: folders });
+  } catch (err) { next(err); }
+});
+
 router.use(requireFeature('publicWebsite'));
 
 // { subjectType, subjectId, metric, source }: what a browser saw and the
@@ -86,6 +102,21 @@ router.get('/events', requireFeature('publicEvents'), async (req: Request, res: 
     recordAppearances(req, 'EVENT', result.items, 'WEBSITE');
     setPublicCacheHeaders(res);
     res.status(200).json({ status: 'ok', data: result.items, page: result.page });
+  } catch (err) { next(err); }
+});
+
+// One event, by the ref its websitePath ends with: the id at the end finds
+// it, only while it is on the website. A ref that isn't its current one (an
+// earlier name, other letter case) answers { redirectTo: <current ref> }, as
+// a renamed vendor page does. Anything else, whatever the reason, the same 404.
+router.get('/events/:ref', requireFeature('publicEvents'), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const ref = req.params['ref'] as string;
+    const websiteId = websiteIdOf(ref);
+    const event = websiteId ? await cachedPublicAnswer(publicCacheKey('event', { websiteId }), () => findPublicEvent(websiteId)) : null;
+    if (!event) throw new HttpError(404, 'Event not found', 'PUBLIC_EVENT_NOT_FOUND');
+    setPublicCacheHeaders(res);
+    res.status(200).json({ status: 'ok', data: event.ref === ref ? event : { redirectTo: event.ref } });
   } catch (err) { next(err); }
 });
 

@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { requireCloudinaryConfig } from './cloudinary.client.js';
+import { cloudinaryConfigs, requireCloudinaryConfig } from './cloudinary.client.js';
 
 // ─────────────────────────────────────────
 //  CLOUDINARY NOTIFICATION SIGNATURES
@@ -22,8 +22,8 @@ const safeEqualHex = (a: string, b: string): boolean => {
   return left.length === right.length && crypto.timingSafeEqual(left, right);
 };
 
-export const signNotification = (rawBody: string, timestamp: string, algorithm: 'sha1' | 'sha256' = 'sha1'): string =>
-  crypto.createHash(algorithm).update(rawBody + timestamp + requireCloudinaryConfig().apiSecret).digest('hex');
+export const signNotification = (rawBody: string, timestamp: string, algorithm: 'sha1' | 'sha256' = 'sha1', apiSecret: string = requireCloudinaryConfig().apiSecret): string =>
+  crypto.createHash(algorithm).update(rawBody + timestamp + apiSecret).digest('hex');
 
 export const isNotificationSignatureValid = (
   rawBody: string,
@@ -35,5 +35,10 @@ export const isNotificationSignatureValid = (
   const ageMs = now.getTime() - Number(timestamp) * 1000;
   if (ageMs > NOTIFICATION_MAX_AGE_MS || ageMs < -5 * 60 * 1000) return false;
   const given = signature.toLowerCase();
-  return safeEqualHex(given, signNotification(rawBody, timestamp, 'sha1')) || safeEqualHex(given, signNotification(rawBody, timestamp, 'sha256'));
+  // The main account's secret, or the guide's when it has its own.
+  return cloudinaryConfigs().some(
+    ({ apiSecret }) =>
+      safeEqualHex(given, signNotification(rawBody, timestamp, 'sha1', apiSecret)) ||
+      safeEqualHex(given, signNotification(rawBody, timestamp, 'sha256', apiSecret))
+  );
 };

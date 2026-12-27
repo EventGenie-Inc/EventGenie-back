@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { type StoredFileStatus } from '@prisma/client';
 import { HttpError } from '../../shared/errors/http-error.js';
-import { listResources, type CloudinaryDeliveryType, type CloudinaryResourceType, type ListedResource } from '../../shared/cloudinary/cloudinary.client.js';
+import { cloudinaryConfigs, listResources, type CloudinaryDeliveryType, type CloudinaryResourceType, type ListedResource } from '../../shared/cloudinary/cloudinary.client.js';
 import { reportError } from '../../shared/monitoring/error-reporting.js';
 import { environmentPrefix, LEGACY_PREFIX } from '../upload/upload-folders.js';
 import { storedFileRepository } from './stored-file.repository.js';
@@ -48,18 +48,28 @@ export const isoWeekKey = (now: Date): string => {
   return `${d.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
 };
 
-const listAll = async (prefix: string): Promise<Map<string, ListedResource>> => {
+const listAll = async (prefix: string, cloudName: string | null = null): Promise<Map<string, ListedResource>> => {
   const listed = new Map<string, ListedResource>();
   for (const resourceType of RESOURCE_TYPES) {
     for (const type of DELIVERY_TYPES) {
       let cursor: string | null = null;
       do {
-        const page = await listResources(resourceType, type, prefix, cursor);
+        const page = await listResources(resourceType, type, prefix, cursor, cloudName);
         if (!page.ok) throw new Error(`Listing ${resourceType}/${type} failed: ${page.reason}`);
         for (const r of page.resources) listed.set(r.publicId, r);
         cursor = page.nextCursor;
       } while (cursor);
     }
+  }
+  return listed;
+};
+
+// This environment's files in every account in use (the guide's videos may
+// have their own). A public id ends in a UUID, so none is in two.
+const listEnvironment = async (prefix: string): Promise<Map<string, ListedResource>> => {
+  const listed = new Map<string, ListedResource>();
+  for (const { cloudName } of cloudinaryConfigs()) {
+    for (const [publicId, file] of await listAll(prefix, cloudName)) listed.set(publicId, file);
   }
   return listed;
 };
@@ -78,7 +88,7 @@ const rowsWithPrefix = async (prefix: string) => {
 export const reconcile = async () => {
   const envPrefix = environmentPrefix();
   const [envListed, legacyListed, envRows, legacyRows] = await Promise.all([
-    listAll(envPrefix),
+    listEnvironment(envPrefix),
     listAll(LEGACY_PREFIX),
     rowsWithPrefix(envPrefix),
     rowsWithPrefix(LEGACY_PREFIX),

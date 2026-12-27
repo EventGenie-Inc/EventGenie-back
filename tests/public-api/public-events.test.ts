@@ -365,12 +365,13 @@ describe('each item: public-safe, built by hand', () => {
     const item = mine((await search(HERE)).data, [event.id])[0]!;
     const stored = await prisma.event.findUniqueOrThrow({ where: { id: event.id }, include: { eventDays: true } });
 
-    expect(Object.keys(item).sort()).toEqual(['admission', 'cardImageUrl', 'days', 'distanceKm', 'format', 'id', 'name', 'ringKm', 'url'].sort());
+    expect(Object.keys(item).sort()).toEqual(['admission', 'cardImageUrl', 'days', 'distanceKm', 'format', 'id', 'name', 'ringKm', 'url', 'websitePath'].sort());
     expect(item).toMatchObject({
       id: event.id,
       name: event.name,
       cardImageUrl: 'https://res.cloudinary.com/demo/image/upload/cover.jpg',
       url: `https://www.e-velope.co.za/register?token=${stored.shareToken}`,
+      websitePath: expect.stringMatching(new RegExp(`-${stored.websiteId}$`)),
       format: 'MIXED',
       admission: 'REGISTRATION',
       distanceKm: 3,

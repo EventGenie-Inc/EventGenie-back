@@ -789,6 +789,12 @@ model Event {
   // (eventRepository.update). The website shows an event only while all
   // three hold, checked when it reads.
   showOnWebsite               Boolean         @default(false)
+  // Ticket 19: the short id in its address on e-velope's website,
+  // /upcoming-events/<name>-<websiteId>. Given once, the first time the
+  // website reads the event while it is listed (public-events.service.ts),
+  // and never changed; null until then. Not a credential: it opens nothing
+  // unless the event is on the website.
+  websiteId                   String?         @unique
   isArchived                  Boolean         @default(false)
   // When the event was archived; null while it is live (restoring clears
   // it). Starts the Memory Hub retention clock: 30 days later its photos
@@ -3778,6 +3784,9 @@ enum StoredFileKind {
   VENDOR_SPACE
   VENDOR_SERVICE
   VENDOR_PRODUCT
+  // A Get Started Guide video (GuideVideo): the platform's, held by the
+  // internal e-velope organisation.
+  GUIDE_VIDEO
 }
 
 enum StoredFileStatus {
@@ -3802,6 +3811,9 @@ enum StoredFileDeliveryType {
 model StoredFile {
   id                  String                 @id @default(cuid())
   publicId            String                 @unique
+  // The Cloudinary account (cloud name) the file is in. Null: the main one.
+  // Written for guide videos, whose account can differ (GUIDE_CLOUDINARY_*).
+  cloudName           String?
   resourceType        StoredFileResourceType
   deliveryType        StoredFileDeliveryType @default(UPLOAD)
   kind                StoredFileKind
@@ -3849,6 +3861,7 @@ model StoredFile {
   guestDocument     GuestDocument?
   starter           InvitationStarter? @relation("InvitationStarterFile", fields: [starterId], references: [id], onDelete: SetNull)
   starterPreviews   InvitationStarter[] @relation("InvitationStarterPreview")
+  guideVideo        GuideVideo?
 
   @@index([status, nextDeleteAttemptAt])
   @@index([status, signedAt])
@@ -4458,4 +4471,52 @@ model AnalyticsDailyCount {
   @@id([subjectType, subjectId, date, metric, source])
   @@index([tenantId, date])
   @@index([date])
+}
+
+// ─────────────────────────────────────────
+//  GET STARTED GUIDE (Ticket 19, Round 1)
+//
+//  How-to videos on e-velope's website, in folders, made by the super admin
+//  (src/modules/guide/). The platform's, so no tenant. A video's file (its
+//  public id, size and format) is its StoredFile; the poster and playback
+//  addresses are built from it (guide-video-delivery.util.ts).
+// ─────────────────────────────────────────
+model GuideFolder {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  sortOrder   Int      @default(0)
+  isPublished Boolean  @default(false)
+  createdById String
+  updatedById String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  videos GuideVideo[]
+
+  @@index([sortOrder])
+}
+
+model GuideVideo {
+  id              String   @id @default(cuid())
+  folderId        String
+  title           String
+  description     String?
+  sortOrder       Int      @default(0)
+  isPublished     Boolean  @default(false)
+  storedFileId    String   @unique
+  // Whole seconds. Cloudinary's figure, else what the browser reported.
+  durationSeconds Int?
+  // The original's pixels, for the player's shape (many are portrait).
+  width           Int?
+  height          Int?
+  createdById     String
+  updatedById     String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  folder     GuideFolder @relation(fields: [folderId], references: [id], onDelete: Restrict)
+  storedFile StoredFile  @relation(fields: [storedFileId], references: [id], onDelete: Restrict)
+
+  @@index([folderId, sortOrder])
 }
