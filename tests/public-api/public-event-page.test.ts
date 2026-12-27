@@ -11,6 +11,7 @@ import app from '../../src/app.js';
 import { JSDOM } from 'jsdom';
 import { clearPublicCache } from '../../src/modules/public-website/public-cache.util.js';
 import { clearSitemapCache, renderSitemap } from '../../src/modules/public-website/sitemap.service.js';
+import { FEATURE_PAGES } from '../../src/modules/public-website/website-pages.js';
 import { eventRef, newWebsiteId, websiteIdOf } from '../../src/modules/public-website/event-ref.util.js';
 import { ALLOWED, inDays, makePublicKey, publicGet, WWW } from './helpers.js';
 
@@ -199,6 +200,22 @@ describe('GET /public/v1/events/:ref', () => {
 // ── The sitemap ─────────────────────────────
 
 const STATIC = ['/', '/features', '/pricing', '/contact-us', '/get-started-guide', '/mashware', '/terms', '/privacy-policy'];
+// A copy of the website's feature pages, slug and title. The list itself is
+// in the frontend repo: eventgenie-front/src/app/core/seo/feature-pages.ts
+// (FEATURE_PAGES). When it changes, change this and website-pages.ts.
+const FEATURES = [
+  ['event-calendar', 'Shared event calendar | e-velope'],
+  ['online-invitations', 'Online invitations by email and SMS | e-velope'],
+  ['rsvp-tracking', 'RSVP tracking for events | e-velope'],
+  ['guest-list', 'Guest list management | e-velope'],
+  ['event-programme', 'Event programme for guests | e-velope'],
+  ['qr-check-in', 'QR code check-in for events | e-velope'],
+  ['event-photos', 'Event photo sharing in one album | e-velope'],
+  ['reminders', 'SMS and email reminders for guests | e-velope'],
+  ['vendor-discovery', 'Discover event vendors near you | e-velope'],
+  ['vendor-websites', 'Vendor websites for event businesses | e-velope'],
+  ['upcoming-events-listing', 'List your upcoming event | e-velope'],
+];
 const sitemap = async () => {
   const res = await request(app).get('/sitemaps/website.xml').buffer(true).parse((r, done) => {
     let text = '';
@@ -222,6 +239,16 @@ const parse = (xml: string) => {
 };
 
 describe('GET /sitemaps/website.xml', () => {
+  it('has exactly the frontend’s feature pages, whatever is switched off', async () => {
+    expect(FEATURE_PAGES.map((p) => [p.slug, p.title])).toEqual(FEATURES);
+    for (const off of ['', 'publicWebsite,publicEvents,vendors']) {
+      vi.stubEnv('FEATURES_DISABLED', off);
+      clearSitemapCache();
+      const { locs } = await sitemap();
+      expect(locs.filter((l) => l.startsWith(`${WWW}/features/`)), off).toEqual(FEATURES.map(([slug]) => `${WWW}/features/${slug}`));
+    }
+  });
+
   it('the site’s pages, live vendor pages and website events, each once, on the website’s own host', async () => {
     const slug = freshSlug('live');
     const space = await pageSpace(pages.tenantId, pages.admin.id, { publicPageEnabled: true, pageSlug: slug });
@@ -293,9 +320,9 @@ describe('GET /sitemaps/website.xml', () => {
       clearSitemapCache();
       return (await sitemap()).locs;
     };
-    expect((await read('publicWebsite')).sort()).toEqual(STATIC.map((p) => `${WWW}${p}`).sort());
+    expect((await read('publicWebsite')).sort()).toEqual([...STATIC, ...FEATURES.map(([slug]) => `/features/${slug}`)].map((p) => `${WWW}${p}`).sort());
     const noEvents = await read('publicEvents');
-    expect([noEvents.some((l) => l.includes('/upcoming-events')), noEvents.includes(`${WWW}/v/${slug}`), noEvents.includes(`${WWW}/vendors`)]).toEqual([false, true, true]);
+    expect([noEvents.some((l) => l.startsWith(`${WWW}/upcoming-events`)), noEvents.includes(`${WWW}/v/${slug}`), noEvents.includes(`${WWW}/vendors`)]).toEqual([false, true, true]);
     const noVendors = await read('vendors');
     expect([noVendors.some((l) => l.includes('/v/') || l.endsWith('/vendors')), noVendors.includes(`${WWW}/upcoming-events/${ref}`)]).toEqual([false, true]);
   });

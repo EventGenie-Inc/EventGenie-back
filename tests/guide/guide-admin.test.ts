@@ -153,7 +153,7 @@ describe('the signed upload', () => {
     expect(d.maxFileSizeBytes).toBe(100 * MB);
     const { api_key: _key, signature, ...signed } = d.params as Record<string, string>;
     expect(signed).toMatchObject({ allowed_formats: 'mp4,mov,webm', folder: 'dev/platform/guide', eager_async: 'true' });
-    expect(signed['eager']!.split('|')).toHaveLength(4);
+    expect(signed['eager']!.split('|')).toHaveLength(13);
     // Every field is under the signature: none can be changed or dropped.
     const text = Object.keys(signed).sort().map((k) => `${k}=${signed[k]}`).join('&');
     expect(signature).toBe(createHash('sha1').update(text + process.env['CLOUDINARY_API_SECRET']).digest('hex'));

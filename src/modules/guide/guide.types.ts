@@ -1,4 +1,4 @@
-import { type GuideVideoUrls } from '../../shared/cloudinary/guide-video-delivery.util.js';
+import { type GuidePosterUrls, type GuideVideoUrls } from '../../shared/cloudinary/guide-video-delivery.util.js';
 
 export const GUIDE_ERROR_CODES = {
   FIELD_INVALID: 'GUIDE_FIELD_INVALID',
@@ -37,7 +37,7 @@ export interface AdminGuideFolder {
 }
 
 // GET /public/v1/guide: an allowlist.
-export interface PublicGuideVideo extends GuideVideoUrls {
+export interface PublicGuideVideo extends GuideVideoUrls, GuidePosterUrls {
   id: string;
   title: string;
   description: string | null;

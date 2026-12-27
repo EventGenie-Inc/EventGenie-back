@@ -149,6 +149,7 @@ order to show them. A folder may have no videos yet (`videos` is empty).
           "width": 1080,
           "height": 1920,
           "posterUrl": "https://res.cloudinary.com/….jpg",
+          "posterSrcSet": "https://res.cloudinary.com/….jpg 320w, https://res.cloudinary.com/….jpg 640w, https://res.cloudinary.com/….jpg 960w",
           "playbackUrl": "https://res.cloudinary.com/….mp4",
           "fallbackUrl": "https://res.cloudinary.com/….mp4"
         }
@@ -163,11 +164,12 @@ order to show them. A folder may have no videos yet (`videos` is empty).
 | `description` | Plain text, may have line breaks, or `null`. |
 | `durationSeconds` | Whole seconds, or `null` when it isn't known. |
 | `width`, `height` | The original's size in pixels, for its shape (many are upright), or `null`. |
-| `posterUrl` | A still picture to show before it plays. |
+| `posterUrl` | A still picture to show before it plays, at most 640 pixels wide, in the best format the browser takes (AVIF, WebP or JPG). |
+| `posterSrcSet` | The same picture 320, 640 and 960 pixels wide, ready for an `<img srcset>`: give the `<img>` a `sizes` and use `posterUrl` as its `src`. Never wider than the video, so a narrow video has fewer or smaller sizes. Upright videos keep their shape. |
 | `playbackUrl` | The video, in the best format the browser asking for it plays. Use it first. |
 | `fallbackUrl` | The same video as an H.264 MP4, which every browser plays. |
 
-Use the three addresses exactly as they are: any other size or format
+Use these addresses exactly as they are: any other size or format
 in them may be refused.
 
 This route works even while the events and vendor routes are switched off.
@@ -553,7 +555,7 @@ a day.
 
 Not part of this API, and needs no key: `GET /sitemaps/website.xml` on the
 share host (production: `https://go.e-velope.co.za/sitemaps/website.xml`)
-lists the website's own pages, every live vendor page and every event on the
+lists the website's own pages (each feature's page included), every live vendor page and every event on the
 website, for search engines. It is rebuilt at most once an hour.
 
 ## Availability
