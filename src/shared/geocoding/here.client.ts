@@ -1,4 +1,4 @@
-import { type AddressSuggestion, type ResolvedAddress, type StructuredAddress } from './here.types.js';
+import { type AddressSuggestion, type PlaceSuggestion, type ResolvedAddress, type StructuredAddress } from './here.types.js';
 
 // ─────────────────────────────────────────
 //  HERE CLIENT
@@ -40,6 +40,7 @@ interface HereAutosuggestItem {
   title: string;
   resultType: string;
   address?: HereAddressBlock;
+  position?: { lat: number; lng: number };
 }
 
 interface HereAutosuggestResponse {
@@ -53,7 +54,9 @@ interface HereLookupResponse {
   position?: { lat: number; lng: number };
 }
 
-const fetchWithTimeout = async (url: URL): Promise<Response> => {
+// With a signal, the caller's own deadline replaces the default timeout.
+const fetchWithTimeout = async (url: URL, signal?: AbortSignal): Promise<Response> => {
+  if (signal) return fetch(url, { signal });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
@@ -81,7 +84,7 @@ const toStructuredAddress = (address?: HereAddressBlock): StructuredAddress => (
   ...(address?.houseNumber !== undefined && { houseNumber: address.houseNumber }),
 });
 
-export const hereAutosuggest = async (query: string): Promise<AddressSuggestion[]> => {
+const fetchSuggestItems = async (query: string, signal?: AbortSignal): Promise<HereAutosuggestItem[]> => {
   const apiKey = requireApiKey();
 
   const url = new URL(AUTOSUGGEST_URL);
@@ -90,7 +93,7 @@ export const hereAutosuggest = async (query: string): Promise<AddressSuggestion[
   url.searchParams.set('in', 'countryCode:ZAF');
   url.searchParams.set('apiKey', apiKey);
 
-  const res = await fetchWithTimeout(url);
+  const res = await fetchWithTimeout(url, signal);
   if (!res.ok) {
     throw new Error(`HERE autosuggest request failed with status ${res.status}`);
   }
@@ -102,23 +105,53 @@ export const hereAutosuggest = async (query: string): Promise<AddressSuggestion[
   // near me") whose `id` HERE's own docs say is NOT resolvable via Lookup.
   // Filtered out here so every id this function returns is guaranteed to
   // work with hereLookup below.
-  return (body.items ?? [])
-    .filter((item) => item.address !== undefined)
-    .map((item) => ({
-      id: item.id,
-      title: item.title,
-      label: item.address?.label ?? item.title,
-    }));
+  return (body.items ?? []).filter((item) => item.address !== undefined);
 };
 
-export const hereLookup = async (id: string): Promise<ResolvedAddress> => {
+export const hereAutosuggest = async (query: string): Promise<AddressSuggestion[]> =>
+  (await fetchSuggestItems(query)).map((item) => ({
+    id: item.id,
+    title: item.title,
+    label: item.address?.label ?? item.title,
+  }));
+
+// Places with their coordinates, at most `limit`, in HERE's order (the
+// public website's place search). Autosuggest gives most items' position
+// itself; the rest are looked up. HERE's Autocomplete endpoint never gives
+// one, so it would cost a lookup per item. `signal` is the one deadline for
+// all of it. An item whose lookup fails is left out and `complete` is false;
+// if that leaves nothing, the failure is thrown.
+export const hereSuggestPlaces = async (
+  query: string,
+  { limit, signal }: { limit: number; signal: AbortSignal }
+): Promise<{ places: PlaceSuggestion[]; complete: boolean }> => {
+  const items = (await fetchSuggestItems(query, signal))
+    // `in` above is already a hard filter; this never lets another country through.
+    .filter((item) => item.address?.countryCode === undefined || item.address.countryCode === 'ZAF')
+    .slice(0, limit);
+
+  const settled = await Promise.allSettled(
+    items.map(async (item): Promise<PlaceSuggestion> => {
+      const at = item.position
+        ? { latitude: item.position.lat, longitude: item.position.lng }
+        : await hereLookup(item.id, signal);
+      return { id: item.id, label: item.address?.label ?? item.title, latitude: at.latitude, longitude: at.longitude };
+    })
+  );
+  const places = settled.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+  const failure = settled.find((r) => r.status === 'rejected');
+  if (failure && places.length === 0) throw failure.reason;
+  return { places, complete: failure === undefined };
+};
+
+export const hereLookup = async (id: string, signal?: AbortSignal): Promise<ResolvedAddress> => {
   const apiKey = requireApiKey();
 
   const url = new URL(LOOKUP_URL);
   url.searchParams.set('id', id);
   url.searchParams.set('apiKey', apiKey);
 
-  const res = await fetchWithTimeout(url);
+  const res = await fetchWithTimeout(url, signal);
   if (!res.ok) {
     throw new Error(`HERE lookup request failed with status ${res.status}`);
   }
