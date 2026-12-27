@@ -193,7 +193,8 @@ describe('the purge: 30 days after archiving, not before', () => {
     expect(mockDestroyAsset.mock.calls.map((c) => c[0] as string)).not.toContain(cover);
     // Through the worker: each file's StoredFile closed, the CDN copy invalidated.
     for (const item of [photo, video]) expect((await fileOf(item.cloudinaryPublicId)).status).toBe('DELETED');
-    expect(mockDestroyAsset.mock.calls.find((c) => c[0] === photo.cloudinaryPublicId)![2]).toEqual({ type: 'upload', invalidate: true });
+    // cloudName null: the main Cloudinary account.
+    expect(mockDestroyAsset.mock.calls.find((c) => c[0] === photo.cloudinaryPublicId)![2]).toEqual({ type: 'upload', invalidate: true, cloudName: null });
 
     const after = await items(ev);
     expect(after).toHaveLength(4);

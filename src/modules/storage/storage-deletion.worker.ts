@@ -83,6 +83,7 @@ const deleteBatch = async (batch: ClaimedFile[], now: Date): Promise<{ deleted: 
         type: DELIVERY[file.deliveryType],
         // A private file has no public CDN copy to clear.
         invalidate: file.deliveryType === 'UPLOAD',
+        cloudName: file.cloudName,
       });
       if (result.ok) {
         done.push(file.id);

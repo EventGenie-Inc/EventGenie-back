@@ -2,7 +2,8 @@
 
 The public API gives read access to e-velope's public data: upcoming
 events that organisers have chosen to show on e-velope's website, and the
-vendors listed there. It is what e-velope's own website uses. Every route
+vendors listed there, and the videos of the Get Started Guide. It is what
+e-velope's own website uses. Every route
 answers with public data only. One route, [`POST /track`](#post-track), counts
 a view or a click.
 
@@ -92,6 +93,7 @@ as they are, without converting them to a time zone.
 | 403 | `API_KEY_ORIGIN_NOT_ALLOWED` | No `Origin` header, or not one of the key's origins. |
 | 403 | (none) | A browser `Origin` the API's CORS rules don't allow. |
 | 404 | (none), message `Route not found` | The route doesn't exist, or the feature is switched off on this environment. |
+| 404 | `PUBLIC_EVENT_NOT_FOUND` | No event on the website has that `ref`, for any reason. |
 | 404 | `PUBLIC_VENDOR_NOT_FOUND` | The vendor doesn't exist or isn't shown on the website. |
 | 404 | `VENDOR_PAGE_UNAVAILABLE`, message `This site is currently unavailable.` | No vendor page is available under that name, for any reason. |
 | 400 | `TRACK_INVALID` | A beacon's body can't be read. The message says which field. |
@@ -123,6 +125,52 @@ Checks that a key works from where it is called. Reads nothing.
 ```
 
 Not cached (`Cache-Control: no-store`).
+
+### `GET /guide`
+
+The Get Started Guide: short videos that show how e-velope works, in
+folders. No parameters, and not paged. Folders and their videos come in the
+order to show them. A folder may have no videos yet (`videos` is empty).
+
+```json
+{
+  "status": "ok",
+  "data": [
+    {
+      "id": "cmz1…",
+      "name": "Getting started",
+      "description": "Set up your first event.",
+      "videos": [
+        {
+          "id": "cmz2…",
+          "title": "Create an event",
+          "description": null,
+          "durationSeconds": 61,
+          "width": 1080,
+          "height": 1920,
+          "posterUrl": "https://res.cloudinary.com/….jpg",
+          "playbackUrl": "https://res.cloudinary.com/….mp4",
+          "fallbackUrl": "https://res.cloudinary.com/….mp4"
+        }
+      ]
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `description` | Plain text, may have line breaks, or `null`. |
+| `durationSeconds` | Whole seconds, or `null` when it isn't known. |
+| `width`, `height` | The original's size in pixels, for its shape (many are upright), or `null`. |
+| `posterUrl` | A still picture to show before it plays. |
+| `playbackUrl` | The video, in the best format the browser asking for it plays. Use it first. |
+| `fallbackUrl` | The same video as an H.264 MP4, which every browser plays. |
+
+Use the three addresses exactly as they are: any other size or format
+in them may be refused.
+
+This route works even while the events and vendor routes are switched off.
 
 ### `GET /events`
 
@@ -165,6 +213,7 @@ Each event:
   "name": "Jazz on the Lawn",
   "cardImageUrl": "https://res.cloudinary.com/…/cover.jpg",
   "url": "https://www.e-velope.co.za/register?token=…",
+  "websitePath": "/upcoming-events/jazz-on-the-lawn-k7f2q",
   "format": "IN_PERSON",
   "admission": "REGISTRATION",
   "days": [
@@ -190,6 +239,7 @@ Each event:
 | `name` | Its name. |
 | `cardImageUrl` | Its card picture (its cover, else its invitation design's card), or `null` (show a default). |
 | `url` | Its public page, where people register or buy tickets. Link to it as it is. |
+| `websitePath` | The path of its own page on e-velope's website. What follows `/upcoming-events/` is its `ref`, for [`GET /events/:ref`](#get-eventsref). |
 | `format` | `IN_PERSON`, `ONLINE`, or `MIXED` (some days of each). |
 | `admission` | `TICKETS` (a paid event), `REGISTRATION` (free; a day not yet ended takes registrations), or `FREE`. The page shows whether registration or sales are open right now. |
 | `days` | Every day of the event, earliest first, including days that have `ended`. `locationType` is `VENUE` or `ONLINE`. `venueName` and `area` ("Suburb, City") are `null` for an online day, and either may be `null` for a venue day. |
@@ -198,6 +248,36 @@ Each event:
 
 Never included: street addresses, exact coordinates, online meeting links,
 the organisation, or any other id.
+
+### `GET /events/:ref`
+
+One event, for its own page. `ref` is the end of the event's `websitePath`,
+for example `jazz-on-the-lawn-k7f2q`: the event's name, then a short id. The
+short id alone finds the event, and never changes.
+
+`data` is the event exactly as in [`GET /events`](#get-events) (without a
+distance), and:
+
+| Field | Meaning |
+|---|---|
+| `ref` | Its current `ref`. |
+| `hostName` | Who hosts it, or `null`. |
+| `description` | Its description, plain text, or `null`. |
+
+`url` is where people register or buy tickets.
+
+**When the `ref` isn't the current one** (the event was renamed, or the
+letter case differs) but its short id is right, the answer is a `200` with
+only the current one:
+
+```json
+{ "status": "ok", "data": { "redirectTo": "jazz-in-the-park-k7f2q" } }
+```
+
+Send the visitor to `/upcoming-events/<redirectTo>`.
+
+An event has a page only while `GET /events` lists it. Otherwise, whatever
+the reason, the answer is a `404 PUBLIC_EVENT_NOT_FOUND`.
 
 ### `GET /vendors`
 
@@ -469,8 +549,15 @@ a day.
 { "status": "error", "message": "Place search isn't available right now. Please try again in a moment.", "code": "PLACES_UNAVAILABLE" }
 ```
 
+## The website's sitemap
+
+Not part of this API, and needs no key: `GET /sitemaps/website.xml` on the
+share host (production: `https://go.e-velope.co.za/sitemaps/website.xml`)
+lists the website's own pages, every live vendor page and every event on the
+website, for search engines. It is rebuilt at most once an hour.
+
 ## Availability
 
 The events routes and the vendor routes (vendor pages included) can each be
 switched off on an environment. While they are off they answer `404 Route not found`, whatever
-the key.
+the key. `GET /guide` is always on.

@@ -79,6 +79,11 @@ process.env.SMS_SENDS_PER_SECOND = '1000';
 // ─────────────────────────────────────────
 process.env.STORAGE_ENV = 'dev';
 process.env.STORAGE_NOTIFICATION_URL = '';
+// The guide's videos in the main account, unless a test sets its own.
+process.env.GUIDE_CLOUDINARY_CLOUD_NAME = '';
+process.env.GUIDE_CLOUDINARY_API_KEY = '';
+process.env.GUIDE_CLOUDINARY_API_SECRET = '';
+process.env.GUIDE_VIDEO_MAX_MB = '';
 installFakeCloudinary();
 
 // ─────────────────────────────────────────

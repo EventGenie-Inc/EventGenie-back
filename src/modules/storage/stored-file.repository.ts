@@ -15,6 +15,8 @@ const OPEN_FOR_DELETION: StoredFileStatus[] = ['SIGNED', 'UPLOADED', 'ATTACHED']
 
 export interface NewStoredFile {
   publicId: string;
+  // The Cloudinary account it is in; null or absent: the main one.
+  cloudName?: string | null;
   resourceType: StoredFileResourceType;
   deliveryType: StoredFileDeliveryType;
   kind: StoredFileKind;
@@ -40,6 +42,7 @@ export interface VendorFileOwner {
 export interface ClaimedFile {
   id: string;
   publicId: string;
+  cloudName: string | null;
   resourceType: StoredFileResourceType;
   deliveryType: StoredFileDeliveryType;
   deleteAttempts: number;
@@ -147,7 +150,7 @@ export const storedFileRepository = {
       )
       UPDATE "StoredFile" AS f SET "nextDeleteAttemptAt" = ${leaseUntil}
       FROM due WHERE f."id" = due."id"
-      RETURNING f."id", f."publicId", f."resourceType", f."deliveryType", f."deleteAttempts"`,
+      RETURNING f."id", f."publicId", f."cloudName", f."resourceType", f."deliveryType", f."deleteAttempts"`,
 
   // A guest document's row records it too (deletedAt), in the same
   // transaction: its file is gone.

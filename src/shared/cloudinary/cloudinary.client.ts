@@ -12,7 +12,7 @@ import { signCloudinaryParams } from './cloudinary-signature.util.js';
 //  callers need directly: deleting assets by id, one or a batch.
 // ─────────────────────────────────────────
 
-interface CloudinaryConfig {
+export interface CloudinaryConfig {
   cloudName: string;
   apiKey: string;
   apiSecret: string;
@@ -28,6 +28,47 @@ export const requireCloudinaryConfig = (): CloudinaryConfig => {
   }
 
   return { cloudName, apiKey, apiSecret };
+};
+
+// ─────────────────────────────────────────
+//  THE GUIDE'S OWN ACCOUNT (Ticket 19) — optional: GUIDE_CLOUDINARY_CLOUD_NAME,
+//  _API_KEY and _API_SECRET, all three or none (none: the main account). New
+//  guide videos go there. Every guide video's StoredFile names the account
+//  it went to (cloudName), so after a change the earlier ones still play
+//  from, and are deleted from, the account that holds them.
+// ─────────────────────────────────────────
+const separateGuideConfig = (): CloudinaryConfig | null => {
+  const read = (name: string): string => (process.env[name] ?? '').trim();
+  const cloudName = read('GUIDE_CLOUDINARY_CLOUD_NAME');
+  const apiKey = read('GUIDE_CLOUDINARY_API_KEY');
+  const apiSecret = read('GUIDE_CLOUDINARY_API_SECRET');
+  if (!cloudName && !apiKey && !apiSecret) return null;
+  if (!cloudName || !apiKey || !apiSecret) {
+    throw new Error('Set all of GUIDE_CLOUDINARY_CLOUD_NAME, GUIDE_CLOUDINARY_API_KEY and GUIDE_CLOUDINARY_API_SECRET, or none of them.');
+  }
+  return { cloudName, apiKey, apiSecret };
+};
+
+export const guideCloudinaryConfig = (): CloudinaryConfig => separateGuideConfig() ?? requireCloudinaryConfig();
+
+// server.ts: a half-set account stops the start, not an upload later.
+export const assertGuideCloudinaryConfigValid = (): void => {
+  separateGuideConfig();
+};
+
+// Every account in use, the main one first.
+export const cloudinaryConfigs = (): CloudinaryConfig[] => {
+  const main = requireCloudinaryConfig();
+  const guide = separateGuideConfig();
+  return guide && guide.cloudName !== main.cloudName ? [main, guide] : [main];
+};
+
+// The account a file is in (StoredFile.cloudName; null: the main one).
+const configFor = (cloudName: string | null | undefined): CloudinaryConfig => {
+  if (!cloudName) return requireCloudinaryConfig();
+  const config = cloudinaryConfigs().find((c) => c.cloudName === cloudName);
+  if (!config) throw new Error(`No keys are set for the Cloudinary account '${cloudName}'`);
+  return config;
 };
 
 export interface DestroyResult {
@@ -52,11 +93,11 @@ const UPLOAD_API_TIMEOUT_MS = 30_000;
 export const destroyAsset = async (
   publicId: string,
   resourceType: CloudinaryResourceType = 'image',
-  { type = 'upload', invalidate = false }: { type?: CloudinaryDeliveryType; invalidate?: boolean } = {}
+  { type = 'upload', invalidate = false, cloudName = null }: { type?: CloudinaryDeliveryType; invalidate?: boolean; cloudName?: string | null } = {}
 ): Promise<DestroyResult> => {
   let config: CloudinaryConfig;
   try {
-    config = requireCloudinaryConfig();
+    config = configFor(cloudName);
   } catch (error) {
     return { ok: false, reason: error instanceof Error ? error.message : "Uploads aren't available right now." };
   }
@@ -175,27 +216,27 @@ export const destroyAssets = async (
 //  nothing and answers with the asset's details, `bytes` included.
 // ─────────────────────────────────────────
 export type ExplicitResult =
-  | { ok: true; bytes: number; format: string | null; secureUrl: string | null; width: number | null; height: number | null }
+  | { ok: true; bytes: number; format: string | null; secureUrl: string | null; width: number | null; height: number | null; durationSeconds: number | null }
   | { ok: false; notFound: true }
   | { ok: false; notFound: false; reason: string };
 
 export const explicitResource = async (
   publicId: string,
   resourceType: CloudinaryResourceType,
-  type: CloudinaryDeliveryType = 'upload'
+  type: CloudinaryDeliveryType = 'upload',
+  // mediaMetadata: ask for a video's details too (its duration).
+  { cloudName = null, mediaMetadata = false }: { cloudName?: string | null; mediaMetadata?: boolean } = {}
 ): Promise<ExplicitResult> => {
   let config: CloudinaryConfig;
   try {
-    config = requireCloudinaryConfig();
+    config = configFor(cloudName);
   } catch (error) {
     return { ok: false, notFound: false, reason: error instanceof Error ? error.message : 'Cloudinary is not configured' };
   }
   const timestamp = Math.floor(Date.now() / 1000);
-  const signed = { public_id: publicId, timestamp, type };
+  const signed: Record<string, string | number> = { public_id: publicId, timestamp, type, ...(mediaMetadata && { media_metadata: 'true' }) };
   const body = new URLSearchParams({
-    public_id: publicId,
-    timestamp: String(timestamp),
-    type,
+    ...Object.fromEntries(Object.entries(signed).map(([k, v]) => [k, String(v)])),
     api_key: config.apiKey,
     signature: signCloudinaryParams(signed, config.apiSecret),
   });
@@ -207,12 +248,13 @@ export const explicitResource = async (
       signal: AbortSignal.timeout(UPLOAD_API_TIMEOUT_MS),
     });
     const json = (await res.json().catch(() => ({}))) as {
-      bytes?: number; format?: string; secure_url?: string; width?: number; height?: number; error?: { message?: string };
+      bytes?: number; format?: string; secure_url?: string; width?: number; height?: number; duration?: number | string; error?: { message?: string };
     };
     if (res.status === 404) return { ok: false, notFound: true };
     if (!res.ok || typeof json.bytes !== 'number') {
       return { ok: false, notFound: false, reason: json.error?.message ?? `HTTP ${res.status}` };
     }
+    const duration = Number(json.duration);
     return {
       ok: true,
       bytes: json.bytes,
@@ -222,6 +264,7 @@ export const explicitResource = async (
       // rendered card is checked against its format: invitation-design).
       width: typeof json.width === 'number' ? json.width : null,
       height: typeof json.height === 'number' ? json.height : null,
+      durationSeconds: Number.isFinite(duration) && duration > 0 ? duration : null,
     };
   } catch (error) {
     return { ok: false, notFound: false, reason: error instanceof Error ? error.message : 'Unknown error' };
@@ -301,11 +344,12 @@ export const listResources = async (
   resourceType: CloudinaryResourceType,
   type: CloudinaryDeliveryType,
   prefix: string,
-  cursor: string | null
+  cursor: string | null,
+  cloudName: string | null = null
 ): Promise<ListResourcesResult> => {
   let config: CloudinaryConfig;
   try {
-    config = requireCloudinaryConfig();
+    config = configFor(cloudName);
   } catch (error) {
     return { ok: false, reason: error instanceof Error ? error.message : 'Cloudinary is not configured' };
   }

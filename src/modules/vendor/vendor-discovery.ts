@@ -332,6 +332,31 @@ export const countDiscoverableVendors = async (options: DiscoveryOptions = {}): 
   return (await findVisible({}, null, null, options, options.now ?? new Date())).length;
 };
 
+// Every live vendor page, for the website's sitemap (Ticket 19): its current
+// name, and when what it shows last changed (the space, a service or a
+// product). The PAGE audience and livePageSlug, as everywhere.
+export const listLiveVendorPages = async (now: Date = new Date()): Promise<{ slug: string; lastModified: Date }[]> => {
+  if (!featuresAllow({ audience: 'PAGE' })) return [];
+  const found = new Set((await findVisible({}, null, null, { audience: 'PAGE' }, now)).filter((v) => v.foundByPage).map((v) => v.id));
+  const spaces = await prisma.vendorSpace.findMany({
+    where: { publicPageEnabled: true, pageSlug: { not: null } },
+    select: {
+      id: true,
+      publicPageEnabled: true,
+      pageSlug: true,
+      updatedAt: true,
+      vendorServices: { select: { updatedAt: true, products: { select: { updatedAt: true } } } },
+    },
+    orderBy: { pageSlug: 'asc' },
+  });
+  return spaces.flatMap((space) => {
+    const slug = livePageSlug(space, found.has(space.id));
+    if (!slug) return [];
+    const times = [space.updatedAt, ...space.vendorServices.flatMap((s) => [s.updatedAt, ...s.products.map((p) => p.updatedAt)])];
+    return [{ slug, lastModified: new Date(Math.max(...times.map((t) => t.getTime()))) }];
+  });
+};
+
 const byName = (a: { name: string; id: string }, b: { name: string; id: string }): number =>
   a.name.localeCompare(b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 

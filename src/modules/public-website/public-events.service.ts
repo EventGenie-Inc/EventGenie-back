@@ -8,6 +8,7 @@ import { endOfDayUtc } from '../event/event-status.util.js';
 import { unfinishedDay } from '../event/event-state-where.util.js';
 import { deriveVendorArea } from '../vendor/vendor-area.util.js';
 import { haversineDistanceKm, ringOf, type DiscoveryPage } from '../vendor/vendor-discovery.js';
+import { eventRef, eventWebsitePath, newWebsiteId } from './event-ref.util.js';
 import { type PublicEventQuery } from './public-query.util.js';
 
 // ─────────────────────────────────────────
@@ -51,7 +52,8 @@ import { type PublicEventQuery } from './public-query.util.js';
 //
 //  EACH ITEM is built by hand (an allowlist): the event's id and name, its
 //  card picture (the app's cards' rule, eventCardImage), its public page's
-//  URL, its live days (label, date, times, venue or online, venue name and
+//  URL, its page's path on the website (websitePath, event-ref.util.ts:
+//  Ticket 19), its live days (label, date, times, venue or online, venue name and
 //  area, whether it has ended), whether it is in person, online or mixed,
 //  and whether it is free, takes registration or sells tickets; distanceKm
 //  (whole km) and ringKm with coordinates. Never the address, coordinates,
@@ -77,11 +79,20 @@ export interface PublicEventListing {
   name: string;
   cardImageUrl: string | null;
   url: string;
+  websitePath: string;
   format: PublicEventFormat;
   admission: PublicEventAdmission;
   days: PublicEventDay[];
   distanceKm?: number;
   ringKm?: number | null;
+}
+
+// One event's own page (Ticket 19): the listing's item, and what its
+// registration page already shows anyone.
+export interface PublicEventDetail extends PublicEventListing {
+  ref: string;
+  hostName: string | null;
+  description: string | null;
 }
 
 // ── Text ─────────────────────────────────────
@@ -150,6 +161,24 @@ const plansAllow = async (tenants: Tenant[], now: Date): Promise<Set<string>> =>
   return new Set(allowed.filter((id): id is string => id !== null));
 };
 
+// ── Each event's id in its website address ──
+// Given the first time the website reads the event, so none is ever without
+// one, and never changed. Raw SQL: it isn't an edit of the event (updatedAt).
+const withWebsiteIds = async <T extends { id: string; websiteId: string | null }>(events: T[]): Promise<(T & { websiteId: string })[]> => {
+  for (const event of events) {
+    // Another request may give it one first (then that one is read), or an
+    // id may be another event's (then another is tried).
+    for (let tries = 0; event.websiteId === null && tries < 10; tries += 1) {
+      const id = newWebsiteId();
+      await prisma.$executeRaw`
+        UPDATE "Event" SET "websiteId" = ${id}
+        WHERE "id" = ${event.id} AND "websiteId" IS NULL AND NOT EXISTS (SELECT 1 FROM "Event" o WHERE o."websiteId" = ${id})`;
+      event.websiteId = (await prisma.event.findUnique({ where: { id: event.id }, select: { websiteId: true } }))?.websiteId ?? null;
+    }
+  }
+  return events.filter((e): e is T & { websiteId: string } => e.websiteId !== null);
+};
+
 // ── One event, for the analytics beacon (analytics-track.service.ts) ──
 // Named by its id or its share token; its id, or null.
 const named = (idOrToken: string): Prisma.EventWhereInput => ({ OR: [{ id: idOrToken }, { shareToken: idOrToken }] });
@@ -194,6 +223,50 @@ const toDay = (day: ListedDay, now: Date): PublicEventDay => {
     area: online ? null : deriveVendorArea(day.address),
     ended: hasEnded(day, now),
   };
+};
+
+// The item every website answer about an event starts from.
+const toListing = (event: ListedEvent & { websiteId: string }, upcoming: ListedDay[], now: Date): PublicEventListing => ({
+  id: event.id,
+  name: event.name,
+  cardImageUrl: eventCardImage(event, event.invitationDesigns[0]).cardImageUrl,
+  url: publicEventLinkFor(event.shareToken!),
+  websitePath: eventWebsitePath(event.name, event.websiteId),
+  format: formatOf(event.eventDays),
+  admission: admissionOf(event, upcoming),
+  days: event.eventDays.map((d) => toDay(d, now)),
+});
+
+// ── One event's page, by the id in its address (GET /public/v1/events/:ref) ──
+// Null unless it is on the website right now, by exactly the listing's rule.
+export const findPublicEvent = async (websiteId: string, now: Date = new Date()): Promise<PublicEventDetail | null> => {
+  if (!isFeatureEnabled('publicWebsite') || !isFeatureEnabled('publicEvents')) return null;
+  const event = await prisma.event.findFirst({ where: { AND: [listedWhere(now, null), { websiteId }] }, include: listedInclude });
+  if (!event || !(await plansAllow([event.tenant], now)).has(event.tenantId)) return null;
+  return {
+    ...toListing({ ...event, websiteId }, event.eventDays.filter((d) => !hasEnded(d, now)), now),
+    ref: eventRef(event.name, websiteId),
+    hostName: event.hostName,
+    description: event.description,
+  };
+};
+
+// ── Every event on the website, for its sitemap ──
+export const listWebsiteEventPages = async (now: Date = new Date()): Promise<{ websitePath: string; lastModified: Date }[]> => {
+  if (!isFeatureEnabled('publicWebsite') || !isFeatureEnabled('publicEvents')) return [];
+  const events = await prisma.event.findMany({
+    where: listedWhere(now, null),
+    select: { id: true, name: true, websiteId: true, updatedAt: true, tenantId: true, tenant: true, eventDays: { select: { updatedAt: true } } },
+    orderBy: { id: 'asc' },
+  });
+  const allowed = await plansAllow(
+    events.map((e) => e.tenant),
+    now
+  );
+  return (await withWebsiteIds(events.filter((e) => allowed.has(e.tenantId)))).map((e) => ({
+    websitePath: eventWebsitePath(e.name, e.websiteId),
+    lastModified: new Date(Math.max(e.updatedAt.getTime(), ...e.eventDays.map((d) => d.updatedAt.getTime()))),
+  }));
 };
 
 interface Ranked {
@@ -257,16 +330,12 @@ export const listPublicEvents = async (
   ranked.sort(coords && !query.q ? byRingThenSoonest : bySoonest);
 
   const total = ranked.length;
-  const items = ranked.slice((page - 1) * pageSize, page * pageSize).map(({ event, upcoming, distance }) => {
-    const listing: PublicEventListing = {
-      id: event.id,
-      name: event.name,
-      cardImageUrl: eventCardImage(event, event.invitationDesigns[0]).cardImageUrl,
-      url: publicEventLinkFor(event.shareToken!),
-      format: formatOf(event.eventDays),
-      admission: admissionOf(event, upcoming),
-      days: event.eventDays.map((d) => toDay(d, now)),
-    };
+  const shown = ranked.slice((page - 1) * pageSize, page * pageSize);
+  const websiteIds = new Map((await withWebsiteIds(shown.map((r) => r.event))).map((e) => [e.id, e.websiteId]));
+  const items = shown.flatMap(({ event, upcoming, distance }) => {
+    const websiteId = websiteIds.get(event.id);
+    if (!websiteId) return [];
+    const listing = toListing({ ...event, websiteId }, upcoming, now);
     if (coords && distance !== null) {
       // Whole km, as vendors: never a finer distance.
       const distanceKm = Math.round(distance);

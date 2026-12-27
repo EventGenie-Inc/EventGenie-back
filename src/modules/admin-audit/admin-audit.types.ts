@@ -168,6 +168,18 @@ export const ADMIN_AUDIT_ACTIONS = {
   // invoice's payment reinstated.
   CUSTOM_PLAN_FALLBACK_SEATS_LOCKED: 'CUSTOM_PLAN_FALLBACK_SEATS_LOCKED',
   CUSTOM_PLAN_SEATS_REINSTATED: 'CUSTOM_PLAN_SEATS_REINSTATED',
+  // Ticket 19: the Get Started Guide (guide.service.ts), platform-wide.
+  // Details: the folder's or video's id and name or title; an update's
+  // changes as { field: { from, to } } (publishing: isPublished; a move:
+  // folderId); an order's ids.
+  GUIDE_FOLDER_CREATED: 'GUIDE_FOLDER_CREATED',
+  GUIDE_FOLDER_UPDATED: 'GUIDE_FOLDER_UPDATED',
+  GUIDE_FOLDER_DELETED: 'GUIDE_FOLDER_DELETED',
+  GUIDE_FOLDERS_REORDERED: 'GUIDE_FOLDERS_REORDERED',
+  GUIDE_VIDEO_CREATED: 'GUIDE_VIDEO_CREATED',
+  GUIDE_VIDEO_UPDATED: 'GUIDE_VIDEO_UPDATED',
+  GUIDE_VIDEO_DELETED: 'GUIDE_VIDEO_DELETED',
+  GUIDE_VIDEOS_REORDERED: 'GUIDE_VIDEOS_REORDERED',
   // Any other super admin write, recorded by admin-audit.middleware.ts from
   // the request itself (method, path, which fields were sent).
   API_WRITE: 'API_WRITE',

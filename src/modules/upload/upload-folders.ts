@@ -109,6 +109,9 @@ export const designAssetFolder = (tenantId: string, eventId: string): string => 
 // ─────────────────────────────────────────
 export const starterAssetFolder = (starterId: string): string => `${storageEnv()}/platform/starters/${starterId}/asset`;
 export const starterPreviewFolder = (starterId: string): string => `${storageEnv()}/platform/starters/${starterId}/preview`;
+// A Get Started Guide video (Ticket 19): one flat folder, so moving a video
+// between the guide's own folders never moves its file.
+export const guideVideoFolder = (): string => `${storageEnv()}/platform/guide`;
 export const designRenderFolder = (tenantId: string, eventId: string): string => eventFileFolder(tenantId, eventId, 'DESIGN_RENDER');
 // Uploaded by this server itself (never signed for a browser) as private raw assets.
 export const guestDocumentFolder = (tenantId: string, eventId: string): string => eventFileFolder(tenantId, eventId, 'GUEST_DOCUMENT');

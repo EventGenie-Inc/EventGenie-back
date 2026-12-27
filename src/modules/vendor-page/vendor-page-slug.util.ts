@@ -1,3 +1,5 @@
+import { slugify } from '../../shared/utils/slug.util.js';
+
 // ─────────────────────────────────────────
 //  A VENDOR PAGE'S NAME (Ticket 21; Levy, 24 Dec)
 //
@@ -98,14 +100,7 @@ export const isPageSlugShaped = (slug: string): boolean => pageSlugProblem(slug)
 // short to stand alone ("AB", or a name with no Latin letters): with
 // "-events" after it, or "vendor-page" for nothing at all.
 export const slugBaseFromName = (name: string): string => {
-  const plain = name
-    .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
-    .toLowerCase()
-    .replace(/&/g, ' and ')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  const cut = plain.slice(0, PAGE_SLUG_MAX_LENGTH).replace(/-+$/, '');
+  const cut = slugify(name, PAGE_SLUG_MAX_LENGTH);
   if (cut.length >= PAGE_SLUG_MIN_LENGTH) return cut;
   return cut ? `${cut}-events` : 'vendor-page';
 };

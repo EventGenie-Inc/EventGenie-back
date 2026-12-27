@@ -3,7 +3,8 @@ import { type Prisma, type StoredFile, type StoredFileKind, type StoredFileResou
 import prisma from '../../shared/prisma/prisma.client.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { signCloudinaryParams } from '../../shared/cloudinary/cloudinary-signature.util.js';
-import { copyAssetFromUrl, explicitResource, requireCloudinaryConfig } from '../../shared/cloudinary/cloudinary.client.js';
+import { copyAssetFromUrl, explicitResource, guideCloudinaryConfig, requireCloudinaryConfig } from '../../shared/cloudinary/cloudinary.client.js';
+import { GUIDE_VIDEO_EAGER } from '../../shared/cloudinary/guide-video-delivery.util.js';
 import {
   DESIGN_ASSET_ALLOWED_FORMATS,
   DESIGN_ASSET_MAX_BYTES,
@@ -18,6 +19,8 @@ import {
   FEEDBACK_LOGO_ALLOWED_FORMATS,
   FEEDBACK_LOGO_MAX_BYTES,
   GUEST_DOCUMENT_CEILING_BYTES,
+  GUIDE_VIDEO_ALLOWED_FORMATS,
+  guideVideoMaxBytes,
   INVITATION_DESIGN_ALLOWED_FORMATS,
   INVITATION_DESIGN_MAX_BYTES,
   MEMORY_ITEM_IMAGE_ALLOWED_FORMATS,
@@ -30,6 +33,7 @@ import {
 import {
   eventFileFolder,
   feedbackLogoFolder,
+  guideVideoFolder,
   starterAssetFolder,
   starterPreviewFolder,
   tenantCoverFolder,
@@ -90,6 +94,7 @@ export const maxBytesFor = (kind: StoredFileKind, resourceType: StoredFileResour
     case 'VENDOR_SPACE':
     case 'VENDOR_SERVICE':
     case 'VENDOR_PRODUCT': return VENDOR_MEDIA_MAX_BYTES;
+    case 'GUIDE_VIDEO': return guideVideoMaxBytes();
   }
 };
 
@@ -169,6 +174,9 @@ const signingSpec = (input: SignUploadInput): { folder: string; resourceType: St
     case 'VENDOR_SERVICE':
     case 'VENDOR_PRODUCT':
       return { folder: vendorFileFolder(tenantId, needSpace(), kind), resourceType: 'IMAGE', allowedFormats: VENDOR_MEDIA_ALLOWED_FORMATS };
+    case 'GUIDE_VIDEO':
+      if (eventId) throw new Error(`No event may own a ${kind} upload`);
+      return { folder: guideVideoFolder(), resourceType: 'VIDEO', allowedFormats: GUIDE_VIDEO_ALLOWED_FORMATS };
   }
 };
 
@@ -222,6 +230,8 @@ export interface AcceptUploadInput {
   // size is already known (one explicit call): for a caller that checks
   // them (a design's rendered card). Its format is recorded on the row.
   measureImage?: boolean;
+  // The same for a video: its duration and pixel size.
+  measureVideo?: boolean;
 }
 
 export interface AcceptedUpload {
@@ -229,6 +239,8 @@ export interface AcceptedUpload {
   bytes: number;
   // With measureImage: Cloudinary's own figures.
   image?: { width: number | null; height: number | null; format: string | null };
+  // With measureVideo: Cloudinary's own figures.
+  video?: { width: number | null; height: number | null; durationSeconds: number | null };
 }
 
 export interface CopyFileInput {
@@ -289,7 +301,8 @@ export const storedFileService = {
   // ── Signing ─────────────────────────────
 
   signUpload: async (input: SignUploadInput, db: Db = prisma): Promise<UploadSignatureResponse> => {
-    const { cloudName, apiKey, apiSecret } = requireCloudinaryConfig();
+    const isGuideVideo = input.kind === 'GUIDE_VIDEO';
+    const { cloudName, apiKey, apiSecret } = isGuideVideo ? guideCloudinaryConfig() : requireCloudinaryConfig();
     const { folder, resourceType, allowedFormats } = signingSpec(input);
     const uuid = crypto.randomUUID();
     const timestamp = Math.floor(Date.now() / 1000);
@@ -298,6 +311,7 @@ export const storedFileService = {
     // The row first: a file can't reach Cloudinary without one.
     await storedFileRepository.create({
       publicId: `${folder}/${uuid}`,
+      cloudName: isGuideVideo ? cloudName : null,
       resourceType,
       deliveryType: 'UPLOAD',
       kind: input.kind,
@@ -317,6 +331,8 @@ export const storedFileService = {
       public_id: uuid,
       timestamp,
       ...(notify ? { notification_url: notify } : {}),
+      // Its playback versions and poster, made in the background once uploaded.
+      ...(isGuideVideo ? { eager: GUIDE_VIDEO_EAGER, eager_async: 'true' } : {}),
     };
     const signature = signCloudinaryParams(signed, apiSecret);
 
@@ -357,8 +373,12 @@ export const storedFileService = {
 
     let bytes = file.bytes;
     let image: AcceptedUpload['image'];
-    if (bytes === null || input.measureImage) {
-      const measured = await explicitResource(file.publicId, RESOURCE_TYPE[file.resourceType], file.deliveryType === 'PRIVATE' ? 'private' : 'upload');
+    let video: AcceptedUpload['video'];
+    if (bytes === null || input.measureImage || input.measureVideo) {
+      const measured = await explicitResource(file.publicId, RESOURCE_TYPE[file.resourceType], file.deliveryType === 'PRIVATE' ? 'private' : 'upload', {
+        cloudName: file.cloudName,
+        mediaMetadata: input.measureVideo === true,
+      });
       if (!measured.ok && measured.notFound) {
         // Signed but never uploaded (or already gone): nothing to save.
         await storedFileRepository.requestDeletion({ id: file.id }, now);
@@ -371,13 +391,14 @@ export const storedFileService = {
       bytes = measured.bytes;
       await storedFileRepository.recordMeasured(file.id, bytes, measured.format, now);
       if (input.measureImage) image = { width: measured.width, height: measured.height, format: measured.format };
+      if (input.measureVideo) video = { width: measured.width, height: measured.height, durationSeconds: measured.durationSeconds };
     }
 
     if (bytes > maxBytesFor(file.kind, file.resourceType)) {
       await storedFileRepository.requestDeletion({ id: file.id }, now);
       throw input.tooLarge(bytes);
     }
-    return { file: { ...file, bytes, ...(image ? { format: image.format } : {}) }, bytes, ...(image ? { image } : {}) };
+    return { file: { ...file, bytes, ...(image ? { format: image.format } : {}) }, bytes, ...(image ? { image } : {}), ...(video ? { video } : {}) };
   },
 
   // Ties an accepted file to its owner, inside the owner's own write. A

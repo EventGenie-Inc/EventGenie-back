@@ -95,6 +95,8 @@ import { assertSmsProviderConfigValid } from './shared/messaging/sms-provider.js
 import { assertShareUrlConfigValid } from './shared/utils/share-url.util.js';
 import { analyticsAdminRouter, analyticsRouter } from './modules/analytics/analytics.router.js';
 import sharePreviewRouter from './modules/share-preview/share-preview.router.js';
+import sitemapRouter from './modules/public-website/sitemap.router.js';
+import { adminGuideRouter } from './modules/guide/guide.router.js';
 
 // ─────────────────────────────────────────
 //  FEATURE FLAGS
@@ -489,6 +491,9 @@ app.use('/api/admin/invitation-starters', adminInvitationStarterRouter);
 // The public API's keys (Ticket 18): made, listed and revoked by the super
 // admin, every change audited (global 404 for anyone else).
 app.use('/api/admin/api-keys', apiKeyAdminRouter);
+// The Get Started Guide's folders and videos (Ticket 19), super admin only;
+// the website reads them at /public/v1/guide.
+app.use('/api/admin/guide', adminGuideRouter);
 
 // ─────────────────────────────────────────
 //  PUBLIC ANALYTICS (Ticket 18, Round 5; publicWebsite)
@@ -511,6 +516,13 @@ app.use('/api/admin/analytics', analyticsAdminRouter);
 //  own gate. Before the share links' root router.
 // ─────────────────────────────────────────
 app.use('/public/v1', publicApiRouter);
+
+// ─────────────────────────────────────────
+//  THE WEBSITE'S SITEMAP (Ticket 19)
+//  /sitemaps/website.xml — public, for search engines; the website's
+//  robots.txt names it on the share host. Before the share links' root router.
+// ─────────────────────────────────────────
+app.use('/sitemaps', sitemapRouter);
 
 // ─────────────────────────────────────────
 //  SHARE LINKS (the share host, SHARE_BASE_URL)
