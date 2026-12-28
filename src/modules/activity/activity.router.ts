@@ -17,22 +17,23 @@ import { type ActivityActor } from './activity.types.js';
 //  /api/activities/:id/members                 POST { userId, roleNote? }
 //  /api/activities/:id/members/:userId         PUT { roleNote }, DELETE
 //  /api/activities/:id/money-access/:userId    PUT, DELETE
+//  /api/activities/:id/todos, /api/todos: activity-todo.router.ts
 //
 //  Behind the eventCalendar switch, for every role: what each may do is the
 //  service's (activity.service.ts). A change answers with the activity as
 //  it now is, or null once the caller no longer sees it.
 // ─────────────────────────────────────────
 
-const guards = [authenticate, requireFeature('eventCalendar'), requireCalendarRole];
+export const activityGuards = [authenticate, requireFeature('eventCalendar'), requireCalendarRole];
 
 const actorOf = (req: Request): ActivityActor => {
   const { user } = req as AuthenticatedRequest;
   return { userId: user.id, role: user.role, tenantId: user.tenantId };
 };
 
-const param = (req: Request, name: string): string => req.params[name] as string;
+export const param = (req: Request, name: string): string => req.params[name] as string;
 
-const answer =
+export const answer =
   (run: (req: Request, actor: ActivityActor) => Promise<unknown>, status = 200) =>
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
@@ -41,11 +42,11 @@ const answer =
   };
 
 export const calendarRouter = Router();
-calendarRouter.use(...guards);
+calendarRouter.use(...activityGuards);
 calendarRouter.get('/', answer((req, actor) => activityService.getCalendar(actor, { from: req.query['from'], to: req.query['to'] })));
 
 export const activityRouter = Router();
-activityRouter.use(...guards);
+activityRouter.use(...activityGuards);
 activityRouter.post('/', answer((req, actor) => activityService.create(actor, req.body), 201));
 // Above /:id, which would take it for an activity's id.
 activityRouter.get('/create-options', answer((req, actor) => activityService.getCreateOptions(actor, { q: req.query['q'] })));

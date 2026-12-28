@@ -607,6 +607,10 @@ model User {
   activitiesCreated              Activity[]             @relation("ActivityCreatedBy")
   activityMemberships            ActivityMember[]
   activityMoneyAccess            ActivityMoneyAccess[]
+  // EG-84: to-dos on activities.
+  activityTodosAssigned          ActivityTodo[]         @relation("ActivityTodoAssignee")
+  activityTodosDone              ActivityTodo[]         @relation("ActivityTodoDoneBy")
+  activityTodosCreated           ActivityTodo[]         @relation("ActivityTodoCreatedBy")
 }
 
 // ─────────────────────────────────────────
@@ -4599,6 +4603,7 @@ model Activity {
   days          ActivityDay[]
   members       ActivityMember[]
   moneyAccess   ActivityMoneyAccess[]
+  todos         ActivityTodo[]
 
   @@index([tenantId, isArchived, firstDate, lastDate])
   @@index([vendorSpaceId])
@@ -4665,6 +4670,47 @@ model ActivityMoneyAccess {
 
   @@unique([activityId, userId])
   @@index([userId])
+}
+
+enum ActivityTodoStatus {
+  OPEN
+  DONE
+}
+
+// One thing to do on an activity (an event's own included). Seen by whoever
+// sees the activity, changed by whoever manages it; its assignee may only
+// tick it (activity-todo.service.ts). Soft-deleted.
+model ActivityTodo {
+  id              String             @id @default(cuid())
+  activityId      String
+  title           String
+  notes           String?
+  // Kept when they stop seeing the activity, and then shown as nobody:
+  // whoever reads it asks whether they still do.
+  assigneeUserId  String?
+  // The date picked, and optionally a time on it: the South African wall
+  // clock as a literal UTC clock, as ActivityDay's. No time without a date
+  // (CHECK ActivityTodo_time_needs_date).
+  dueDate         DateTime?          @db.Date
+  dueTime         DateTime?
+  // DONE exactly when doneAt is set (CHECK ActivityTodo_done_at).
+  status          ActivityTodoStatus @default(OPEN)
+  doneByUserId    String?
+  doneAt          DateTime?
+  sortOrder       Int
+  createdByUserId String
+  isArchived      Boolean            @default(false)
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+  updatedBy       String
+
+  activity      Activity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  assignee      User?    @relation("ActivityTodoAssignee", fields: [assigneeUserId], references: [id], onDelete: SetNull)
+  doneByUser    User?    @relation("ActivityTodoDoneBy", fields: [doneByUserId], references: [id], onDelete: SetNull)
+  createdByUser User     @relation("ActivityTodoCreatedBy", fields: [createdByUserId], references: [id])
+
+  @@index([activityId, isArchived, sortOrder])
+  @@index([assigneeUserId, isArchived, status])
 }
 
 // Every change to an activity: who, what, before and after. Append-only, no

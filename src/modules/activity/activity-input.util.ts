@@ -19,7 +19,7 @@ export interface ActivityInput {
   days?: ActivityDayWrite[];
 }
 
-const invalid = (message: string) => new HttpError(422, message, ACTIVITY_ERROR_CODES.INVALID);
+export const invalid = (message: string) => new HttpError(422, message, ACTIVITY_ERROR_CODES.INVALID);
 
 export const readBody = (body: unknown): Record<string, unknown> => {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) throw invalid('Send the activity as an object.');
@@ -27,7 +27,7 @@ export const readBody = (body: unknown): Record<string, unknown> => {
 };
 
 // Trimmed; blank and null both mean none.
-const optionalText = (value: unknown, what: string, max: number): string | null => {
+export const optionalText = (value: unknown, what: string, max: number): string | null => {
   if (value === null) return null;
   if (typeof value !== 'string') throw invalid(`${what} must be text.`);
   const text = value.trim();
@@ -35,7 +35,7 @@ const optionalText = (value: unknown, what: string, max: number): string | null 
   return text || null;
 };
 
-const optionalId = (value: unknown, what: string): string | null => {
+export const optionalId = (value: unknown, what: string): string | null => {
   if (value === null) return null;
   if (typeof value !== 'string' || !value) throw invalid(`${what} isn't valid.`);
   return value;
@@ -60,16 +60,22 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // (STEERING "Dates"): South African time as entered, never converted. A
 // value with a zone or a date in it isn't HH:mm, so it is refused rather
 // than moved.
-const readTime = (value: unknown, date: Date): Date | null => {
+export const readTime = (value: unknown, date: Date): Date | null => {
   const match = typeof value === 'string' ? TIME.exec(value) : null;
   return match ? new Date(date.getTime() + (Number(match[1]) * 60 + Number(match[2])) * 60_000) : null;
+};
+
+// A real date an activity can be on, as YYYY-MM-DD; else null.
+export const readActivityDate = (value: unknown): Date | null => {
+  const date = readDateOnly(value);
+  return date && date.getUTCFullYear() >= 2000 && date.getUTCFullYear() <= 2100 ? date : null;
 };
 
 const readDay = (raw: unknown): ActivityDayWrite => {
   if (typeof raw !== 'object' || raw === null) throw invalid('Each day needs a date.');
   const day = raw as Record<string, unknown>;
-  const date = readDateOnly(day['date']);
-  if (!date || date.getUTCFullYear() < 2000 || date.getUTCFullYear() > 2100) throw invalid('Each day needs a real date, as YYYY-MM-DD.');
+  const date = readActivityDate(day['date']);
+  if (!date) throw invalid('Each day needs a real date, as YYYY-MM-DD.');
   const hasTimes = (day['startTime'] ?? null) !== null || (day['endTime'] ?? null) !== null;
   if (day['allDay'] === true) {
     if (hasTimes) throw invalid(`${day['date'] as string} is all day, so it can't have times.`);
