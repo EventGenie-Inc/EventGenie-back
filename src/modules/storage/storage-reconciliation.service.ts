@@ -32,7 +32,7 @@ import { storageReconciliationRepository, toReconciliationView, type Reconciliat
 const DETAIL_CAP = 200;
 const ROW_PAGE = 1000;
 const RESOURCE_TYPES: CloudinaryResourceType[] = ['image', 'video', 'raw'];
-const DELIVERY_TYPES: CloudinaryDeliveryType[] = ['upload', 'private'];
+const DELIVERY_TYPES: CloudinaryDeliveryType[] = ['upload', 'private', 'authenticated'];
 const SHOULD_EXIST: StoredFileStatus[] = ['UPLOADED', 'ATTACHED'];
 
 const redact = (publicId: string): string =>

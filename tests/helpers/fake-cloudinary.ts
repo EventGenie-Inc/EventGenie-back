@@ -17,7 +17,7 @@
 export interface FakeAsset {
   bytes: number;
   resourceType: 'image' | 'video' | 'raw';
-  type: 'upload' | 'private';
+  type: 'upload' | 'private' | 'authenticated';
   format: string;
   createdAt: string;
   // An image's pixel size, reported by explicit as Cloudinary does (absent: not reported).
@@ -134,7 +134,8 @@ const handle = async (url: URL, init: RequestInit | undefined): Promise<Response
   if (action === 'explicit') {
     if (fakeCloudinary.failExplicit) return json(500, { error: { message: 'fake explicit failure' } });
     const asset = fakeCloudinary.assets.get(publicId);
-    if (!asset || asset.resourceType !== resourceType) return json(404, { error: { message: 'Resource not found' } });
+    // Kept by delivery type too, as Cloudinary does: asked under another, it isn't there.
+    if (!asset || asset.resourceType !== resourceType || asset.type !== (params['type'] ?? 'upload')) return json(404, { error: { message: 'Resource not found' } });
     return json(200, {
       public_id: publicId,
       bytes: asset.bytes,
@@ -148,6 +149,8 @@ const handle = async (url: URL, init: RequestInit | undefined): Promise<Response
   }
   if (action === 'destroy') {
     if (fakeCloudinary.failDestroy.has(publicId)) return json(500, { error: { message: 'fake destroy failure' } });
+    const held = fakeCloudinary.assets.get(publicId);
+    if (held && held.type !== (params['type'] ?? 'upload')) return json(200, { result: 'not found' });
     return json(200, { result: fakeCloudinary.assets.delete(publicId) ? 'ok' : 'not found' });
   }
   if (action === 'upload' && /^https:\/\//.test(params['file'] ?? '')) {

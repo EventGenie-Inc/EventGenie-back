@@ -101,6 +101,10 @@ export const memoryHubFolder = (tenantId: string, eventId: string): string => ev
 export const invitationDesignFolder = (tenantId: string, eventId: string): string => eventFileFolder(tenantId, eventId, 'INVITATION_DESIGN');
 export const designAssetFolder = (tenantId: string, eventId: string): string => eventFileFolder(tenantId, eventId, 'DESIGN_ASSET');
 
+// An activity's invoices and proofs of payment (EG-84): the activity is the
+// owner; which budget entry a file is for is on its StoredFile row.
+export const activityProofFolder = (tenantId: string, activityId: string): string => `${storageEnv()}/t/${tenantId}/a/${activityId}/proof`;
+
 // ─────────────────────────────────────────
 //  THE PLATFORM'S OWN FILES — a starter design's images and preview
 //  (InvitationStarter). Not an event's or a tenant's: fixed by the starter

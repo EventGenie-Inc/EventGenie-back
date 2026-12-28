@@ -51,6 +51,7 @@ separate clean-up.)
 Newest first:
 
 - 2026-12-28 · `2026-12-28-1702-eg-84-todos.md` · EG-84, activities, Round 3 (backend, `feat/eg-84-todos`): a to-do list on every activity, an event's own included (`/api/activities/:id/todos`: title, notes, assignee, due date and time, order, done by whom and when, soft delete with restore), managed by the activity's managers, ticked also by whoever a to-do is given to; whom one may be given to (`assignee-options`, the save's own rule), and an assignee who stops seeing the activity shown as nobody; `GET /api/todos/mine` and `GET /api/todos?scope=managed` across activities; `todoSummary` on the detail and the calendar feed; every change in the activity's history; the activity routes' vendor 404 is "Vendor not found" with `ACTIVITY_VENDOR_NOT_FOUND`. One additive migration · Done (committed and merged into `dev`)
+- 2026-12-28 · `2026-12-28-1700-eg-84-budgets.md` · EG-84, activities, Round 4 (backend, `feat/eg-84-budgets`): a budget on every activity (`/api/activities/:id/budget`: planned total, entries in and out, planned or paid, VAT as entered, vendor or typed-in counterparty), seen and changed only through `canSeeMoney`; built-in and organisation categories; invoices and proofs signed for one entry, kept `authenticated`, read by a 5-minute link, deleted by the storage worker; `budgetSummary` on the detail; `GET /api/money/summary` and `/api/money/export` (CSV) across every activity whose money the caller sees; every change recorded with `money` · Done (committed and merged into `dev`)
 - 2026-12-28 · `2026-12-28-1544-eg-84-activities-frontend.md` · EG-84, activities, Round 2 (frontend, `feat/eg-84-activities-frontend`, on the backend's Rounds 1 and 1b): the Calendar from `GET /api/calendar` per month grid, each activity on every day it covers (title, time or "All day", its colour, the event mark), a month view with day buttons (arrows, Home and End) and a phone agenda, "Nothing on the calendar in <month>." for every role; making one from a day or "+ New activity" (title, days each all day or timed with "Ends the next day", "For" and "Event" from `create-options` with a name search at 50, location, description, one of nine colours, people added after it is made), the backend's words beside each field; `/calendar/activities/:id` (Edit, Mark as done, Mark as cancelled, Mark as planned and Archive for `canEdit`; Restore as an Undo on the Calendar; "Managed from the event" with a link when it can be opened; people for `canManageMembers`, Leave for members; "Let <name> see this activity's money" from `moneyAccessOptions`, the answer's `hasAccess` shown; To-do list coming next for all, Budget for `canSeeMoney`); a null answer or 404 back to the Calendar with a notice; nine `--eg-act-*` colour tokens; the shared picker's select 44px. 24 revert-and-fail mutations all caught; full suite 4,651 tests, 0 failures; build and both typechecks clean; real run on a local backend, 82 checks, four roles; the colours AA in both themes (an agreed exception to "no new colours", STEERING §5); the form run again on the final code with the vendor 404 · Done (merged into dev)
 - 2026-12-28 · `2026-12-28-1251-eg-84-activity-options.md` · EG-84, activities, Round 1b (backend, `feat/eg-84-activity-options`): what the frontend may offer, from the save's own rules: `GET /api/activities/create-options` (owners and whether one is required, events to link with `?q=`, at most 50, people to add) and, for tenant admins, `moneyAccessOptions` on an activity's detail. No migration · Done (committed and merged into `dev`)
 - 2026-12-28 · `2026-12-28-1055-eg-84-activities.md` · EG-84, activities, Round 1 (backend, `feat/eg-84-activities`): everything on the calendar is an activity; every event has exactly one, kept in step in its own transaction (`syncEventActivity`) and backfilled; custom activities for the organisation or a vendor, with days, members and an optional linked event; who sees and manages them by role (vendor admins now see their vendors'); `GET /api/calendar` (93 days) and `/api/activities`; a money access grant stored for Round 4; every change recorded (`ActivityAuditEntry`). `GET /api/events/calendar` unchanged · Done (committed and merged into `dev`)
@@ -143,6 +144,10 @@ rule here wins; its changelog has the detail.
 
 - Every event has exactly one activity (`Activity.eventId`), written only by `syncEventActivity` (`src/modules/activity/event-activity.sync.ts`): any path that creates an event, or changes its name, days, status or archiving, calls it last, in the same transaction. `event-activity-writers.test.ts` lists every file that writes `Event` or `EventDay`, and a new one fails there. (`2026-12-28-1055-eg-84-activities.md`)
 - Who sees and manages an activity, and later its money, is the caller's scope by role from `resolveCalendarScope` (`event-calendar-access.util.ts`) applied by `activity-access.util.ts`, for the feed, the detail and every write: tenant admins all, event admins their events', vendor admins their vendors', and anyone what they created (custom ones only) or were added to; a member sees and doesn't edit. Whom a caller may add is `addablePeopleWhere` there too, which events they may link `linkableEventsWhere`, and which vendors they may own for `ownableSpacesWhere`: the options list and the save query with the same one, never a copy. To-dos and budgets ask the same two files, money only through `canSeeMoney`. (`2026-12-28-1055-eg-84-activities.md`, `2026-12-28-1251-eg-84-activity-options.md`)
+- An activity's money (its budget, entries, proofs, totals) is read and changed only by whoever has `canSeeMoney`: `activityPermissions` for one activity, `moneyActivitiesWhere` for a read across them, both in `activity-access.util.ts` and one rule. Anyone else is told nothing, not even that there is any: a field about money is left out, never empty or zero, a refusal is the same whatever the budget holds, and a write about money never touches the `Activity` row (its `updatedAt` is shown to members). (`2026-12-28-1700-eg-84-budgets.md`)
+- Budget amounts are whole cents, ZAR, exactly as entered: VAT is an optional part of the amount someone typed in, and nothing works it out. They are added up only by `moneyTotals`. (`2026-12-28-1700-eg-84-budgets.md`)
+- An `ActivityAuditEntry` with `money` true holds amounts: whatever reads the history leaves it out for anyone without `canSeeMoney`. A new money action joins `MONEY_ACTIONS` (`activity-audit.ts`). (`2026-12-28-1700-eg-84-budgets.md`)
+- A sensitive image or PDF the browser uploads itself is delivery type `AUTHENTICATED`, set in `signUpload` and signed: Cloudinary serves a `private` image's resized copies to anyone, without a signature. It is read only by a signed link of 5 minutes, and its address is never given out. (`2026-12-28-1700-eg-84-budgets.md`)
 - Every change to an activity is recorded in `ActivityAuditEntry` (who, what, before, after) in its own transaction, never in the super admin's `AdminAuditEntry`. (`2026-12-28-1055-eg-84-activities.md`)
 - A to-do is someone's only while they see its activity: every read asks (`resolveActivityScopeOf` and `seesActivity`), none trusts `ActivityTodo.assigneeUserId` alone, and nothing clears it when access is lost. The scope of anyone other than the caller always comes from `resolveActivityScopeOf`: `resolveCalendarScope` reads the signed-in user's event assignments, whatever user id it is given. (`2026-12-28-1702-eg-84-todos.md`)
 - The website's pages at a fixed address whose content comes from the API (the guide, Upcoming events, Discover vendors: `WEBSITE_PAGE_SHELLS` in `core/seo/public-pages.ts`) are prerendered as shells: such a page asks the API only in the browser (`isPlatformBrowser`), its loading state is the shell, its tags are said when the navigation ends (`keepWebsitePageTags`) and its robots tag comes from `listPageRobots`. A shell is served whatever the flags say (`page-shells.spec`). (`2026-12-27-2044-ticket-19-seo.md`)
@@ -687,12 +692,14 @@ Storage is a selling point, so **every file this app puts in Cloudinary
 has a record, and is deleted only through it** (`src/modules/storage/`).
 
 - **One record per file: `StoredFile`.** `publicId` (unique),
-  `resourceType` (IMAGE, VIDEO, RAW), `deliveryType` (UPLOAD, PRIVATE),
+  `resourceType` (IMAGE, VIDEO, RAW), `deliveryType` (UPLOAD, PRIVATE,
+  AUTHENTICATED),
   `kind` (COVER, MEMORY_ITEM, INVITATION_DESIGN, FEEDBACK_LOGO,
   GUEST_DOCUMENT, and for a CANVAS design DESIGN_ASSET, an image placed in
   it, and DESIGN_RENDER, its rendered card; for a starter design
   STARTER_ASSET and STARTER_RENDER, with `starterId`; GUIDE_VIDEO, a Get
-  Started Guide video), `cloudName` (its Cloudinary account; null: the main
+  Started Guide video; ACTIVITY_PROOF, an invoice or proof on a budget
+  entry, with `activityEntryId`), `cloudName` (its Cloudinary account; null: the main
   one), `tenantId`, `eventId`, `draftId` (a wizard draft
   holding a cover), the uploader (`uploadedByUserId` or
   `uploadedByInviteId`), `bytes` and `format` (Cloudinary's, never the
@@ -706,7 +713,7 @@ has a record, and is deleted only through it** (`src/modules/storage/`).
   `InvitationDesign.storedFileId` (an UPLOAD's image),
   `InvitationDesign.pngStoredFileId` (a CANVAS design's card),
   `EventFeedback.logoFileId`, `GuestDocument.storedFileId`,
-  `GuideVideo.storedFileId`. A CANVAS
+  `GuideVideo.storedFileId`, `ActivityBudgetProof.storedFileId`. A CANVAS
   design's images have no pointer: they are the event's ATTACHED
   DESIGN_ASSET files (one active design per event). Attaching is a conditional write, so one
   upload can't be saved twice (409 `UPLOAD_ALREADY_USED`, "This upload has
@@ -723,7 +730,8 @@ has a record, and is deleted only through it** (`src/modules/storage/`).
   platform's own (a starter design's: its rows held by the internal
   e-velope organisation, no event; see "Invitation designs: starter
   designs"), and `<env>/platform/guide/<uuid>` for the Get Started Guide's
-  videos (also the internal organisation's). Nothing depends on any other file existing. `<env>` is **`STORAGE_ENV`**: `dev`,
+  videos (also the internal organisation's), and
+  `<env>/t/<tenantId>/a/<activityId>/proof/<uuid>` for an activity's proofs. Nothing depends on any other file existing. `<env>` is **`STORAGE_ENV`**: `dev`,
   `staging` or `prod`, required, checked at startup (`server.ts` refuses
   to start without it) and again whenever anything is signed. Dev and
   staging share one Cloudinary account; prod has its own. Files stored
@@ -1472,8 +1480,10 @@ Nine documented exceptions:
 - Activities' own rows (EG-84): `ActivityDay` (the activity's days, written as
   a whole list), and `ActivityMember` and `ActivityMoneyAccess` (membership
   rows). A custom `Activity` itself is archived and can be restored, and so is
-  an `ActivityTodo`;
-  `ActivityAuditEntry` is append-only.
+  an `ActivityTodo`; `ActivityAuditEntry` is append-only. A budget entry and an organisation's
+  money category are archived and can be restored; an entry's
+  `ActivityBudgetProof` rows go with their files (when a proof is removed or
+  its entry deleted), so a restored entry has none.
 
 `EventDraft` is a record that stopped mattering once consumed;
 `PaymentLedgerEntry` and the logs record something that happened, which does

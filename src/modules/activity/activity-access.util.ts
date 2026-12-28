@@ -30,7 +30,7 @@ export type ActivityAdminScope =
   | { kind: 'VENDORS'; vendorSpaceIds: string[] }
   | { kind: 'NONE' };
 
-// Who sees an activity's money (Round 4). ADMIN: the activities they are an
+// Who sees, and changes, an activity's money (Round 4). ADMIN: the activities they are an
 // admin of. WHEN_GRANTED: those they manage and a tenant admin has given
 // them access to (ActivityMoneyAccess).
 export type ActivityMoneyRule = 'ADMIN' | 'WHEN_GRANTED' | 'NONE';
@@ -79,6 +79,36 @@ export const visibleActivitiesWhere = (scope: ActivityScope, includeArchived = f
 
 // Every activity the caller manages: canManage, as a filter.
 export const managedActivitiesWhere = (scope: ActivityScope): Prisma.ActivityWhereInput => activitiesWhere(scope, false, []);
+
+// The activities whose money the caller sees: canSeeMoney (activityPermissions
+// below) as a query, for a read across activities. The two are one rule, held
+// together by activity-budget-access.test.ts.
+export const moneyActivitiesWhere = (scope: ActivityScope): Prisma.ActivityWhereInput => {
+  const live = { tenantId: scope.tenantId, isArchived: false };
+  const admin = scope.admin.kind === 'ALL' ? null : adminWhere(scope.admin);
+  switch (scope.money) {
+    case 'ADMIN':
+      return { ...live, ...(admin && { OR: admin }) };
+    case 'WHEN_GRANTED':
+      return {
+        ...live,
+        moneyAccess: { some: { userId: scope.userId } },
+        ...(admin && { OR: [...admin, { kind: 'CUSTOM' as const, createdByUserId: scope.userId }] }),
+      };
+    case 'NONE':
+      return { ...live, id: { in: [] } };
+  }
+};
+
+// The vendors the caller may name on a budget entry: what the options list
+// and the save both ask. An event admin may name any (they discover them
+// all); a vendor admin only their own.
+export const payableSpacesWhere = (scope: ActivityScope): Prisma.VendorSpaceWhereInput => ({
+  tenantId: scope.tenantId,
+  isArchived: false,
+  ...(scope.admin.kind === 'VENDORS' && { id: { in: scope.admin.vendorSpaceIds } }),
+  ...(scope.admin.kind === 'NONE' && { id: { in: [] } }),
+});
 
 // The events that are the caller's; undefined: every one.
 const reachedEventIds = (scope: ActivityScope): string[] | undefined => {

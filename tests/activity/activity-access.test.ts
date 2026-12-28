@@ -9,7 +9,8 @@ import { activityOfEvent, cleanUp, createVendor, del, feed, feedIds, get, makeAc
 //
 //  One organisation with an activity of every sort, read by every sort of
 //  person, on the feed and the detail alike; then who may change what, and
-//  the money access that is stored but shows nothing yet.
+//  who may be given access to its money (activity-budget-access.test.ts has
+//  the money itself).
 // ─────────────────────────────────────────
 
 const tenantIds: string[] = [];
@@ -250,7 +251,7 @@ describe('owners and links', () => {
   });
 });
 
-describe('money access: stored, showing nothing yet', () => {
+describe('money access', () => {
   const canSeeMoney = async (actor: Actor, id: string) => (await get(actor, `/api/activities/${id}`)).body.data.permissions.canSeeMoney as boolean;
 
   it('tenant admins all of it, vendor admins their vendors\', an event admin only once granted, a member never', async () => {
@@ -264,10 +265,15 @@ describe('money access: stored, showing nothing yet', () => {
     expect((await put(admin, `${path}/money-access/${locked.id}`)).status).toBe(200);
     expect((await put(admin, `${path}/money-access/${locked.id}`)).status).toBe(200);
     expect(await prisma.activityMoneyAccess.count({ where: { activityId: ids.vendorLinked } })).toBe(1);
-    // The one thing it changes for them is the flag; nobody but an admin is
-    // told who has it.
+    // All it changes for them is the flag and the money; nobody but an admin
+    // is told who has it.
     const after = (await get(locked, path)).body.data;
-    expect(after).toEqual({ ...before, permissions: { ...before.permissions, canSeeMoney: true }, updatedAt: after.updatedAt });
+    expect(after).toEqual({
+      ...before,
+      permissions: { ...before.permissions, canSeeMoney: true },
+      budgetSummary: { plannedTotal: null, paidOut: 0, paidIn: 0, balance: 0 },
+      updatedAt: after.updatedAt,
+    });
     expect(after).not.toHaveProperty('moneyAccess');
     expect((await get(vendorAdmin, path)).body.data).not.toHaveProperty('moneyAccess');
     expect((await get(admin, path)).body.data.moneyAccess).toMatchObject([{ userId: locked.id, name: locked.username }]);

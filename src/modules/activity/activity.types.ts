@@ -1,3 +1,4 @@
+import { type ActivityBudgetSummary } from './activity-budget.types.js';
 import { type ActivityKind, type ActivityStatus, type EventStatus, type PlatformRole } from '@prisma/client';
 
 // ─────────────────────────────────────────
@@ -37,6 +38,9 @@ export const ACTIVITY_ERROR_CODES = {
   MANAGED_BY_EVENT: 'ACTIVITY_MANAGED_BY_EVENT',
   // 409: that person is already on the activity.
   MEMBER_EXISTS: 'ACTIVITY_MEMBER_EXISTS',
+  // 403: the caller sees the activity, but not its money. The same whether
+  // or not it has any.
+  MONEY_NOT_ALLOWED: 'ACTIVITY_MONEY_NOT_ALLOWED',
   // 422: money access is for an event admin who manages the activity.
   MONEY_ACCESS_NOT_ELIGIBLE: 'ACTIVITY_MONEY_ACCESS_NOT_ELIGIBLE',
   // 404: the vendor chosen as the owner isn't one the caller may choose.
@@ -124,7 +128,7 @@ export interface ActivityPermissions {
   // The caller was added to it, and can remove themselves.
   canLeave: boolean;
   canGrantMoneyAccess: boolean;
-  // Round 4 shows money by this. Nothing has money yet.
+  // Its budget may be read and changed (/api/activities/:id/budget).
   canSeeMoney: boolean;
 }
 
@@ -160,6 +164,8 @@ export interface ActivityDetail extends Omit<CalendarActivity, 'canManage' | 'ca
   createdBy: { userId: string; name: string };
   members: ActivityMemberView[];
   permissions: ActivityPermissions;
+  // Only with canSeeMoney; left out otherwise, never empty or zero.
+  budgetSummary?: ActivityBudgetSummary;
   // Only for whoever may grant it (tenant admins); left out otherwise.
   moneyAccess?: { userId: string; name: string; grantedAt: Date }[];
   // The same: every event admin who can be given access to its money.

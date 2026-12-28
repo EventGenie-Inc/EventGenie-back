@@ -14,6 +14,7 @@ import {
   visibleActivitiesWhere,
   type ActivityScope,
 } from './activity-access.util.js';
+import { findBudgetSummary } from './activity-budget.repository.js';
 import { recordActivityChange, type ActivityAuditAction } from './activity-audit.js';
 import { readActivityInput, readBody, readRoleNote, readSearch, readStatus, requireTitleAndDays } from './activity-input.util.js';
 import { activityTodoRepository } from './activity-todo.repository.js';
@@ -44,6 +45,8 @@ import {
 //  - An event's own activity changes only with its event
 //    (event-activity.sync.ts): 409 for an edit, a status, a delete. Its
 //    members and money access are managed here like any other's.
+//  - Its money (Round 4) is activity-budget.service.ts; only the detail's
+//    budgetSummary is here, and only with canSeeMoney.
 //  - Every write holds the activity's row, judges it as it is then, and
 //    records what it was and became (activity-audit.ts).
 // ─────────────────────────────────────────
@@ -72,7 +75,7 @@ const eventView = (scope: ActivityScope, row: CalendarActivityRow): ActivityEven
 
 export const statusOf = (row: Pick<CalendarActivityRow, 'status' | 'event'>) => (row.event && resolveEffectiveStatus(row.event) === 'COMPLETED' ? ('DONE' as const) : row.status);
 
-const ownerView = (organisationName: string, vendor: { id: string; name: string } | null): ActivityOwnerView =>
+export const ownerView = (organisationName: string, vendor: { id: string; name: string } | null): ActivityOwnerView =>
   vendor ? { type: 'VENDOR', vendorSpaceId: vendor.id, name: vendor.name } : { type: 'ORGANISATION', vendorSpaceId: null, name: organisationName };
 
 const baseView = ({ scope, organisationName }: ActivityCaller, row: CalendarActivityRow) => ({
@@ -137,6 +140,7 @@ const detailView = async (caller: ActivityCaller, row: ActivityDetailRow): Promi
       .map((m) => ({ userId: m.userId, name: m.user.username, role: m.user.role, roleNote: m.roleNote, addedAt: m.createdAt })),
     permissions,
     todoSummary,
+    ...(permissions.canSeeMoney && { budgetSummary: await findBudgetSummary(row.id) }),
     ...(permissions.canGrantMoneyAccess && {
       moneyAccess: row.moneyAccess.map((m) => ({ userId: m.userId, name: m.user.username, grantedAt: m.createdAt })),
       moneyAccessOptions: await moneyAccessOptions(caller.scope, row),
@@ -414,7 +418,7 @@ export const activityService = {
     }),
 
   // PUT and DELETE /api/activities/:id/money-access/:userId: a tenant admin
-  // lets an event admin who manages the activity see its money (Round 4), or
+  // lets an event admin who manages the activity see its money, or
   // takes that back.
   grantMoneyAccess: (id: string, userId: string, actor: ActivityActor) =>
     change(id, actor, async (tx, row, scope, audit) => {

@@ -40,6 +40,15 @@ export const createVendor = async (tenantId: string, createdBy: string, name = '
   return { space, vendorAdmin };
 };
 
+// A budget entry over HTTP; its id. Amounts in cents.
+export const addEntry = async (actor: Actor, activityId: string, body: object = {}): Promise<string> => {
+  const res = await post(actor, `/api/activities/${activityId}/budget/entries`, {
+    direction: 'OUT', status: 'PAID', categoryId: 'money-venue', description: 'Hall', amount: 1000, date: '2027-03-10', ...body,
+  });
+  if (res.status !== 201) throw new Error(`entry ${res.status}: ${JSON.stringify(res.body)}`);
+  return res.body.data.entry.id as string;
+};
+
 export const activityOfEvent = (eventId: string) =>
   prisma.activity.findUniqueOrThrow({ where: { eventId }, include: { days: { orderBy: [{ date: 'asc' }, { startTime: 'asc' }] } } });
 

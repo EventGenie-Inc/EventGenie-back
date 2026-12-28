@@ -295,6 +295,27 @@ export const designUploadSignatureLimiter = rateLimit({
 });
 
 // ─────────────────────────────────────────
+//  RATE LIMITER — BUDGET PROOF UPLOADS (EG-84)
+//
+//  An entry takes up to 10 invoices and proofs, each its own signature, and
+//  someone catching up on their books adds several entries at once: 60 in 5
+//  minutes per user, in its own budget.
+// ─────────────────────────────────────────
+export const PROOF_UPLOAD_SIGNATURES_PER_5_MIN = 60;
+
+export const proofUploadSignatureLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: PROOF_UPLOAD_SIGNATURES_PER_5_MIN,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id ?? ipKeyGenerator(req.ip ?? 'unknown'),
+  message: {
+    status: 'error',
+    message: 'Too many upload requests. Please wait a few minutes and try again.',
+  },
+});
+
+// ─────────────────────────────────────────
 //  RATE LIMITER — STARTING A DESIGN FROM A STARTER
 //
 //  Each pick copies up to 10 images in Cloudinary into the event's folder

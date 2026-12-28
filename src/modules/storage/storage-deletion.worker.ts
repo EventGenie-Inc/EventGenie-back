@@ -2,7 +2,7 @@ import { destroyAsset } from '../../shared/cloudinary/cloudinary.client.js';
 import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
 import { reportError } from '../../shared/monitoring/error-reporting.js';
 import { storedFileRepository, type ClaimedFile } from './stored-file.repository.js';
-import { storedFileService } from './stored-file.service.js';
+import { DELIVERY, storedFileService } from './stored-file.service.js';
 import { storageReconciliationService } from './storage-reconciliation.service.js';
 import { eventDraftService } from '../event-draft/event-draft.service.js';
 
@@ -48,7 +48,6 @@ export const nextAttemptDelayMs = (attempts: number): number =>
 export const shouldReportFailure = (attempts: number): boolean => attempts === 3 || (attempts > 3 && attempts % 10 === 0);
 
 const RESOURCE = { IMAGE: 'image', VIDEO: 'video', RAW: 'raw' } as const;
-const DELIVERY = { UPLOAD: 'upload', PRIVATE: 'private' } as const;
 
 export interface DeletionRunResult {
   skipped: boolean;
