@@ -1,0 +1,164 @@
+import { type ActivityKind, type Prisma } from '@prisma/client';
+import { type ActivityPermissions } from './activity.types.js';
+
+// ─────────────────────────────────────────
+//  WHO SEES AND WHO MANAGES AN ACTIVITY (EG-84; Levy)
+//
+//  A caller's ActivityScope is decided by role in ONE place,
+//  event-calendar-access.util.ts (resolveCalendarScope). This file is the
+//  rule applied to it, for the feed, the detail and every write alike, and
+//  never looks at a role.
+//
+//  Sees: its admins (below); whoever created it, if CUSTOM; whoever was
+//  added to it.
+//  Manages: its admins; whoever created it, if CUSTOM. A member only sees
+//  it (and may take themselves off).
+//
+//  Its admins: tenant admins, every activity; event admins, the activities
+//  of their events, and those linked to them; vendor admins, those their
+//  vendors own.
+//
+//  "Created" never counts for an EVENT activity: the system made it, and
+//  an event admin locked to other events must not see an event again
+//  because they once created it.
+// ─────────────────────────────────────────
+
+export type ActivityAdminScope =
+  | { kind: 'ALL' }
+  // Held to eventIds when present (the assignment lock).
+  | { kind: 'EVENTS'; eventIds: string[] | undefined }
+  | { kind: 'VENDORS'; vendorSpaceIds: string[] }
+  | { kind: 'NONE' };
+
+// Who sees an activity's money (Round 4). ADMIN: the activities they are an
+// admin of. WHEN_GRANTED: those they manage and a tenant admin has given
+// them access to (ActivityMoneyAccess).
+export type ActivityMoneyRule = 'ADMIN' | 'WHEN_GRANTED' | 'NONE';
+
+export interface ActivityScope {
+  tenantId: string;
+  userId: string;
+  admin: ActivityAdminScope;
+  money: ActivityMoneyRule;
+}
+
+export interface AccessibleActivity {
+  kind: ActivityKind;
+  eventId: string | null;
+  linkedEventId: string | null;
+  vendorSpaceId: string | null;
+  createdByUserId: string;
+}
+
+const adminWhere = (admin: Exclude<ActivityAdminScope, { kind: 'ALL' }>): Prisma.ActivityWhereInput[] => {
+  switch (admin.kind) {
+    case 'EVENTS': {
+      const event = admin.eventIds ? { in: admin.eventIds } : { not: null };
+      return [{ eventId: event }, { linkedEventId: event }];
+    }
+    case 'VENDORS':
+      return [{ vendorSpaceId: { in: admin.vendorSpaceIds } }];
+    case 'NONE':
+      return [];
+  }
+};
+
+// Every activity the caller sees, deleted ones left out unless asked for.
+export const visibleActivitiesWhere = (scope: ActivityScope, includeArchived = false): Prisma.ActivityWhereInput => ({
+  tenantId: scope.tenantId,
+  ...(includeArchived ? {} : { isArchived: false }),
+  // ALL adds no OR: Prisma drops an empty {} inside one, so "everything"
+  // can't be said there.
+  ...(scope.admin.kind !== 'ALL' && {
+    OR: [
+      ...adminWhere(scope.admin),
+      { kind: 'CUSTOM' as const, createdByUserId: scope.userId },
+      { members: { some: { userId: scope.userId } } },
+    ],
+  }),
+});
+
+// Whether an event is one of the caller's: may be linked to, and opened.
+export const reachesEvent = (scope: ActivityScope, eventId: string): boolean => {
+  if (scope.admin.kind === 'ALL') return true;
+  return scope.admin.kind === 'EVENTS' && (!scope.admin.eventIds || scope.admin.eventIds.includes(eventId));
+};
+
+// Whether the caller may make an activity this owner's (null: the
+// organisation). A vendor admin only their own vendors'; an event admin,
+// who only discovers vendors, only the organisation's.
+export const mayOwnFor = (scope: ActivityScope, vendorSpaceId: string | null): boolean => {
+  switch (scope.admin.kind) {
+    case 'ALL':
+      return true;
+    case 'EVENTS':
+      return vendorSpaceId === null;
+    case 'VENDORS':
+      return vendorSpaceId !== null && scope.admin.vendorSpaceIds.includes(vendorSpaceId);
+    case 'NONE':
+      return false;
+  }
+};
+
+// Whom the caller may add to an activity (Levy, 28 Dec): what the options
+// list and the add itself both ask, so nobody outside the list can be added.
+//  - tenant admins: everyone in the organisation;
+//  - event admins: its tenant admins and event admins, and the vendor
+//    admins of vendors with an activity linked to one of their events;
+//  - vendor admins: its tenant admins, and their own vendors' people.
+// Within the organisation and able to sign in: activity.repository.ts.
+export const addablePeopleWhere = (scope: ActivityScope): Prisma.UserWhereInput => {
+  const vendorPeople = (vendorSpace: Prisma.VendorSpaceWhereInput): Prisma.UserWhereInput => ({
+    role: 'EVENT_VENDOR',
+    vendorSpaceUsers: { some: { vendorSpace: { tenantId: scope.tenantId, isArchived: false, ...vendorSpace } } },
+  });
+  switch (scope.admin.kind) {
+    case 'ALL':
+      return {};
+    case 'EVENTS':
+      return {
+        OR: [
+          { role: { in: ['TENANT_ADMIN', 'EVENT_ADMIN'] } },
+          vendorPeople({
+            activities: { some: { isArchived: false, linkedEventId: scope.admin.eventIds ? { in: scope.admin.eventIds } : { not: null } } },
+          }),
+        ],
+      };
+    case 'VENDORS':
+      return { OR: [{ role: 'TENANT_ADMIN' }, vendorPeople({ id: { in: scope.admin.vendorSpaceIds } })] };
+    case 'NONE':
+      return { id: { in: [] } };
+  }
+};
+
+const isAdminOf = (scope: ActivityScope, activity: AccessibleActivity): boolean => {
+  switch (scope.admin.kind) {
+    case 'ALL':
+      return true;
+    case 'EVENTS': {
+      const eventId = activity.eventId ?? activity.linkedEventId;
+      return eventId !== null && reachesEvent(scope, eventId);
+    }
+    case 'VENDORS':
+      return activity.vendorSpaceId !== null && scope.admin.vendorSpaceIds.includes(activity.vendorSpaceId);
+    case 'NONE':
+      return false;
+  }
+};
+
+export const activityPermissions = (
+  scope: ActivityScope,
+  activity: AccessibleActivity,
+  { isMember, hasMoneyAccess }: { isMember: boolean; hasMoneyAccess: boolean }
+): ActivityPermissions => {
+  const isAdmin = isAdminOf(scope, activity);
+  const canManage = isAdmin || (activity.kind === 'CUSTOM' && activity.createdByUserId === scope.userId);
+  return {
+    canManage,
+    canEdit: canManage && activity.kind === 'CUSTOM',
+    canManageMembers: canManage,
+    canLeave: isMember,
+    canGrantMoneyAccess: scope.admin.kind === 'ALL',
+    canSeeMoney: (scope.money === 'ADMIN' && isAdmin) || (scope.money === 'WHEN_GRANTED' && canManage && hasMoneyAccess),
+  };
+};

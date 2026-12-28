@@ -17,6 +17,7 @@ import userRouter from './modules/user/user.router.js';
 import userInvitePublicRouter from './modules/user/user-invite-public.router.js';
 import eventRouter from './modules/event/event.router.js';
 import eventCalendarRouter from './modules/event-calendar/event-calendar.router.js';
+import { activityRouter, calendarRouter } from './modules/activity/activity.router.js';
 import eventDayRouter from './modules/event-day/event-day.router.js';
 import eventFullUpdateRouter from './modules/event-full-update/event-full-update.router.js';
 import eventDraftRouter from './modules/event-draft/event-draft.router.js';
@@ -254,6 +255,8 @@ app.get('/health', (_req: Request, res: Response) => {
 //  /api/public-events (public — view + register by shareToken)
 //  /api/guests
 //  /api/events/calendar (the organisation's events by date, eventCalendar)
+//  /api/calendar (every activity the caller sees, by date, eventCalendar)
+//  /api/activities (one activity: custom ones made and changed, members)
 //  /api/attendance
 //  /api/vendors
 //  /api/geocoding (address search — HERE proxy)
@@ -278,6 +281,9 @@ app.use('/api/attendance', attendanceRouter);
 // Event router with nested children
 // The events calendar, before the event router so /:id never takes "calendar".
 app.use('/api/events/calendar', eventCalendarRouter);
+// EG-84: activities, under the same feature switch and plan setting.
+app.use('/api/calendar', calendarRouter);
+app.use('/api/activities', activityRouter);
 app.use('/api/events', eventRouter);
 app.use('/api/events/:eventId/full', eventFullUpdateRouter);
 app.use('/api/events/:eventId/days', eventDayRouter);

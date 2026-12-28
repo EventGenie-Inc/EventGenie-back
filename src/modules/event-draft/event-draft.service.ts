@@ -1,3 +1,4 @@
+import { syncEventActivity } from '../activity/event-activity.sync.js';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { eventDraftRepository } from './event-draft.repository.js';
 import { eventRepository } from '../event/event.repository.js';
@@ -394,6 +395,9 @@ export const eventDraftService = {
       // draft still held is requested for deletion with it.
       if (coverFileId) await storedFileService.attach(tx, coverFileId, { eventId: event.id, draftId: null, fromDraftId: draft.id });
       await storedFileService.requestDeletion(tx, { draftId: draft.id });
+
+      // Its activity on the calendar (EG-84).
+      await syncEventActivity(tx, event.id, userId);
 
       return event;
     }, {

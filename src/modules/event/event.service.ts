@@ -1,3 +1,4 @@
+import { syncEventActivity } from '../activity/event-activity.sync.js';
 import { adminAuditService } from '../admin-audit/admin-audit.service.js';
 import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
 import { dayHasVenue } from '../event-day/event-day-venue.util.js';
@@ -396,6 +397,7 @@ export const eventService = {
       await eventRepository.update(id, userId, data, tx);
       if (legacyDayIds.length > 0) await eventDayRepository.setCapacity(legacyDayIds, data.capacity ?? null, userId, tx);
       if (coverChange) await applyCoverChange(tx, id, coverChange);
+      await syncEventActivity(tx, id, userId);
     });
     // A day the save took below the number already attending: saved, and
     // warned about.
@@ -428,6 +430,7 @@ export const eventService = {
         kind: { in: ['COVER', 'INVITATION_DESIGN', 'DESIGN_ASSET', 'DESIGN_RENDER', 'MEMORY_ITEM', 'FEEDBACK_LOGO'] },
         status: { in: ['SIGNED', 'UPLOADED'] },
       });
+      await syncEventActivity(tx, id, userId);
       return row;
     });
     return archived;
@@ -458,6 +461,7 @@ export const eventService = {
       await eventRepository.lockEventCreation(tx, event.tenantId);
       await assertEventRestorable(event, tx);
       await eventRepository.reactivate(id, userId, tx);
+      await syncEventActivity(tx, id, userId);
     });
     // A super admin action (the route is requireSuperAdmin): audit-logged.
     if (requestingRole === 'SUPER_ADMIN') {
@@ -573,6 +577,7 @@ export const eventService = {
       await eventRepository.lockEventCreation(tx, event.tenantId);
       await assertEventPublishable(event, tx);
       await eventRepository.updateStatus(id, userId, 'PUBLISHED', undefined, tx);
+      await syncEventActivity(tx, id, userId);
     });
     return eventService.getById(id, requestingRole, tenantId);
   },
@@ -607,7 +612,10 @@ export const eventService = {
     // refused here, so the guests' cancellation email
     // (announcement.service.ts's cancelEvent) goes out once.
     try {
-      await eventRepository.updateStatus(id, userId, 'CANCELLED', 'CANCELLED');
+      await prisma.$transaction(async (tx) => {
+        await eventRepository.updateStatus(id, userId, 'CANCELLED', 'CANCELLED', tx);
+        await syncEventActivity(tx, id, userId);
+      });
     } catch (err) {
       if (isRecordNotFound(err)) throw new HttpError(409, 'This event has already been cancelled.');
       throw err;
