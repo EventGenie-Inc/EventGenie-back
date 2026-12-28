@@ -31,7 +31,7 @@ const CALENDAR_SELECT = {
   linkedEventId: true,
   vendorSpaceId: true,
   createdByUserId: true,
-  vendorSpace: { select: { name: true } },
+  vendorSpace: { select: { id: true, name: true } },
   event: { select: EVENT_SELECT },
   linkedEvent: { select: EVENT_SELECT },
   days: DAYS,
@@ -132,11 +132,36 @@ export const activityRepository = {
     await tx.activity.update({ where: { id }, data: { ...data, updatedBy: userId } });
   },
 
-  findLinkableEvent: (tx: Tx, tenantId: string, id: string) =>
-    tx.event.findFirst({ where: { id, tenantId, isArchived: false }, select: { id: true } }),
+  // `among`: the caller's own (linkableEventsWhere, ownableSpacesWhere), the
+  // same for the one saved and the list offered.
+  findLinkableEvent: (tx: Tx, id: string, among: Prisma.EventWhereInput) =>
+    tx.event.findFirst({ where: { AND: [{ id }, among] }, select: { id: true } }),
 
-  findOwnerSpace: (tx: Tx, tenantId: string, id: string) =>
-    tx.vendorSpace.findFirst({ where: { id, tenantId, isArchived: false }, select: { id: true } }),
+  // Those not over by `today` first, the soonest first; then the past, the
+  // latest first; then those with no days. Dates are the event's own
+  // activity's (event-activity.sync.ts). Every word must be in the name.
+  findLinkableEvents: async (among: Prisma.EventWhereInput, words: string[], today: Date, limit: number) => {
+    const find = (activity: Prisma.EventWhereInput, orderBy: Prisma.EventOrderByWithRelationInput[]) =>
+      prisma.event.findMany({
+        // LIKE's own wildcards are escaped: Prisma passes them through.
+        where: { AND: [among, activity, ...words.map((word) => ({ name: { contains: word.replace(/[\\%_]/g, '\\$&'), mode: 'insensitive' as const } }))] },
+        select: { id: true, name: true, activity: { select: { firstDate: true } } },
+        orderBy: [...orderBy, { name: 'asc' }, { id: 'asc' }],
+        take: limit,
+      });
+    const groups = await Promise.all([
+      find({ activity: { lastDate: { gte: today } } }, [{ activity: { firstDate: 'asc' } }]),
+      find({ activity: { lastDate: { lt: today } } }, [{ activity: { lastDate: 'desc' } }]),
+      find({ OR: [{ activity: null }, { activity: { lastDate: null } }] }, []),
+    ]);
+    return groups.flat().slice(0, limit);
+  },
+
+  findOwnerSpace: (tx: Tx, id: string, among: Prisma.VendorSpaceWhereInput) =>
+    tx.vendorSpace.findFirst({ where: { AND: [{ id }, among] }, select: { id: true } }),
+
+  findOwnerSpaces: (among: Prisma.VendorSpaceWhereInput) =>
+    prisma.vendorSpace.findMany({ where: among, select: { id: true, name: true }, orderBy: [{ name: 'asc' }, { id: 'asc' }] }),
 
   // `among`: who the caller may choose from (addablePeopleWhere).
   findActiveUser: (tx: Tx, tenantId: string, id: string, among: Prisma.UserWhereInput) =>

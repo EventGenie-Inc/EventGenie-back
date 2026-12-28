@@ -5,6 +5,7 @@ import { type ActivityKind, type ActivityStatus, type EventStatus, type Platform
 //
 //  GET /api/calendar?from&to   → CalendarActivity[]
 //  GET /api/activities/:id     → ActivityDetail
+//  GET /api/activities/create-options?q → ActivityCreateOptions
 // ─────────────────────────────────────────
 
 // The colours an activity can carry: names, not values, so each theme
@@ -18,10 +19,14 @@ export const ACTIVITY_LIMITS = {
   location: 300,
   roleNote: 100,
   days: 62,
+  search: 100,
 } as const;
 
 // The longest range GET /api/calendar answers, in days (both ends counted).
 export const ACTIVITY_CALENDAR_MAX_RANGE_DAYS = 93;
+
+// The most events create-options lists at once; ?q finds the rest.
+export const ACTIVITY_LINKABLE_EVENTS_MAX = 50;
 
 export const ACTIVITY_ERROR_CODES = {
   // 422: a field is missing or not valid.
@@ -110,6 +115,24 @@ export interface ActivityMemberView {
   addedAt: Date;
 }
 
+// Someone the caller may add: never an email.
+export interface ActivityMemberOption {
+  userId: string;
+  name: string;
+  role: PlatformRole;
+}
+
+// What the caller may choose for a new activity: exactly what the save
+// takes from them.
+export interface ActivityCreateOptions {
+  owners: ActivityOwnerView[];
+  // One of `owners` must be sent (vendorSpaceId): the caller can't make one
+  // for the organisation, which is what sending none means.
+  ownerRequired: boolean;
+  linkableEvents: { id: string; name: string; firstDate: string | null }[];
+  memberOptions: ActivityMemberOption[];
+}
+
 export interface ActivityDetail extends Omit<CalendarActivity, 'canManage' | 'canEdit'> {
   description: string | null;
   location: string | null;
@@ -118,6 +141,8 @@ export interface ActivityDetail extends Omit<CalendarActivity, 'canManage' | 'ca
   permissions: ActivityPermissions;
   // Only for whoever may grant it (tenant admins); left out otherwise.
   moneyAccess?: { userId: string; name: string; grantedAt: Date }[];
+  // The same: every event admin who can be given access to its money.
+  moneyAccessOptions?: { userId: string; name: string; hasAccess: boolean }[];
   createdAt: Date;
   updatedAt: Date;
 }

@@ -44,6 +44,10 @@ const optionalId = (value: unknown, what: string): string | null => {
 export const readRoleNote = (value: unknown): string | null =>
   value === undefined ? null : optionalText(value, 'The role note', ACTIVITY_LIMITS.roleNote);
 
+// The words of a search; anything but text is no search.
+export const readSearch = (value: unknown): string[] =>
+  typeof value === 'string' ? value.slice(0, ACTIVITY_LIMITS.search).split(/\s+/).filter(Boolean) : [];
+
 export const readStatus = (value: unknown): ActivityStatus => {
   if (typeof value === 'string' && Object.hasOwn(ActivityStatus, value)) return value as ActivityStatus;
   throw invalid('Choose a status: planned, done or cancelled.');
