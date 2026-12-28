@@ -30,6 +30,8 @@ export interface NewStoredFile {
   vendorSpaceId?: string | null;
   vendorServiceId?: string | null;
   productId?: string | null;
+  // The budget entry a proof is for (ACTIVITY_PROOF).
+  activityEntryId?: string | null;
 }
 
 // A vendor image's owners, set when it is attached.

@@ -18,6 +18,7 @@ import { type ActivityActor } from './activity.types.js';
 //  /api/activities/:id/members/:userId         PUT { roleNote }, DELETE
 //  /api/activities/:id/money-access/:userId    PUT, DELETE
 //  /api/activities/:id/todos, /api/todos: activity-todo.router.ts
+//  /api/activities/:id/budget…, /api/money: activity-budget.router.ts
 //
 //  Behind the eventCalendar switch, for every role: what each may do is the
 //  service's (activity.service.ts). A change answers with the activity as
@@ -26,7 +27,7 @@ import { type ActivityActor } from './activity.types.js';
 
 export const activityGuards = [authenticate, requireFeature('eventCalendar'), requireCalendarRole];
 
-const actorOf = (req: Request): ActivityActor => {
+export const actorOf = (req: Request): ActivityActor => {
   const { user } = req as AuthenticatedRequest;
   return { userId: user.id, role: user.role, tenantId: user.tenantId };
 };

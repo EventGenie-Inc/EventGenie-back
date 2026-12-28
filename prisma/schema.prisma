@@ -555,8 +555,9 @@ model Tenant {
   // Terms, and the super admin's ticketing controls (one row, or none).
   ticketingTermsAcceptances TicketingTermsAcceptance[]
   ticketingControl          TenantTicketingControl?
-  // EG-84: everything on the calendar.
+  // EG-84: everything on the calendar, and the organisation's own money categories.
   activities                Activity[]
+  moneyCategories           MoneyCategory[]
 }
 
 // ─────────────────────────────────────────
@@ -611,6 +612,7 @@ model User {
   activityTodosAssigned          ActivityTodo[]         @relation("ActivityTodoAssignee")
   activityTodosDone              ActivityTodo[]         @relation("ActivityTodoDoneBy")
   activityTodosCreated           ActivityTodo[]         @relation("ActivityTodoCreatedBy")
+  budgetEntriesCreated           ActivityBudgetEntry[]
 }
 
 // ─────────────────────────────────────────
@@ -1411,6 +1413,7 @@ model VendorSpace {
   restoreRequests  VendorRestoreRequest[]
   pageSlugHistory  VendorPageSlugHistory[]
   activities       Activity[]
+  budgetEntries    ActivityBudgetEntry[]
 }
 
 // ─────────────────────────────────────────
@@ -3803,6 +3806,9 @@ enum StoredFileKind {
   // A Get Started Guide video (GuideVideo): the platform's, held by the
   // internal e-velope organisation.
   GUIDE_VIDEO
+  // An invoice or proof of payment on an activity's budget entry
+  // (ActivityBudgetProof): always AUTHENTICATED.
+  ACTIVITY_PROOF
 }
 
 enum StoredFileStatus {
@@ -3819,9 +3825,12 @@ enum StoredFileResourceType {
   RAW
 }
 
+// AUTHENTICATED: neither the file nor any resized copy opens without a
+// signature. (PRIVATE protects only the original, which is all a RAW file has.)
 enum StoredFileDeliveryType {
   UPLOAD
   PRIVATE
+  AUTHENTICATED
 }
 
 model StoredFile {
@@ -3845,6 +3854,8 @@ model StoredFile {
   vendorServiceId     String?
   productId           String?
   vendorDraftId       String?
+  // The budget entry a proof was signed for (ACTIVITY_PROOF); no relation.
+  activityEntryId     String?
   // Who uploaded it: an organiser (User.id) or a guest (Invite.id). Only
   // the uploader may release an unsaved upload.
   uploadedByUserId    String?
@@ -3878,6 +3889,7 @@ model StoredFile {
   starter           InvitationStarter? @relation("InvitationStarterFile", fields: [starterId], references: [id], onDelete: SetNull)
   starterPreviews   InvitationStarter[] @relation("InvitationStarterPreview")
   guideVideo        GuideVideo?
+  activityProof     ActivityBudgetProof?
 
   @@index([status, nextDeleteAttemptAt])
   @@index([status, signedAt])
@@ -4604,6 +4616,8 @@ model Activity {
   members       ActivityMember[]
   moneyAccess   ActivityMoneyAccess[]
   todos         ActivityTodo[]
+  budget        ActivityBudget?
+  budgetEntries ActivityBudgetEntry[]
 
   @@index([tenantId, isArchived, firstDate, lastDate])
   @@index([vendorSpaceId])
@@ -4708,6 +4722,7 @@ model ActivityTodo {
   assignee      User?    @relation("ActivityTodoAssignee", fields: [assigneeUserId], references: [id], onDelete: SetNull)
   doneByUser    User?    @relation("ActivityTodoDoneBy", fields: [doneByUserId], references: [id], onDelete: SetNull)
   createdByUser User     @relation("ActivityTodoCreatedBy", fields: [createdByUserId], references: [id])
+  budgetEntries ActivityBudgetEntry[]
 
   @@index([activityId, isArchived, sortOrder])
   @@index([assigneeUserId, isArchived, status])
@@ -4716,10 +4731,14 @@ model ActivityTodo {
 // Every change to an activity: who, what, before and after. Append-only, no
 // foreign keys: an entry outlives what it names. Apart from AdminAuditEntry,
 // which an organisation's own event edits never write to.
+// activityId is null for a change to the organisation's money categories.
+// money: before and after hold amounts, so whatever reads this table leaves
+// the entry out for anyone who can't see that activity's money.
 model ActivityAuditEntry {
   id          String   @id @default(cuid())
   tenantId    String
-  activityId  String
+  activityId  String?
+  money       Boolean  @default(false)
   actorUserId String
   actorEmail  String
   action      String
@@ -4729,4 +4748,109 @@ model ActivityAuditEntry {
 
   @@index([activityId, createdAt])
   @@index([tenantId, createdAt])
+}
+
+// ─────────────────────────────────────────
+//  ACTIVITY BUDGETS (EG-84, Round 4)
+//
+//  Every activity can have a planned total and entries: money in and out,
+//  each PLANNED or PAID, with its proofs. Whole cents, ZAR, as entered:
+//  VAT is the part of the amount someone typed in, never worked out.
+//  Seen and changed only through canSeeMoney (activity-access.util.ts).
+//  Writing here never touches the Activity row: its updatedAt is shown to
+//  people who can't see money.
+// ─────────────────────────────────────────
+enum MoneyDirection {
+  IN
+  OUT
+}
+
+enum MoneyEntryStatus {
+  PLANNED
+  PAID
+}
+
+// tenantId null: one of the built-in ones, written by the migration, the
+// same for everyone. Otherwise an organisation's own, archived and restored.
+// One live name per organisation, whatever its case (a partial index in the
+// migration, MoneyCategory_tenantId_name_live_key).
+model MoneyCategory {
+  id         String          @id @default(cuid())
+  tenantId   String?
+  name       String
+  // Where the forms offer it first; an entry of either direction may use it
+  // (a caterer's refund is money in, under Catering). Null: both.
+  direction  MoneyDirection?
+  sortOrder  Int             @default(0)
+  isArchived Boolean         @default(false)
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
+
+  tenant  Tenant?               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  entries ActivityBudgetEntry[]
+
+  @@index([tenantId])
+}
+
+model ActivityBudget {
+  activityId        String   @id
+  plannedTotalCents Int?
+  updatedBy         String
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  activity Activity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+}
+
+model ActivityBudgetEntry {
+  id                  String           @id @default(cuid())
+  activityId          String
+  direction           MoneyDirection
+  status              MoneyEntryStatus
+  categoryId          String
+  description         String
+  // CHECKs: above 0; VAT from 0 to the amount.
+  amountCents         Int
+  vatCents            Int?
+  date                DateTime         @db.Date
+  // Who was paid or paid: one of the organisation's vendors, or a name
+  // typed in, never both (a CHECK).
+  counterpartySpaceId String?
+  counterpartyName    String?
+  // The to-do of the same activity it is for. Kept while that to-do is
+  // deleted, and then shown as none.
+  todoId              String?
+  createdByUserId     String
+  isArchived          Boolean          @default(false)
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+  updatedBy           String
+
+  activity          Activity              @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  category          MoneyCategory         @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  counterpartySpace VendorSpace?          @relation(fields: [counterpartySpaceId], references: [id], onDelete: Restrict)
+  todo              ActivityTodo?         @relation(fields: [todoId], references: [id], onDelete: SetNull)
+  createdByUser     User                  @relation(fields: [createdByUserId], references: [id])
+  proofs            ActivityBudgetProof[]
+
+  @@index([activityId, isArchived, date])
+  @@index([categoryId])
+  @@index([counterpartySpaceId])
+  @@index([todoId])
+}
+
+// An invoice or proof of payment. Deleted with its file's request (the
+// StoredFile stays as the file's history), or when its entry is deleted.
+model ActivityBudgetProof {
+  id               String   @id @default(cuid())
+  entryId          String
+  storedFileId     String   @unique
+  fileName         String
+  uploadedByUserId String
+  createdAt        DateTime @default(now())
+
+  entry      ActivityBudgetEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  storedFile StoredFile          @relation(fields: [storedFileId], references: [id], onDelete: Restrict)
+
+  @@index([entryId])
 }

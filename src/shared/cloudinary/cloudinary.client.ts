@@ -77,7 +77,7 @@ export interface DestroyResult {
 }
 
 export type CloudinaryResourceType = 'image' | 'video' | 'raw';
-export type CloudinaryDeliveryType = 'upload' | 'private';
+export type CloudinaryDeliveryType = 'upload' | 'private' | 'authenticated';
 
 const UPLOAD_API_TIMEOUT_MS = 30_000;
 

@@ -19,6 +19,7 @@ import eventRouter from './modules/event/event.router.js';
 import eventCalendarRouter from './modules/event-calendar/event-calendar.router.js';
 import { activityRouter, calendarRouter } from './modules/activity/activity.router.js';
 import { activityTodoRouter, todoListsRouter } from './modules/activity/activity-todo.router.js';
+import { activityBudgetRouter, moneyRouter } from './modules/activity/activity-budget.router.js';
 import eventDayRouter from './modules/event-day/event-day.router.js';
 import eventFullUpdateRouter from './modules/event-full-update/event-full-update.router.js';
 import eventDraftRouter from './modules/event-draft/event-draft.router.js';
@@ -257,9 +258,10 @@ app.get('/health', (_req: Request, res: Response) => {
 //  /api/guests
 //  /api/events/calendar (the organisation's events by date, eventCalendar)
 //  /api/calendar (every activity the caller sees, by date, eventCalendar)
-//  /api/activities (one activity: custom ones made and changed, members)
+//  /api/activities (one activity: custom ones made and changed, members, its budget)
 //  /api/activities/:activityId/todos (its to-do list)
 //  /api/todos (to-dos across activities: the caller's, and those they manage)
+//  /api/money (money across activities: the summary, the export, categories)
 //  /api/attendance
 //  /api/vendors
 //  /api/geocoding (address search — HERE proxy)
@@ -288,7 +290,9 @@ app.use('/api/events/calendar', eventCalendarRouter);
 app.use('/api/calendar', calendarRouter);
 app.use('/api/activities/:activityId/todos', activityTodoRouter);
 app.use('/api/todos', todoListsRouter);
+app.use('/api/activities', activityBudgetRouter);
 app.use('/api/activities', activityRouter);
+app.use('/api/money', moneyRouter);
 app.use('/api/events', eventRouter);
 app.use('/api/events/:eventId/full', eventFullUpdateRouter);
 app.use('/api/events/:eventId/days', eventDayRouter);

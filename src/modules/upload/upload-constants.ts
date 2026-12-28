@@ -153,3 +153,13 @@ export const FEEDBACK_LOGO_ALLOWED_FORMATS = 'jpg,png,webp';
 //  most, and the most a super admin may set a plan's limit to.
 export const GUEST_DOCUMENT_CEILING_BYTES = 20 * 1024 * 1024;
 export const GUEST_DOCUMENT_UPLOADS_PER_INVITE_PER_5_MIN = 20;
+
+// ─────────────────────────────────────────
+//  BUDGET PROOFS (EG-84: an invoice or a proof of payment)
+//
+//  10 MB: a scanned invoice of several pages, or a full-size phone photo of
+//  a slip. PDF, JPG and PNG, each an image to Cloudinary, which reads the
+//  file and so refuses one that only has the right name.
+// ─────────────────────────────────────────
+export const ACTIVITY_PROOF_MAX_BYTES = 10 * 1024 * 1024;
+export const ACTIVITY_PROOF_ALLOWED_FORMATS = 'pdf,jpg,png';

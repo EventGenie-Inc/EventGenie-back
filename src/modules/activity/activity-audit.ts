@@ -8,7 +8,25 @@ import { Prisma } from '@prisma/client';
 //  what a super admin typed.
 // ─────────────────────────────────────────
 
+// These hold amounts: written with `money` true, which whatever reads the
+// history leaves out for anyone who can't see the activity's money.
+const MONEY_ACTIONS = [
+  'BUDGET_SET',
+  'BUDGET_ENTRY_ADDED',
+  'BUDGET_ENTRY_UPDATED',
+  'BUDGET_ENTRY_DELETED',
+  'BUDGET_ENTRY_RESTORED',
+  'BUDGET_PROOF_ADDED',
+  'BUDGET_PROOF_REMOVED',
+  'MONEY_CATEGORY_CREATED',
+  'MONEY_CATEGORY_UPDATED',
+  'MONEY_CATEGORY_ARCHIVED',
+  'MONEY_CATEGORY_RESTORED',
+] as const;
+type MoneyAuditAction = (typeof MONEY_ACTIONS)[number];
+
 export type ActivityAuditAction =
+  | MoneyAuditAction
   | 'CREATED'
   | 'UPDATED'
   | 'STATUS_CHANGED'
@@ -34,10 +52,11 @@ const json = (value: unknown) =>
 
 export const recordActivityChange = async (
   tx: Prisma.TransactionClient,
-  entry: { tenantId: string; activityId: string; actorUserId: string; action: ActivityAuditAction; before: unknown; after: unknown }
+  // activityId null: a change to the organisation's money categories.
+  entry: { tenantId: string; activityId: string | null; actorUserId: string; action: ActivityAuditAction; before: unknown; after: unknown }
 ): Promise<void> => {
   const actor = await tx.user.findUnique({ where: { id: entry.actorUserId }, select: { email: true } });
   await tx.activityAuditEntry.create({
-    data: { ...entry, actorEmail: actor?.email ?? '', before: json(entry.before), after: json(entry.after) },
+    data: { ...entry, money: (MONEY_ACTIONS as readonly string[]).includes(entry.action), actorEmail: actor?.email ?? '', before: json(entry.before), after: json(entry.after) },
   });
 };
