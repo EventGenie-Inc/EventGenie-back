@@ -68,20 +68,25 @@ export const uploadPrivateRawAsset = async (
 // named after the public id's last segment, which is why a document's
 // public id ends in its safe file name (upload-folders.ts).
 export const buildPrivateDownloadUrl = (publicId: string, expiresAt: Date, now: Date = new Date()): string =>
-  signedDownloadUrl('raw', { public_id: publicId, type: 'private' }, expiresAt, now);
+  signedDownloadUrl('raw', { public_id: publicId, type: 'private', attachment: 'true' }, expiresAt, now);
 
 // The same for an `authenticated` image (a budget entry's proof: a JPG, a
 // PNG or a PDF, which Cloudinary keeps as an image), whose format the
-// endpoint needs. Authenticated, not private: Cloudinary serves a private
+// endpoint needs. It opens in the browser (the endpoint's default, inline),
+// or with `download` is saved as a file; the choice is part of what is signed. Authenticated, not private: Cloudinary serves a private
 // image's resized copies to anyone, without a signature.
-export const buildAuthenticatedImageDownloadUrl = (publicId: string, format: string, expiresAt: Date, now: Date = new Date()): string =>
-  signedDownloadUrl('image', { format, public_id: publicId, type: 'authenticated' }, expiresAt, now);
+export const buildAuthenticatedImageDownloadUrl = (
+  publicId: string,
+  format: string,
+  { download }: { download: boolean },
+  expiresAt: Date,
+  now: Date = new Date()
+): string => signedDownloadUrl('image', { format, public_id: publicId, type: 'authenticated', ...(download && { attachment: 'true' }) }, expiresAt, now);
 
 const signedDownloadUrl = (resourceType: 'raw' | 'image', asset: Record<string, string>, expiresAt: Date, now: Date): string => {
   const { cloudName, apiKey, apiSecret } = requireCloudinaryConfig();
   const params: Record<string, string | number> = {
     ...asset,
-    attachment: 'true',
     expires_at: Math.floor(expiresAt.getTime() / 1000),
     timestamp: Math.floor(now.getTime() / 1000),
   };

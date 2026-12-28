@@ -23,6 +23,7 @@ const ENTRY_SELECT = {
   todoId: true,
   todo: { select: { id: true, title: true, isArchived: true } },
   isArchived: true,
+  proofsRemovedAt: true,
   createdByUser: { select: { id: true, username: true } },
   createdAt: true,
   updatedAt: true,
@@ -93,6 +94,40 @@ export const activityBudgetRepository = {
     tx.activityBudgetProof.create({ data, select: { id: true } }),
 
   deleteProofs: (tx: Tx, ids: string[]) => tx.activityBudgetProof.deleteMany({ where: { id: { in: ids } } }),
+
+  // ── A deleted entry's proofs (activity-proof-retention.ts) ──
+
+  dateDeletedProofs: (tx: Tx, activityId: string, removeAt: Date) =>
+    tx.activityBudgetProof.updateMany({
+      where: { removeAt: null, entry: { activityId, OR: [{ isArchived: true }, { activity: { isArchived: true } }] } },
+      data: { removeAt },
+    }),
+
+  undateLiveProofs: (tx: Tx, activityId: string) =>
+    tx.activityBudgetProof.updateMany({
+      where: { removeAt: { not: null }, entry: { activityId, isArchived: false, activity: { isArchived: false } } },
+      data: { removeAt: null },
+    }),
+
+  findDueProofs: (tx: Tx, activityId: string, now: Date) =>
+    tx.activityBudgetProof.findMany({
+      where: { removeAt: { lte: now }, entry: { activityId } },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, entryId: true, storedFileId: true, fileName: true, entry: { select: { activity: { select: { tenantId: true } } } } },
+    }),
+
+  findActivitiesWithDueProofs: async (now: Date, limit: number): Promise<string[]> =>
+    (
+      await prisma.activity.findMany({
+        where: { budgetEntries: { some: { proofs: { some: { removeAt: { lte: now } } } } } },
+        select: { id: true },
+        orderBy: { id: 'asc' },
+        take: limit,
+      })
+    ).map((activity) => activity.id),
+
+  markProofsRemoved: (tx: Tx, entryIds: string[], proofsRemovedAt: Date) =>
+    tx.activityBudgetEntry.updateMany({ where: { id: { in: entryIds } }, data: { proofsRemovedAt } }),
 
   findPayableSpaces: (db: Db, among: Prisma.VendorSpaceWhereInput) =>
     db.vendorSpace.findMany({ where: among, select: { id: true, name: true }, orderBy: [{ name: 'asc' }, { id: 'asc' }] }),

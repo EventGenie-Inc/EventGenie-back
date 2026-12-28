@@ -4822,6 +4822,9 @@ model ActivityBudgetEntry {
   todoId              String?
   createdByUserId     String
   isArchived          Boolean          @default(false)
+  // When proofs of it were removed for good, 30 days after it or its
+  // activity was deleted (activity-proof-retention.ts). Null: never.
+  proofsRemovedAt     DateTime?
   createdAt           DateTime         @default(now())
   updatedAt           DateTime         @updatedAt
   updatedBy           String
@@ -4840,17 +4843,22 @@ model ActivityBudgetEntry {
 }
 
 // An invoice or proof of payment. Deleted with its file's request (the
-// StoredFile stays as the file's history), or when its entry is deleted.
+// StoredFile stays as the file's history): when it is removed, or 30 days
+// after its entry or activity is deleted.
 model ActivityBudgetProof {
   id               String   @id @default(cuid())
   entryId          String
   storedFileId     String   @unique
   fileName         String
   uploadedByUserId String
+  // Set exactly while its entry or activity is deleted: when it is removed
+  // for good, unless restored first (activity-proof-retention.ts).
+  removeAt         DateTime?
   createdAt        DateTime @default(now())
 
   entry      ActivityBudgetEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
   storedFile StoredFile          @relation(fields: [storedFileId], references: [id], onDelete: Restrict)
 
   @@index([entryId])
+  @@index([removeAt])
 }

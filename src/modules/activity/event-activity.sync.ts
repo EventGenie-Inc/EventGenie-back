@@ -1,5 +1,6 @@
 import { type Prisma } from '@prisma/client';
 import { recordActivityChange } from './activity-audit.js';
+import { settleProofs } from './activity-proof-retention.js';
 
 // ─────────────────────────────────────────
 //  AN EVENT'S OWN ACTIVITY, KEPT IN STEP (EG-84)
@@ -118,5 +119,6 @@ export const syncEventActivity = async (tx: Prisma.TransactionClient, eventId: s
     await tx.activityDay.upsert({ where: { eventDayId: day.eventDayId }, create: { activityId, ...day }, update: day });
   }
   await tx.activity.update({ where: { id: activityId }, data: { ...fields, ...span, updatedBy: actorUserId } });
+  if (existing.isArchived !== fields.isArchived) await settleProofs(tx, activityId);
   await recordActivityChange(tx, { tenantId: event.tenantId, activityId, actorUserId, action: 'EVENT_SYNCED', before, after });
 };

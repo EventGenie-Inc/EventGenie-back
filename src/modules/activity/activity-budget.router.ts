@@ -12,7 +12,7 @@ import { moneyService } from './money.service.js';
 //  .../entries/:entryId/proofs/signature            POST
 //  .../entries/:entryId/proofs                      POST { publicId, fileName }
 //  .../entries/:entryId/proofs/:proofId             DELETE
-//  .../entries/:entryId/proofs/:proofId/link        GET
+//  .../entries/:entryId/proofs/:proofId/link?download=true  GET
 //
 //  /api/money/summary?from&to&owner=                GET
 //  /api/money/export?from&to&owner=                 GET (CSV)
@@ -41,7 +41,7 @@ activityBudgetRouter.post(`${ENTRY}/restore`, answer((req, actor) => budget.rest
 activityBudgetRouter.post(`${ENTRY}/proofs/signature`, proofUploadSignatureLimiter, answer((req, actor) => budget.signProof(param(req, 'id'), param(req, 'entryId'), actor)));
 activityBudgetRouter.post(`${ENTRY}/proofs`, answer((req, actor) => budget.addProof(param(req, 'id'), param(req, 'entryId'), actor, req.body), 201));
 activityBudgetRouter.delete(`${ENTRY}/proofs/:proofId`, answer((req, actor) => budget.removeProof(param(req, 'id'), param(req, 'entryId'), param(req, 'proofId'), actor)));
-activityBudgetRouter.get(`${ENTRY}/proofs/:proofId/link`, answer((req, actor) => budget.getProofLink(param(req, 'id'), param(req, 'entryId'), param(req, 'proofId'), actor)));
+activityBudgetRouter.get(`${ENTRY}/proofs/:proofId/link`, answer((req, actor) => budget.getProofLink(param(req, 'id'), param(req, 'entryId'), param(req, 'proofId'), actor, { download: req.query['download'] })));
 
 const query = (req: Request) => ({ from: req.query['from'], to: req.query['to'], owner: req.query['owner'] });
 

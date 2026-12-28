@@ -5,6 +5,7 @@ import { storedFileRepository, type ClaimedFile } from './stored-file.repository
 import { DELIVERY, storedFileService } from './stored-file.service.js';
 import { storageReconciliationService } from './storage-reconciliation.service.js';
 import { eventDraftService } from '../event-draft/event-draft.service.js';
+import { sweepDueProofs } from '../activity/activity-proof-retention.js';
 
 // ─────────────────────────────────────────
 //  THE STORAGE WORKER — the one place a requested deletion happens
@@ -146,11 +147,12 @@ export const storageDeletionWorker = {
 };
 
 // One pass of the storage sweep: wizard drafts untouched for 30 days
-// deleted (their covers requested), unsaved uploads requested for
-// deletion, then the worker, then the weekly reconciliation if one is due.
+// deleted (their covers requested), unsaved uploads and the proofs of
+// budget entries deleted 30 days ago requested for deletion, then the worker, then the weekly reconciliation if one is due.
 export const runStorageSweep = async (now: Date = new Date()): Promise<void> => {
   await eventDraftService.expireStale(now);
   await storedFileService.sweepUnsaved(now);
+  await sweepDueProofs(now);
   await storageDeletionWorker.runOnce(now);
   await storageReconciliationService.runIfDue(now);
 };

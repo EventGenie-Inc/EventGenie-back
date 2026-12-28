@@ -11,6 +11,7 @@ import { addEntry, cleanUp, del, get, history, makeActivity, post, prisma, put, 
 // ─────────────────────────────────────────
 //  EG-84, Round 4: PROOFS. Signed for one entry, kept so that no address
 //  opens one, read by a short-lived link, deleted by the storage worker.
+//  A deleted entry's: activity-proof-retention.test.ts.
 //  Cloudinary is the fake one (tests/helpers/fake-cloudinary.ts).
 // ─────────────────────────────────────────
 
@@ -130,22 +131,31 @@ describe('saving', () => {
 });
 
 describe('reading', () => {
-  it('is by a signed link that stops working after five minutes', async () => {
-    const { id, publicId } = await addProof();
-    const before = Date.now();
-    const res = await get(admin, `${entryPath()}/proofs/${id}/link`);
-    expect(res.status).toBe(200);
-    expect(res.headers['cache-control']).toBe('no-store');
-    expect(res.body.data.fileName).toBe('Invoice 12.pdf');
-    const url = new URL(res.body.data.url);
-    expect(url.host + url.pathname).toMatch(/^api\.cloudinary\.com\/v1_1\/[^/]+\/image\/download$/);
-    const { signature, api_key: _key, ...signed } = Object.fromEntries(url.searchParams);
-    expect(signed).toMatchObject({ public_id: publicId, type: 'authenticated', format: 'pdf', attachment: 'true' });
-    expect(signature).toBe(signCloudinaryParams(signed, process.env['CLOUDINARY_API_SECRET']!));
-    const life = Number(signed['expires_at']) * 1000 - before;
-    expect(life).toBeGreaterThan(4 * 60_000);
-    expect(life).toBeLessThanOrEqual(5 * 60_000 + 1000);
-    expect(new Date(res.body.data.expiresAt).getTime()).toBeLessThanOrEqual(Date.now() + 5 * 60_000);
+  it.each([
+    ['opens in the browser', '', undefined],
+    ['opens in the browser, whatever else is asked', '?download=1', undefined],
+    ['is saved, with download=true', '?download=true', 'true'],
+  ])('is by a signed link that stops working after five minutes, and %s', async (_what, query, attachment) => {
+    for (const format of ['pdf', 'jpg', 'png']) {
+      const publicId = await upload(admin, { format });
+      const id = (await save(admin, publicId, `Invoice 12.${format}`)).body.data.entry.proofs.at(-1).id;
+      const before = Date.now();
+      const res = await get(admin, `${entryPath()}/proofs/${id}/link${query}`);
+      expect(res.status).toBe(200);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(Object.keys(res.body.data).sort()).toEqual(['expiresAt', 'fileName', 'url']);
+      expect(res.body.data.fileName).toBe(`Invoice 12.${format}`);
+      const url = new URL(res.body.data.url);
+      expect(url.host + url.pathname).toMatch(/^api\.cloudinary\.com\/v1_1\/[^/]+\/image\/download$/);
+      const { signature, api_key: _key, ...signed } = Object.fromEntries(url.searchParams);
+      expect(signed).toMatchObject({ public_id: publicId, type: 'authenticated', format });
+      expect(signed['attachment']).toBe(attachment);
+      expect(signature).toBe(signCloudinaryParams(signed, process.env['CLOUDINARY_API_SECRET']!));
+      const life = Number(signed['expires_at']) * 1000 - before;
+      expect(life).toBeGreaterThan(4 * 60_000);
+      expect(life).toBeLessThanOrEqual(5 * 60_000 + 1000);
+      expect(new Date(res.body.data.expiresAt).getTime()).toBeLessThanOrEqual(Date.now() + 5 * 60_000);
+    }
   });
 
   it('and every other proof route, is for whoever sees the money, while they do', async () => {
@@ -193,17 +203,6 @@ describe('deleting', () => {
     expect(fakeCloudinary.callsTo('destroy').at(-1)).toMatchObject({ resourceType: 'image', params: { type: 'authenticated', public_id: gone.publicId } });
     expect(fakeCloudinary.assets.has(gone.publicId)).toBe(false);
     expect((await storedFile(kept.publicId)).status).toBe('ATTACHED');
-  });
-
-  it('an entry has every file of it deleted, and none of another; restored, it has none', async () => {
-    const [a, b] = [await addProof(), await addProof()];
-    const other = await addEntry(admin, activityId);
-    const otherFile = await upload(admin, {}, entryPath(other));
-    await save(admin, otherFile, 'a.pdf', entryPath(other));
-    expect((await del(admin, entryPath())).status).toBe(200);
-    expect([(await storedFile(a.publicId)).status, (await storedFile(b.publicId)).status, (await storedFile(otherFile)).status]).toEqual(['DELETE_REQUESTED', 'DELETE_REQUESTED', 'ATTACHED']);
-    expect((await get(admin, `${entryPath()}/proofs/${a.id}/link`)).status).toBe(404);
-    expect((await post(admin, `${entryPath()}/restore`)).body.data.entry.proofs).toEqual([]);
   });
 
   it("the weekly storage report finds proofs where they are, and doesn't call them missing", async () => {
