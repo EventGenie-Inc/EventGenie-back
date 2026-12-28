@@ -3,6 +3,7 @@ import { tenantService } from './tenant.service.js';
 import { authenticate, authenticateAllowingPendingTerms } from '../../shared/middleware/auth.middleware.js';
 import { requireSuperAdmin } from '../../shared/middleware/role.middleware.js';
 import { type AuthenticatedRequest } from '../../shared/types/common.types.js';
+import { moneyService } from '../activity/money.service.js';
 import { ticketingControlsFor } from '../ticketing-control/ticketing-control.service.js';
 
 const router = Router();
@@ -22,7 +23,9 @@ router.get('/me', authenticateAllowingPendingTerms, async (req: Request, res: Re
     // vendorSpaceLimit (see tenant.service.ts's own comment on why this
     // is a separate method from the bare getById internal callers use).
     const tenant = await tenantService.getDetail(auth.user.tenantId);
-    res.status(200).json({ status: 'ok', data: tenant });
+    // The caller's own, not the organisation's: read afresh every time.
+    const money = await moneyService.getFlags({ ...auth.user, tenantId: auth.user.tenantId }, tenant.planSettings.eventCalendarEnabled === true);
+    res.status(200).json({ status: 'ok', data: { ...tenant, money } });
   } catch (err) { next(err); }
 });
 

@@ -17,6 +17,7 @@ import {
 import { findBudgetSummary } from './activity-budget.repository.js';
 import { recordActivityChange, type ActivityAuditAction } from './activity-audit.js';
 import { readActivityInput, readBody, readRoleNote, readSearch, readStatus, requireTitleAndDays } from './activity-input.util.js';
+import { settleProofs } from './activity-proof-retention.js';
 import { activityTodoRepository } from './activity-todo.repository.js';
 import { activityRepository, type ActivityDayWrite, type ActivityDetailRow, type ActivityFields, type CalendarActivityRow } from './activity.repository.js';
 import {
@@ -343,11 +344,13 @@ export const activityService = {
       await audit('STATUS_CHANGED', { status: row.status }, { status });
     }),
 
-  // DELETE /api/activities/:id (soft) and POST .../restore
+  // DELETE /api/activities/:id (soft) and POST .../restore. Its budget's
+  // proofs are kept 30 days (activity-proof-retention.ts).
   archive: (id: string, actor: ActivityActor) =>
     change(id, actor, async (tx, row, scope, audit) => {
       requireEdit(scope, row);
       await activityRepository.set(tx, id, actor.userId, { isArchived: true });
+      await settleProofs(tx, id);
       await audit('DELETED', { isArchived: false }, { isArchived: true });
     }),
 
@@ -359,6 +362,7 @@ export const activityService = {
         requireEdit(scope, row);
         if (!row.isArchived) return;
         await activityRepository.set(tx, id, actor.userId, { isArchived: false });
+        await settleProofs(tx, id);
         await audit('RESTORED', { isArchived: true }, { isArchived: false });
       },
       { includeArchived: true }

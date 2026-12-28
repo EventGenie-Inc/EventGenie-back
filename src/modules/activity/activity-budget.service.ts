@@ -22,6 +22,7 @@ import {
   type MoneyCategoryView,
 } from './activity-budget.types.js';
 import { readBody } from './activity-input.util.js';
+import { removeProofs, settleProofs } from './activity-proof-retention.js';
 import { activityRepository, type ActivityDetailRow } from './activity.repository.js';
 import { notFound, permissionsOf, resolveCaller } from './activity.service.js';
 import { ACTIVITY_ERROR_CODES, type ActivityActor } from './activity.types.js';
@@ -39,7 +40,8 @@ import { ACTIVITY_ERROR_CODES, type ActivityActor } from './activity.types.js';
 //  - Proofs go from the browser to Cloudinary, signed for one entry, as
 //    AUTHENTICATED files: no address opens one without a signature. The only
 //    way to read one is a 5-minute link, minted per view. Removing a proof
-//    or its entry requests the file's deletion (storage-deletion.worker.ts).
+//    requests its file's deletion (storage-deletion.worker.ts); a deleted
+//    entry's are kept 30 days, for a restore (activity-proof-retention.ts).
 // ─────────────────────────────────────────
 
 const requireMoney = (scope: ActivityScope, row: ActivityDetailRow): void => {
@@ -76,6 +78,7 @@ const entryView = (row: BudgetEntryRow): BudgetEntryView => {
     todo: row.todo && !row.todo.isArchived ? { id: row.todo.id, title: row.todo.title } : null,
     createdBy: { userId: row.createdByUser.id, name: row.createdByUser.username },
     proofs: row.proofs.map((p) => ({ id: p.id, fileName: p.fileName, format: p.storedFile.format, sizeBytes: p.storedFile.bytes, uploadedAt: p.createdAt })),
+    proofsRemovedAt: row.proofsRemovedAt,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -122,8 +125,10 @@ const counterpartyFields = (counterparty: Counterparty | null | undefined) => ({
   counterpartyName: counterparty && 'name' in counterparty ? counterparty.name : null,
 });
 
-// What the history keeps of an entry.
+// What the history keeps of an entry; with its files, when it is deleted or
+// restored.
 const entryRecord = (id: string, fields: BudgetEntryFields) => ({ entryId: id, ...fields, date: dateOnly(fields.date) });
+const wholeRecord = (row: BudgetEntryRow) => ({ ...entryRecord(row.id, fieldsOf(row)), proofs: row.proofs.map((p) => p.fileName) });
 
 // The category, the vendor and the to-do, judged only when they change: an
 // entry keeps one archived since, or one an admin chose that this caller
@@ -183,13 +188,6 @@ const proofLimit = (entry: BudgetEntryRow): void => {
 type ProofFormat = 'pdf' | 'jpg' | 'png';
 const isProofFormat = (format: string | null): format is ProofFormat => format !== null && ACTIVITY_PROOF_ALLOWED_FORMATS.split(',').includes(format);
 
-// Takes proofs off, and asks for their files' deletion, in one write.
-const removeProofs = async (tx: Prisma.TransactionClient, proofs: BudgetEntryRow['proofs']): Promise<void> => {
-  if (proofs.length === 0) return;
-  await storedFileService.requestDeletion(tx, { id: { in: proofs.map((p) => p.storedFile.id) } });
-  await activityBudgetRepository.deleteProofs(tx, proofs.map((p) => p.id));
-};
-
 export const activityBudgetService = {
   // GET /api/activities/:id/budget
   get: async (activityId: string, actor: ActivityActor): Promise<ActivityBudgetView> =>
@@ -237,14 +235,15 @@ export const activityBudgetService = {
       return entryId;
     }),
 
-  // DELETE .../entries/:entryId (soft; its files are deleted for good) and
-  // POST .../restore, which brings it back without them.
+  // DELETE .../entries/:entryId (soft) and POST .../restore. Restored within
+  // 30 days it has its files again; later it has none, and proofsRemovedAt
+  // says when they went.
   deleteEntry: (activityId: string, entryId: string, actor: ActivityActor): Promise<BudgetEntryChange> =>
     change(activityId, actor, async (tx, _scope, audit) => {
       const entry = requireEntry(await activityBudgetRepository.findEntry(tx, activityId, entryId));
-      await removeProofs(tx, entry.proofs);
       await activityBudgetRepository.updateEntry(tx, entryId, actor.userId, { isArchived: true });
-      await audit('BUDGET_ENTRY_DELETED', { ...entryRecord(entryId, fieldsOf(entry)), proofs: entry.proofs.map((p) => p.fileName) }, null);
+      await settleProofs(tx, activityId);
+      await audit('BUDGET_ENTRY_DELETED', wholeRecord(entry), null);
       return null;
     }),
 
@@ -254,7 +253,8 @@ export const activityBudgetService = {
       if (!entry) throw new HttpError(404, 'Budget entry not found');
       if (entry.isArchived) {
         await activityBudgetRepository.updateEntry(tx, entryId, actor.userId, { isArchived: false });
-        await audit('BUDGET_ENTRY_RESTORED', null, entryRecord(entryId, fieldsOf(entry)));
+        await settleProofs(tx, activityId);
+        await audit('BUDGET_ENTRY_RESTORED', null, wholeRecord(requireEntry(await activityBudgetRepository.findEntry(tx, activityId, entryId))));
       }
       return entryId;
     }),
@@ -308,15 +308,16 @@ export const activityBudgetService = {
     });
   },
 
-  // GET .../proofs/:proofId/link: a download link that stops working after
-  // 5 minutes.
-  getProofLink: async (activityId: string, entryId: string, proofId: string, actor: ActivityActor, now: Date = new Date()) => {
+  // GET .../proofs/:proofId/link?download=true: a link that opens the file in
+  // the browser, or with download=true saves it, and stops working after 5
+  // minutes.
+  getProofLink: async (activityId: string, entryId: string, proofId: string, actor: ActivityActor, query: { download?: unknown }, now: Date = new Date()) => {
     await readWithMoney(activityId, actor);
     const proof = requireEntry(await activityBudgetRepository.findEntry(prisma, activityId, entryId)).proofs.find((p) => p.id === proofId);
     if (!proof || !isProofFormat(proof.storedFile.format)) throw new HttpError(404, 'File not found');
     const expiresAt = new Date(now.getTime() + PROOF_LINK_TTL_MS);
     return {
-      url: buildAuthenticatedImageDownloadUrl(proof.storedFile.publicId, proof.storedFile.format, expiresAt, now),
+      url: buildAuthenticatedImageDownloadUrl(proof.storedFile.publicId, proof.storedFile.format, { download: query.download === 'true' }, expiresAt, now),
       expiresAt,
       fileName: proof.fileName,
     };
@@ -327,7 +328,7 @@ export const activityBudgetService = {
     change(activityId, actor, async (tx, _scope, audit) => {
       const proof = requireEntry(await activityBudgetRepository.findEntry(tx, activityId, entryId)).proofs.find((p) => p.id === proofId);
       if (!proof) throw new HttpError(404, 'File not found');
-      await removeProofs(tx, [proof]);
+      await removeProofs(tx, [{ id: proof.id, storedFileId: proof.storedFile.id }]);
       await audit('BUDGET_PROOF_REMOVED', { entryId, proofId, fileName: proof.fileName }, null);
       return entryId;
     }),

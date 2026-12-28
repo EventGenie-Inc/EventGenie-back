@@ -26,6 +26,10 @@ export const MONEY_MAX_RANGE_DAYS = 3660;
 // dead by the time someone else opens it. Every view mints a new one.
 export const PROOF_LINK_TTL_MS = 5 * 60 * 1000;
 
+// How long the proofs of a deleted entry, or activity, can still come back
+// with it.
+export const PROOF_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
 export const BUDGET_ERROR_CODES = {
   // 422: a proof that isn't a PDF, JPG or PNG, or is over the size limit.
   PROOF_TYPE_NOT_ALLOWED: 'BUDGET_PROOF_TYPE_NOT_ALLOWED',
@@ -86,6 +90,9 @@ export interface BudgetEntryView {
   todo: { id: string; title: string } | null;
   createdBy: { userId: string; name: string };
   proofs: BudgetProofView[];
+  // When earlier proofs of it were removed for good, because it (or its
+  // activity) stayed deleted for 30 days; null: never.
+  proofsRemovedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -118,6 +125,12 @@ export interface ActivityBudgetView {
 export interface BudgetEntryChange {
   entry: BudgetEntryView | null;
   budget: ActivityBudgetView;
+}
+
+// On GET /api/tenants/me, for every role: which money screens to offer.
+export interface MoneyFlags {
+  canSeeAny: boolean;
+  canManageCategories: boolean;
 }
 
 export interface MoneyOwner {

@@ -1,8 +1,9 @@
-import { type Prisma } from '@prisma/client';
+import { PlatformRole, type Prisma } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { centsToDecimalString } from '../../shared/payments/money.util.js';
 import { isUniqueViolationOfIndex } from '../../shared/utils/prisma-error.util.js';
+import { resolveCalendarScope } from '../event-calendar/event-calendar-access.util.js';
 import { dateOnly } from '../event-calendar/event-calendar.service.js';
 import { csvCell } from '../feedback/feedback-export.util.js';
 import { moneyActivitiesWhere, type ActivityScope } from './activity-access.util.js';
@@ -11,7 +12,7 @@ import { readCategoryInput, readMoneyRange, readOwner } from './activity-budget-
 import { activityBudgetRepository } from './activity-budget.repository.js';
 import { categoryView } from './activity-budget.service.js';
 import { compareCategories, groupEntries, moneyTotals, totalsByCategory } from './activity-budget-totals.util.js';
-import { BUDGET_ERROR_CODES, type MoneyCategoryView, type MoneySummary } from './activity-budget.types.js';
+import { BUDGET_ERROR_CODES, type MoneyCategoryView, type MoneyFlags, type MoneySummary } from './activity-budget.types.js';
 import { invalid } from './activity-input.util.js';
 import { ownerView, resolveCaller } from './activity.service.js';
 import { ACTIVITY_ERROR_CODES, type ActivityActor } from './activity.types.js';
@@ -41,6 +42,20 @@ const readEntries = async (scope: ActivityScope, query: MoneyQuery) => {
 const CSV_HEADER = ['Date', 'Activity', 'Category', 'Description', 'Paid to or by', 'Direction', 'Amount (ZAR)', 'VAT (ZAR)', 'Status', 'Proofs'];
 
 const managesCategories = (scope: ActivityScope): boolean => scope.admin.kind === 'ALL' && scope.money === 'ADMIN';
+
+// Whether there is any money for the caller to see: an admin's is all of
+// what is theirs, entries or not; one who needs a grant, only with one that
+// counts now (moneyActivitiesWhere, one query).
+const seesAnyMoney = async (scope: ActivityScope): Promise<boolean> => {
+  switch (scope.money) {
+    case 'ADMIN':
+      return scope.admin.kind === 'VENDORS' ? scope.admin.vendorSpaceIds.length > 0 : scope.admin.kind !== 'NONE';
+    case 'WHEN_GRANTED':
+      return activityBudgetRepository.hasMoneyActivity(moneyActivitiesWhere(scope));
+    case 'NONE':
+      return false;
+  }
+};
 
 const categoryExists = () => new HttpError(409, 'There is already a category with that name.', BUDGET_ERROR_CODES.CATEGORY_EXISTS);
 
@@ -91,6 +106,16 @@ const changeCategory = (id: string, actor: ActivityActor, action: ActivityAuditA
   });
 
 export const moneyService = {
+  // GET /api/tenants/me's `money`: never a refusal, false instead.
+  // planAllows: eventCalendarEnabled as /me's planSettings has it, absent
+  // while the eventCalendar feature is off. A super admin's is false (Levy):
+  // the flags are for the organisation's own people.
+  getFlags: async (user: { id: string; role: PlatformRole; tenantId: string }, planAllows: boolean): Promise<MoneyFlags> => {
+    if (!planAllows || user.role === PlatformRole.SUPER_ADMIN) return { canSeeAny: false, canManageCategories: false };
+    const { activities: scope } = await resolveCalendarScope(user.role, user.tenantId, user.id);
+    return { canSeeAny: await seesAnyMoney(scope), canManageCategories: managesCategories(scope) };
+  },
+
   // GET /api/money/summary?from&to&owner=
   getSummary: async (actor: ActivityActor, query: MoneyQuery): Promise<MoneySummary> => {
     const { scope, organisationName } = await resolveCaller(actor);
