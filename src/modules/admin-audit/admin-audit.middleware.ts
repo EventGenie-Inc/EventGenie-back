@@ -16,7 +16,7 @@ import { reportError } from '../../shared/monitoring/error-reporting.js';
 //  after the response: the method, the path, the fields the body carried
 //  (names only, never values: a body can carry personal details) and the
 //  status, against the tenant its path names where one does (an event, a
-//  tenant, a user, a guest, a vendor space), else no tenant.
+//  tenant, a user, a guest, a vendor space, an activity), else no tenant.
 //
 //  Not recorded: reads (GET, HEAD, OPTIONS), sign-in and session routes
 //  (/api/auth), accepting the Terms (/api/terms), refusals, and a write
@@ -42,6 +42,7 @@ export const tenantForPath = async (path: string): Promise<string | null> => {
   if (resource === 'users') return adminAuditRepository.tenantOfUser(id);
   if (resource === 'guests') return adminAuditRepository.tenantOfGuest(id);
   if (resource === 'vendors') return adminAuditRepository.tenantOfVendorSpace(id);
+  if (resource === 'activities') return adminAuditRepository.tenantOfActivity(id);
   return null;
 };
 

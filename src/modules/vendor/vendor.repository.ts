@@ -406,6 +406,11 @@ export const vendorRepository = {
       select: { id: true, name: true },
     }),
 
+  // THE VENDOR ADMIN RULE, for all their spaces: whose activities they run
+  // (event-calendar-access.util.ts, EG-84).
+  findSpaceIdsForVendorAdmin: async (actor: VendorAdminActor): Promise<string[]> =>
+    (await prisma.vendorSpace.findMany({ where: vendorAdminSpaceWhere(actor), select: { id: true } })).map((s) => s.id),
+
   // THE VENDOR ADMIN RULE, for one space: the space when this vendor admin
   // may reach it, else null (see vendorAdminSpaceWhere).
   findSpaceForVendorAdmin: (vendorSpaceId: string, actor: VendorAdminActor, includeArchived = false) =>

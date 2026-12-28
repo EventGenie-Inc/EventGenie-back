@@ -13,6 +13,7 @@ import { eventProgramRepository } from '../event-program/event-program.repositor
 import { type UpdateEventProgramDto } from '../event-program/event-program.types.js';
 import { programItemRepository } from '../program-item/program-item.repository.js';
 import { memoryHubRepository } from '../memory-hub/memory-hub.repository.js';
+import { syncEventActivity } from '../activity/event-activity.sync.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 
 // A day an item belongs to: a saved one by id, or one this save creates,
@@ -166,5 +167,8 @@ export const eventFullUpdateRepository = {
           await memoryHubRepository.create(eventId, userId, { ...(plan.memoryHub.opensAt !== null && { opensAt: plan.memoryHub.opensAt }) }, tx);
         }
       }
+
+      // Once, on the event and days this save leaves (EG-84).
+      await syncEventActivity(tx, eventId, userId);
     }),
 };

@@ -555,6 +555,8 @@ model Tenant {
   // Terms, and the super admin's ticketing controls (one row, or none).
   ticketingTermsAcceptances TicketingTermsAcceptance[]
   ticketingControl          TenantTicketingControl?
+  // EG-84: everything on the calendar.
+  activities                Activity[]
 }
 
 // ─────────────────────────────────────────
@@ -601,6 +603,10 @@ model User {
   termsAcceptances TermsAcceptance[]
   // Ticket 18: the public API keys this super admin created.
   apiKeysCreated                 ApiKey[]               @relation("ApiKeyCreatedBy")
+  // EG-84: activities this user created, was added to, or may see the money of.
+  activitiesCreated              Activity[]             @relation("ActivityCreatedBy")
+  activityMemberships            ActivityMember[]
+  activityMoneyAccess            ActivityMoneyAccess[]
 }
 
 // ─────────────────────────────────────────
@@ -887,6 +893,10 @@ model Event {
   ticketRefundPolicy          String?
   ticketRefundPolicyUpdatedAt DateTime?
   hostingConfirmations        EventHostingConfirmation[]
+  // EG-84: its own activity (kind EVENT; exactly one, kept in step by
+  // event-activity.sync.ts), and the custom activities linked to it.
+  activity                    Activity?  @relation("ActivityOfEvent")
+  linkedActivities            Activity[] @relation("ActivityLinkedEvent")
 }
 
 // ─────────────────────────────────────────
@@ -955,6 +965,7 @@ model EventDay {
   @@unique([eventId, label])
   ticketAdmissions    TicketAdmittedDay[]
   ticketCheckIns      TicketCheckIn[]
+  activityDay         ActivityDay?
 }
 
 // ─────────────────────────────────────────
@@ -1395,6 +1406,7 @@ model VendorSpace {
   vendorServices   VendorService[]
   restoreRequests  VendorRestoreRequest[]
   pageSlugHistory  VendorPageSlugHistory[]
+  activities       Activity[]
 }
 
 // ─────────────────────────────────────────
@@ -4519,4 +4531,156 @@ model GuideVideo {
   storedFile StoredFile  @relation(fields: [storedFileId], references: [id], onDelete: Restrict)
 
   @@index([folderId, sortOrder])
+}
+
+// ─────────────────────────────────────────
+//  ACTIVITIES (EG-84): everything on the calendar
+//
+//  EVENT: an event's own activity, exactly one per event (eventId, unique),
+//  written only by event-activity.sync.ts, in the transaction that changes
+//  the event. Never edited or deleted directly.
+//  CUSTOM: made from the calendar, owned by the organisation (vendorSpaceId
+//  null) or by one of its vendors, optionally linked to an event
+//  (linkedEventId). Soft-deleted.
+//  A CHECK (Activity_kind_shape) holds the two shapes apart.
+//
+//  Who sees and manages one: event-calendar-access.util.ts (by role) and
+//  activity-access.util.ts (the rule itself).
+// ─────────────────────────────────────────
+enum ActivityKind {
+  EVENT
+  CUSTOM
+}
+
+// An EVENT activity stores PLANNED or CANCELLED only: DONE is derived when
+// read, as Event's COMPLETED is (event-status.util.ts).
+enum ActivityStatus {
+  PLANNED
+  DONE
+  CANCELLED
+}
+
+model Activity {
+  id              String         @id @default(cuid())
+  tenantId        String
+  kind            ActivityKind
+  title           String
+  description     String?
+  // A custom activity's place. An event's venue is on each day (ActivityDay).
+  location        String?
+  // One of ACTIVITY_COLORS (activity.types.ts), or none.
+  color           String?
+  status          ActivityStatus @default(PLANNED)
+  // The owner: one of the organisation's vendors, or null for the
+  // organisation itself. RESTRICT: losing the vendor must never turn its
+  // activity into the organisation's.
+  vendorSpaceId   String?
+  // EVENT: the event this activity is.
+  eventId         String?        @unique
+  // CUSTOM: the event it is for, if any.
+  linkedEventId   String?
+  // The first and last of its days, written with them: what a range read
+  // is indexed on. Null while an event has no days.
+  firstDate       DateTime?      @db.Date
+  lastDate        DateTime?      @db.Date
+  // EVENT: the event's creator, which gives them nothing here (the
+  // assignment lock decides); CUSTOM: whoever made it, who may manage it.
+  createdByUserId String
+  isArchived      Boolean        @default(false)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  updatedBy       String
+
+  tenant        Tenant                @relation(fields: [tenantId], references: [id])
+  vendorSpace   VendorSpace?          @relation(fields: [vendorSpaceId], references: [id], onDelete: Restrict)
+  event         Event?                @relation("ActivityOfEvent", fields: [eventId], references: [id], onDelete: Cascade)
+  linkedEvent   Event?                @relation("ActivityLinkedEvent", fields: [linkedEventId], references: [id], onDelete: SetNull)
+  createdByUser User                  @relation("ActivityCreatedBy", fields: [createdByUserId], references: [id])
+  days          ActivityDay[]
+  members       ActivityMember[]
+  moneyAccess   ActivityMoneyAccess[]
+
+  @@index([tenantId, isArchived, firstDate, lastDate])
+  @@index([vendorSpaceId])
+  @@index([linkedEventId])
+  @@index([createdByUserId])
+}
+
+// One day of an activity. The date is the calendar date picked; the times
+// are the South African wall clock as entered, stored as a literal UTC clock
+// (STEERING "Dates") and never converted. All-day: no times (CHECK
+// ActivityDay_all_day_no_times). An end on the next date is a night's work.
+// The activity's own value, written as a whole list: rows are replaced, not
+// archived.
+model ActivityDay {
+  id         String    @id @default(cuid())
+  activityId String
+  // EVENT: the event's day this one mirrors.
+  eventDayId String?   @unique
+  date       DateTime  @db.Date
+  allDay     Boolean   @default(false)
+  startTime  DateTime?
+  endTime    DateTime?
+  // EVENT: that day's venue. Null on an online day, and on a custom one.
+  location   String?
+  isOnline   Boolean   @default(false)
+
+  activity Activity  @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  eventDay EventDay? @relation(fields: [eventDayId], references: [id], onDelete: Cascade)
+
+  @@index([activityId, date])
+}
+
+// Someone added to an activity: they see it (and nothing else of its event
+// or vendor). A membership row, deleted when they are removed.
+model ActivityMember {
+  id            String   @id @default(cuid())
+  activityId    String
+  userId        String
+  roleNote      String?
+  addedByUserId String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  activity Activity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id])
+
+  @@unique([activityId, userId])
+  @@index([userId])
+}
+
+// A tenant admin letting an event admin see one activity's money. Stored
+// from Round 1, used from Round 4; it counts only while that person is an
+// event admin who manages the activity (activity-access.util.ts). Deleted
+// when taken back.
+model ActivityMoneyAccess {
+  id              String   @id @default(cuid())
+  activityId      String
+  userId          String
+  grantedByUserId String
+  createdAt       DateTime @default(now())
+
+  activity Activity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id])
+
+  @@unique([activityId, userId])
+  @@index([userId])
+}
+
+// Every change to an activity: who, what, before and after. Append-only, no
+// foreign keys: an entry outlives what it names. Apart from AdminAuditEntry,
+// which an organisation's own event edits never write to.
+model ActivityAuditEntry {
+  id          String   @id @default(cuid())
+  tenantId    String
+  activityId  String
+  actorUserId String
+  actorEmail  String
+  action      String
+  before      Json?
+  after       Json?
+  createdAt   DateTime @default(now())
+
+  @@index([activityId, createdAt])
+  @@index([tenantId, createdAt])
 }

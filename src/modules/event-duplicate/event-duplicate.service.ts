@@ -1,3 +1,4 @@
+import { syncEventActivity } from '../activity/event-activity.sync.js';
 import crypto from 'crypto';
 import { type PlatformRole, type Prisma, type StoredFileStatus, type SubscriptionTier } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
@@ -538,6 +539,10 @@ export const eventDuplicateService = {
           await assertGuestsCreatable(entitlementEvent, guestRows.length, tx);
           await guestRepository.bulkCreateWithInvites(newEventId, input.userId, guestRows, tx);
         }
+
+        // The copy's own activity on the calendar (EG-84). Custom activities
+        // linked to the source aren't copied.
+        await syncEventActivity(tx, newEventId, input.userId);
 
         if (grant) await grant.withinTransaction(tx, newEventId);
       }, { maxWait: 10_000, timeout: 30_000 });

@@ -120,6 +120,8 @@ export const deleteTenantsDeep = async (tenantIds: string[]) => {
   await prisma.rsvpField.deleteMany({ where: { eventId: { in: eventIds } } });
   await prisma.ticket.deleteMany({ where: { eventId: { in: eventIds } } });
   await prisma.memoryHub.deleteMany({ where: { eventId: { in: eventIds } } });
+  await prisma.activityAuditEntry.deleteMany({ where: { tenantId: { in: tenantIds } } });
+  await prisma.activity.deleteMany({ where: { tenantId: { in: tenantIds } } });
   await prisma.eventDay.deleteMany({ where: { eventId: { in: eventIds } } });
   await prisma.event.deleteMany({ where: { id: { in: eventIds } } });
   await prisma.eventDraft.deleteMany({ where: { tenantId: { in: tenantIds } } });

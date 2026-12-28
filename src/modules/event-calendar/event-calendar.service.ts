@@ -39,57 +39,75 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const invalidRange = () =>
   new HttpError(400, 'Choose the dates to show as from and to, each YYYY-MM-DD, with from no later than to.', CODES.RANGE_INVALID);
 
-// A real calendar date (2026-02-30 is refused), as UTC midnight: the value
-// Prisma reads a @db.Date column as.
-const parseDateOnly = (raw: unknown): Date => {
+// A real calendar date (2026-02-30 is refused: null), as UTC midnight: the
+// value Prisma reads a @db.Date column as.
+export const readDateOnly = (raw: unknown): Date | null => {
   const match = typeof raw === 'string' ? DATE_ONLY.exec(raw) : null;
-  if (!match) throw invalidRange();
+  if (!match) return null;
   const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
-  if (date.toISOString().slice(0, 10) !== raw) throw invalidRange();
+  return date.toISOString().slice(0, 10) === raw ? date : null;
+};
+
+const parseDateOnly = (raw: unknown): Date => {
+  const date = readDateOnly(raw);
+  if (!date) throw invalidRange();
   return date;
 };
 
-export const parseCalendarRange = (fromRaw: unknown, toRaw: unknown): { from: Date; to: Date } => {
+export const parseCalendarRange = (fromRaw: unknown, toRaw: unknown, maxDays: number = CALENDAR_MAX_RANGE_DAYS): { from: Date; to: Date } => {
   const from = parseDateOnly(fromRaw);
   const to = parseDateOnly(toRaw);
   if (from > to) throw invalidRange();
   const days = Math.round((to.getTime() - from.getTime()) / DAY_MS) + 1;
-  if (days > CALENDAR_MAX_RANGE_DAYS) {
-    throw new HttpError(422, `The calendar shows at most ${CALENDAR_MAX_RANGE_DAYS} days at a time. Choose a shorter range.`, CODES.RANGE_TOO_LONG);
+  if (days > maxDays) {
+    throw new HttpError(422, `The calendar shows at most ${maxDays} days at a time. Choose a shorter range.`, CODES.RANGE_TOO_LONG);
   }
   return { from, to };
 };
 
-const dateOnly = (date: Date): string => date.toISOString().slice(0, 10);
-const wallClock = (time: Date | null): string | null => (time ? time.toISOString().slice(11, 16) : null);
+export const dateOnly = (date: Date): string => date.toISOString().slice(0, 10);
+export const wallClock = (time: Date | null): string | null => (time ? time.toISOString().slice(11, 16) : null);
+
+// THE CALENDAR'S PLAN CHECK, for the events calendar and everything about
+// activities (EG-84): the caller's organisation, when its plan has
+// eventCalendarEnabled.
+export const requireCalendarPlan = async (tenantId: string | null) => {
+  if (!tenantId) {
+    throw new HttpError(403, 'The calendar shows one organisation\'s events. Sign in as one of its members.', CODES.NO_ORGANISATION);
+  }
+  const tenant = await tenantRepository.findById(tenantId);
+  if (!tenant) throw new HttpError(404, 'Organisation not found');
+
+  const plan = await resolveTenantPlan(tenant);
+  if (!plan.values.eventCalendarEnabled) {
+    throw new HttpError(
+      403,
+      tierRefusalMessage(
+        `The ${plan.name} plan doesn't include the events calendar. Upgrade your plan to see all your events on a calendar.`,
+        launchUnavailableMessage('The events calendar'),
+        plan
+      ),
+      CODES.NOT_ON_PLAN
+    );
+  }
+  return tenant;
+};
 
 export const eventCalendarService = {
   // GET /api/events/calendar?from&to
-  getRange: async (requestingRole: PlatformRole, tenantId: string | null, query: { from?: unknown; to?: unknown }): Promise<CalendarEvent[]> => {
-    if (!tenantId) {
-      throw new HttpError(403, 'The calendar shows one organisation\'s events. Sign in as one of its members.', CODES.NO_ORGANISATION);
-    }
-    const tenant = await tenantRepository.findById(tenantId);
-    if (!tenant) throw new HttpError(404, 'Organisation not found');
-
-    const plan = await resolveTenantPlan(tenant);
-    if (!plan.values.eventCalendarEnabled) {
-      throw new HttpError(
-        403,
-        tierRefusalMessage(
-          `The ${plan.name} plan doesn't include the events calendar. Upgrade your plan to see all your events on a calendar.`,
-          launchUnavailableMessage('The events calendar'),
-          plan
-        ),
-        CODES.NOT_ON_PLAN
-      );
-    }
+  getRange: async (
+    requestingRole: PlatformRole,
+    organisationId: string | null,
+    userId: string,
+    query: { from?: unknown; to?: unknown }
+  ): Promise<CalendarEvent[]> => {
+    const { id: tenantId } = await requireCalendarPlan(organisationId);
 
     const { from, to } = parseCalendarRange(query.from, query.to);
 
     // Who sees what, by role (event-calendar-access.util.ts). A vendor admin
     // sees no events: nothing is read.
-    const { events: scope } = await resolveCalendarScope(requestingRole, tenantId);
+    const { events: scope } = await resolveCalendarScope(requestingRole, tenantId, userId);
     if (scope.kind === 'NONE') return [];
     const events = await eventCalendarRepository.findInRange(scope.tenantId, from, to, scope.eventIds);
 

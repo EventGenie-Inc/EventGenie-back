@@ -4,6 +4,7 @@ import { type EventStatus, type Prisma } from '@prisma/client';
 import { type CreateEventDto, type UpdateEventDto } from './event.types.js';
 import { withPlainCoordinates } from './event-coordinates.util.js';
 import { parseDeadline } from './event-rsvp-deadline.util.js';
+import { syncEventActivity } from '../activity/event-activity.sync.js';
 import { eventAssignmentRepository } from '../event-assignment/event-assignment.repository.js';
 import { MEDIA_PURGES_INCLUDE } from './event-media-retention.util.js';
 import { PLACES_FROM_RSVP } from '../ticket-order/buyer-guest-where.util.js';
@@ -350,6 +351,9 @@ export const eventRepository = {
       }
 
       if (afterCreate) await afterCreate(tx, event.id);
+
+      // Every event has its activity on the calendar (EG-84).
+      await syncEventActivity(tx, event.id, userId);
 
       return withPlainCoordinates(event);
     }),

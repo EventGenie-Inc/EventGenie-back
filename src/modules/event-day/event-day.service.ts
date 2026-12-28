@@ -3,7 +3,8 @@ import { type CreateEventDayDto, type UpdateEventDayDto } from './event-day.type
 import { eventService } from '../event/event.service.js';
 import { type PlatformRole } from '@prisma/client';
 import { HttpError } from '../../shared/errors/http-error.js';
-import prisma from '../../shared/prisma/prisma.client.js';
+import { eventRepository } from '../event/event.repository.js';
+import { syncEventActivity } from '../activity/event-activity.sync.js';
 import { assertDaysRemovable, forgetRemovedDays } from '../ticket/ticket-day-guard.util.js';
 import {
   assertNoDuplicateDayLabel,
@@ -19,6 +20,10 @@ import { capacityWarningsFor } from './day-capacity.util.js';
 // every method gates through eventService.getById(), which is already
 // fixed and tested for exactly this: it throws HttpError(404) if the
 // event doesn't belong to the caller's tenant (SUPER_ADMIN bypasses).
+//
+// Every write holds the event's row and ends with syncEventActivity, so the
+// event's activity on the calendar (EG-84) changes with its days. The event
+// is locked before the day, the order the full update takes them in.
 export const eventDayService = {
   getAll: async (eventId: string, requestingRole: PlatformRole, tenantId: string | null) => {
     await eventService.getById(eventId, requestingRole, tenantId);
@@ -43,7 +48,11 @@ export const eventDayService = {
     const day = resolveNewDay(data);
     await assertNoDuplicateDayLabel(eventId, day.label);
     try {
-      return await eventDayRepository.create(eventId, userId, day);
+      return await eventRepository.withEventWriteLock(eventId, async (tx) => {
+        const created = await eventDayRepository.create(eventId, userId, day, tx);
+        await syncEventActivity(tx, eventId, userId);
+        return created;
+      });
     } catch (err) {
       if (isDayLabelUniqueViolation(err)) {
         throw new HttpError(409, duplicateDayLabelMessage(day.label));
@@ -59,7 +68,11 @@ export const eventDayService = {
       await assertNoDuplicateDayLabel(day.eventId, patch.label, id);
     }
     try {
-      const updated = await eventDayRepository.update(id, userId, patch);
+      const updated = await eventRepository.withEventWriteLock(eventId, async (tx) => {
+        const row = await eventDayRepository.update(id, userId, patch, tx);
+        await syncEventActivity(tx, eventId, userId);
+        return row;
+      });
       // A capacity changed to below the number already attending is saved
       // and warned about, to the organiser only (day-capacity.util.ts).
       const capacityWarnings = patch.venue.capacity !== day.capacity ? await capacityWarningsFor([id]) : [];
@@ -77,9 +90,11 @@ export const eventDayService = {
   archive: async (id: string, eventId: string, userId: string, requestingRole: PlatformRole, tenantId: string | null) => {
     const day = await eventDayService.getById(id, eventId, requestingRole, tenantId);
     await assertDaysRemovable(eventId, [{ id: day.id, label: day.label }]);
-    return prisma.$transaction(async (tx) => {
+    return eventRepository.withEventWriteLock(eventId, async (tx) => {
       await forgetRemovedDays([id], tx);
-      return eventDayRepository.archive(id, userId, tx);
+      const archived = await eventDayRepository.archive(id, userId, tx);
+      await syncEventActivity(tx, eventId, userId);
+      return archived;
     });
   },
 };

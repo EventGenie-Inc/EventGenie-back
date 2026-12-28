@@ -9,12 +9,13 @@ import { requireCalendarRole } from './event-calendar-access.util.js';
 // Mounted before the event router (app.ts), so "calendar" is never read as
 // an event id by GET /api/events/:id. Its roles, and what each sees:
 // event-calendar-access.util.ts (vendor admins too since Ticket 23).
+// Events only, as before EG-84: GET /api/calendar has every activity.
 const router = Router();
 
 router.get('/', authenticate, requireFeature('eventCalendar'), requireCalendarRole, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;
-    const events = await eventCalendarService.getRange(auth.user.role, auth.user.tenantId, {
+    const events = await eventCalendarService.getRange(auth.user.role, auth.user.tenantId, auth.user.id, {
       from: req.query['from'],
       to: req.query['to'],
     });

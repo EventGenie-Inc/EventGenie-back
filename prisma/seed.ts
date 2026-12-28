@@ -5,6 +5,7 @@ dotenv.config();
 // them, live in seed-steps.ts (Ticket 14, Round 2), so a test can run them
 // against the test database. It opens no database or Firebase client and
 // runs nothing on load: the steps run in main(), after the guards below.
+import { syncEventActivity } from '../src/modules/activity/event-activity.sync.js';
 import { ACCOUNTS, TENANTS, differencesFrom, seedCreators, seedTenants, seedTierConfigs } from './seed-steps.js';
 
 // ═══════════════════════════════════════════════════════════
@@ -281,6 +282,8 @@ async function main() {
             updatedBy: actor,
           },
         });
+
+        await syncEventActivity(tx, created.id, actor);
 
         await tx.rsvpField.create({
           data: {

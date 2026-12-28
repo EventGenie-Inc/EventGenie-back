@@ -162,9 +162,9 @@ describe('event admins and tenant admins are unchanged', () => {
 describe('who sees what, in one place (event-calendar-access.util.ts)', () => {
   it('every role is a Calendar role, and each has a scope: events for admins and event admins, none for a vendor admin', async () => {
     expect([...CALENDAR_ROLES].sort()).toEqual(Object.values(PlatformRole).sort());
-    const { tenantId } = await createOrganisation(tenantIds);
-    expect((await resolveCalendarScope('EVENT_VENDOR', tenantId)).events).toEqual({ kind: 'NONE' });
-    expect((await resolveCalendarScope('TENANT_ADMIN', tenantId)).events).toEqual({ kind: 'EVENTS', tenantId, eventIds: undefined });
-    expect((await resolveCalendarScope('SUPER_ADMIN', tenantId)).events).toEqual({ kind: 'EVENTS', tenantId, eventIds: undefined });
+    const { tenantId, admin } = await createOrganisation(tenantIds);
+    expect((await resolveCalendarScope('EVENT_VENDOR', tenantId, admin.id)).events).toEqual({ kind: 'NONE' });
+    expect((await resolveCalendarScope('TENANT_ADMIN', tenantId, admin.id)).events).toEqual({ kind: 'EVENTS', tenantId, eventIds: undefined });
+    expect((await resolveCalendarScope('SUPER_ADMIN', tenantId, admin.id)).events).toEqual({ kind: 'EVENTS', tenantId, eventIds: undefined });
   }, 30_000);
 });

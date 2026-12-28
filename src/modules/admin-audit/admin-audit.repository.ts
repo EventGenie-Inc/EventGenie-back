@@ -39,6 +39,8 @@ export const adminAuditRepository = {
     (await prisma.guest.findUnique({ where: { id: guestId }, select: { event: { select: { tenantId: true } } } }))?.event.tenantId ?? null,
   tenantOfVendorSpace: async (spaceId: string): Promise<string | null> =>
     (await prisma.vendorSpace.findUnique({ where: { id: spaceId }, select: { tenantId: true } }))?.tenantId ?? null,
+  tenantOfActivity: async (activityId: string): Promise<string | null> =>
+    (await prisma.activity.findUnique({ where: { id: activityId }, select: { tenantId: true } }))?.tenantId ?? null,
   tenantExists: async (tenantId: string): Promise<boolean> =>
     !!(await prisma.tenant.findUnique({ where: { id: tenantId }, select: { id: true } })),
 };
