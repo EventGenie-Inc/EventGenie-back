@@ -1,10 +1,9 @@
 import { type PlatformRole, type Prisma } from '@prisma/client';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { sastDay } from '../../shared/utils/sast-date.util.js';
-import { resolveCalendarScope } from '../event-calendar/event-calendar-access.util.js';
+import { resolveActivityScopeOf, resolveCalendarScope } from '../event-calendar/event-calendar-access.util.js';
 import { dateOnly, parseCalendarRange, requireCalendarPlan, wallClock } from '../event-calendar/event-calendar.service.js';
 import { resolveEffectiveStatus } from '../event/event-status.util.js';
-import { eventAssignmentLock, eventIdsFilter } from '../event-assignment/event-assignment-lock.util.js';
 import {
   activityPermissions,
   addablePeopleWhere,
@@ -17,6 +16,7 @@ import {
 } from './activity-access.util.js';
 import { recordActivityChange, type ActivityAuditAction } from './activity-audit.js';
 import { readActivityInput, readBody, readRoleNote, readSearch, readStatus, requireTitleAndDays } from './activity-input.util.js';
+import { activityTodoRepository } from './activity-todo.repository.js';
 import { activityRepository, type ActivityDayWrite, type ActivityDetailRow, type ActivityFields, type CalendarActivityRow } from './activity.repository.js';
 import {
   ACTIVITY_CALENDAR_MAX_RANGE_DAYS,
@@ -48,18 +48,18 @@ import {
 //    records what it was and became (activity-audit.ts).
 // ─────────────────────────────────────────
 
-interface Caller {
+export interface ActivityCaller {
   scope: ActivityScope;
   organisationName: string;
 }
 
-const resolveCaller = async (actor: ActivityActor): Promise<Caller> => {
+export const resolveCaller = async (actor: ActivityActor): Promise<ActivityCaller> => {
   const tenant = await requireCalendarPlan(actor.tenantId);
   const { activities } = await resolveCalendarScope(actor.role, tenant.id, actor.userId);
   return { scope: activities, organisationName: tenant.name };
 };
 
-const notFound = () => new HttpError(404, 'Activity not found');
+export const notFound = () => new HttpError(404, 'Activity not found');
 
 // ── What a caller is shown ──
 
@@ -70,12 +70,12 @@ const eventView = (scope: ActivityScope, row: CalendarActivityRow): ActivityEven
   return { id: event.id, name: event.name, status: canOpen ? resolveEffectiveStatus(event) : null, canOpen };
 };
 
-const statusOf = (row: CalendarActivityRow) => (row.event && resolveEffectiveStatus(row.event) === 'COMPLETED' ? ('DONE' as const) : row.status);
+export const statusOf = (row: Pick<CalendarActivityRow, 'status' | 'event'>) => (row.event && resolveEffectiveStatus(row.event) === 'COMPLETED' ? ('DONE' as const) : row.status);
 
 const ownerView = (organisationName: string, vendor: { id: string; name: string } | null): ActivityOwnerView =>
   vendor ? { type: 'VENDOR', vendorSpaceId: vendor.id, name: vendor.name } : { type: 'ORGANISATION', vendorSpaceId: null, name: organisationName };
 
-const baseView = ({ scope, organisationName }: Caller, row: CalendarActivityRow) => ({
+const baseView = ({ scope, organisationName }: ActivityCaller, row: CalendarActivityRow) => ({
   id: row.id,
   kind: row.kind,
   title: row.title,
@@ -101,7 +101,7 @@ const baseView = ({ scope, organisationName }: Caller, row: CalendarActivityRow)
   ),
 });
 
-const permissionsOf = (scope: ActivityScope, row: ActivityDetailRow) =>
+export const permissionsOf = (scope: ActivityScope, row: ActivityDetailRow) =>
   activityPermissions(scope, row, {
     isMember: row.members.some((m) => m.userId === scope.userId),
     hasMoneyAccess: row.moneyAccess.some((m) => m.userId === scope.userId),
@@ -111,13 +111,7 @@ const permissionsOf = (scope: ActivityScope, row: ActivityDetailRow) =>
 // admin who manages it. What the grant and the options both ask.
 const mayHaveMoneyAccess = async (row: ActivityDetailRow, user: { id: string; role: PlatformRole }): Promise<boolean> => {
   if (user.role !== 'EVENT_ADMIN') return false;
-  const theirs: ActivityScope = {
-    tenantId: row.tenantId,
-    userId: user.id,
-    admin: { kind: 'EVENTS', eventIds: eventIdsFilter(await eventAssignmentLock.resolveForUser(user.id, user.role)) },
-    money: 'WHEN_GRANTED',
-  };
-  return permissionsOf(theirs, row).canManage;
+  return permissionsOf(await resolveActivityScopeOf(user, row.tenantId), row).canManage;
 };
 
 const moneyAccessOptions = async (scope: ActivityScope, row: ActivityDetailRow) => {
@@ -130,8 +124,9 @@ const moneyAccessOptions = async (scope: ActivityScope, row: ActivityDetailRow) 
 const findMemberOptions = async (scope: ActivityScope): Promise<ActivityMemberOption[]> =>
   (await activityRepository.findActiveUsers(scope.tenantId, addablePeopleWhere(scope))).map((user) => ({ userId: user.id, name: user.username, role: user.role }));
 
-const detailView = async (caller: Caller, row: ActivityDetailRow): Promise<ActivityDetail> => {
+const detailView = async (caller: ActivityCaller, row: ActivityDetailRow): Promise<ActivityDetail> => {
   const permissions = permissionsOf(caller.scope, row);
+  const todoSummary = (await activityTodoRepository.summaries([row.id], new Date())).get(row.id)!;
   return {
     ...baseView(caller, row),
     description: row.description,
@@ -141,6 +136,7 @@ const detailView = async (caller: Caller, row: ActivityDetailRow): Promise<Activ
       .filter((m) => !m.user.isArchived)
       .map((m) => ({ userId: m.userId, name: m.user.username, role: m.user.role, roleNote: m.roleNote, addedAt: m.createdAt })),
     permissions,
+    todoSummary,
     ...(permissions.canGrantMoneyAccess && {
       moneyAccess: row.moneyAccess.map((m) => ({ userId: m.userId, name: m.user.username, grantedAt: m.createdAt })),
       moneyAccessOptions: await moneyAccessOptions(caller.scope, row),
@@ -169,7 +165,7 @@ const fieldsOf = (row: ActivityDetailRow): ActivityFields => ({
   linkedEventId: row.linkedEventId,
 });
 
-const requireManage = (scope: ActivityScope, row: ActivityDetailRow): void => {
+export const requireManage = (scope: ActivityScope, row: ActivityDetailRow): void => {
   if (!permissionsOf(scope, row).canManage) {
     throw new HttpError(403, "You can see this activity, but you can't change it.", CODES.NOT_ALLOWED);
   }
@@ -193,7 +189,7 @@ const assertPlacement = async (tx: Prisma.TransactionClient, scope: ActivityScop
     if (next.vendorSpaceId === null) {
       if (!mayOwnFor(scope, null)) throw new HttpError(422, 'Choose which of your vendors this activity is for.', CODES.INVALID);
     } else if (!(await activityRepository.findOwnerSpace(tx, next.vendorSpaceId, ownableSpacesWhere(scope)))) {
-      throw new HttpError(404, 'Vendor space not found');
+      throw new HttpError(404, 'Vendor not found', CODES.VENDOR_NOT_FOUND);
     }
   }
   if (next.linkedEventId !== (before?.linkedEventId ?? null)) {
@@ -237,12 +233,13 @@ export const activityService = {
     const { from, to } = parseCalendarRange(query.from, query.to, ACTIVITY_CALENDAR_MAX_RANGE_DAYS);
     const rows = await activityRepository.findInRange(visibleActivitiesWhere(caller.scope), from, to);
     const [first, last] = [dateOnly(from), dateOnly(to)];
+    const summaries = await activityTodoRepository.summaries(rows.map((row) => row.id), new Date());
 
     return rows
       .map((row): CalendarActivity => {
         const view = baseView(caller, row);
         const { canManage, canEdit } = activityPermissions(caller.scope, row, { isMember: false, hasMoneyAccess: false });
-        return { ...view, days: view.days.filter((day) => day.date >= first && day.date <= last), canManage, canEdit };
+        return { ...view, days: view.days.filter((day) => day.date >= first && day.date <= last), canManage, canEdit, todoSummary: summaries.get(row.id)! };
       })
       .sort((a, b) => {
         const [x, y] = [a.days[0]!, b.days[0]!];

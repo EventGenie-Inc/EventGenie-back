@@ -12,7 +12,7 @@ import { type ActivityPermissions } from './activity.types.js';
 //  Sees: its admins (below); whoever created it, if CUSTOM; whoever was
 //  added to it.
 //  Manages: its admins; whoever created it, if CUSTOM. A member only sees
-//  it (and may take themselves off).
+//  it (and may take themselves off, and tick the to-dos given to them).
 //
 //  Its admins: tenant admins, every activity; event admins, the activities
 //  of their events, and those linked to them; vendor admins, those their
@@ -63,20 +63,22 @@ const adminWhere = (admin: Exclude<ActivityAdminScope, { kind: 'ALL' }>): Prisma
   }
 };
 
-// Every activity the caller sees, deleted ones left out unless asked for.
-export const visibleActivitiesWhere = (scope: ActivityScope, includeArchived = false): Prisma.ActivityWhereInput => ({
+const activitiesWhere = (scope: ActivityScope, includeArchived: boolean, orElse: Prisma.ActivityWhereInput[]): Prisma.ActivityWhereInput => ({
   tenantId: scope.tenantId,
   ...(includeArchived ? {} : { isArchived: false }),
   // ALL adds no OR: Prisma drops an empty {} inside one, so "everything"
   // can't be said there.
   ...(scope.admin.kind !== 'ALL' && {
-    OR: [
-      ...adminWhere(scope.admin),
-      { kind: 'CUSTOM' as const, createdByUserId: scope.userId },
-      { members: { some: { userId: scope.userId } } },
-    ],
+    OR: [...adminWhere(scope.admin), { kind: 'CUSTOM' as const, createdByUserId: scope.userId }, ...orElse],
   }),
 });
+
+// Every activity the caller sees, deleted ones left out unless asked for.
+export const visibleActivitiesWhere = (scope: ActivityScope, includeArchived = false): Prisma.ActivityWhereInput =>
+  activitiesWhere(scope, includeArchived, [{ members: { some: { userId: scope.userId } } }]);
+
+// Every activity the caller manages: canManage, as a filter.
+export const managedActivitiesWhere = (scope: ActivityScope): Prisma.ActivityWhereInput => activitiesWhere(scope, false, []);
 
 // The events that are the caller's; undefined: every one.
 const reachedEventIds = (scope: ActivityScope): string[] | undefined => {
@@ -165,6 +167,15 @@ export const addablePeopleWhere = (scope: ActivityScope): Prisma.UserWhereInput 
   }
 };
 
+// Whom the caller may choose from when giving out a to-do: whom they may add,
+// and those they already see on it (`known`: its members), and themselves.
+// Each must also see the activity (seesActivity, for that person's scope).
+export const assignablePeopleWhere = (scope: ActivityScope, known: string[]): Prisma.UserWhereInput => {
+  const addable = addablePeopleWhere(scope);
+  // Everyone is an empty {}, which Prisma would drop from the OR.
+  return scope.admin.kind === 'ALL' ? addable : { OR: [addable, { id: { in: [...known, scope.userId] } }] };
+};
+
 const isAdminOf = (scope: ActivityScope, activity: AccessibleActivity): boolean => {
   switch (scope.admin.kind) {
     case 'ALL':
@@ -180,17 +191,25 @@ const isAdminOf = (scope: ActivityScope, activity: AccessibleActivity): boolean 
   }
 };
 
+const managesActivity = (scope: ActivityScope, activity: AccessibleActivity): boolean =>
+  isAdminOf(scope, activity) || (activity.kind === 'CUSTOM' && activity.createdByUserId === scope.userId);
+
+// visibleActivitiesWhere, for one activity already read.
+export const seesActivity = (scope: ActivityScope, activity: AccessibleActivity, isMember: boolean): boolean =>
+  isMember || managesActivity(scope, activity);
+
 export const activityPermissions = (
   scope: ActivityScope,
   activity: AccessibleActivity,
   { isMember, hasMoneyAccess }: { isMember: boolean; hasMoneyAccess: boolean }
 ): ActivityPermissions => {
   const isAdmin = isAdminOf(scope, activity);
-  const canManage = isAdmin || (activity.kind === 'CUSTOM' && activity.createdByUserId === scope.userId);
+  const canManage = managesActivity(scope, activity);
   return {
     canManage,
     canEdit: canManage && activity.kind === 'CUSTOM',
     canManageMembers: canManage,
+    canManageTodos: canManage,
     canLeave: isMember,
     canGrantMoneyAccess: scope.admin.kind === 'ALL',
     canSeeMoney: (scope.money === 'ADMIN' && isAdmin) || (scope.money === 'WHEN_GRANTED' && canManage && hasMoneyAccess),

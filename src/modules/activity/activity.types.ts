@@ -39,6 +39,16 @@ export const ACTIVITY_ERROR_CODES = {
   MEMBER_EXISTS: 'ACTIVITY_MEMBER_EXISTS',
   // 422: money access is for an event admin who manages the activity.
   MONEY_ACCESS_NOT_ELIGIBLE: 'ACTIVITY_MONEY_ACCESS_NOT_ELIGIBLE',
+  // 404: the vendor chosen as the owner isn't one the caller may choose.
+  VENDOR_NOT_FOUND: 'ACTIVITY_VENDOR_NOT_FOUND',
+  // To-dos: activity-todo.types.ts.
+  TODO_NOT_FOUND: 'ACTIVITY_TODO_NOT_FOUND',
+  // 422: a to-do goes only to someone who sees the activity.
+  TODO_ASSIGNEE_NOT_ELIGIBLE: 'ACTIVITY_TODO_ASSIGNEE_NOT_ELIGIBLE',
+  // 409: the order sent isn't of the to-dos there are now.
+  TODO_ORDER_STALE: 'ACTIVITY_TODO_ORDER_STALE',
+  // 422: the activity has as many to-dos as it can.
+  TODO_LIMIT: 'ACTIVITY_TODO_LIMIT',
 } as const;
 
 export interface ActivityDayView {
@@ -74,6 +84,14 @@ export interface ActivityEventView {
   canOpen: boolean;
 }
 
+// The activity's to-dos, counted. overdue is the part of open past its due
+// date (or time), South African time.
+export interface ActivityTodoSummary {
+  open: number;
+  done: number;
+  overdue: number;
+}
+
 export interface CalendarActivity {
   id: string;
   kind: ActivityKind;
@@ -93,6 +111,7 @@ export interface CalendarActivity {
   // it isn't an event's own activity.
   canManage: boolean;
   canEdit: boolean;
+  todoSummary: ActivityTodoSummary;
 }
 
 export interface ActivityPermissions {
@@ -100,6 +119,8 @@ export interface ActivityPermissions {
   // Edit, delete and change the status.
   canEdit: boolean;
   canManageMembers: boolean;
+  // Add, edit, assign, reorder, tick and delete any of its to-dos.
+  canManageTodos: boolean;
   // The caller was added to it, and can remove themselves.
   canLeave: boolean;
   canGrantMoneyAccess: boolean;

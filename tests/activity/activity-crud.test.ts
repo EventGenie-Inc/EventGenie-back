@@ -163,7 +163,7 @@ describe('its people', () => {
     const other = await createActor('EVENT_VENDOR', tenantId);
     for (const userId of [colleague.id, other.id]) await post(admin, `/api/activities/${id}/members`, { userId });
     expect((await get(colleague, `/api/activities/${id}`)).body.data.permissions).toEqual({
-      canManage: false, canEdit: false, canManageMembers: false, canLeave: true, canGrantMoneyAccess: false, canSeeMoney: false,
+      canManage: false, canEdit: false, canManageMembers: false, canManageTodos: false, canLeave: true, canGrantMoneyAccess: false, canSeeMoney: false,
     });
     expect((await del(colleague, `/api/activities/${id}/members/${other.id}`)).status).toBe(403);
     const left = await del(colleague, `/api/activities/${id}/members/${colleague.id}`);

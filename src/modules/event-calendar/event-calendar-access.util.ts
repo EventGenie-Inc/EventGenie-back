@@ -1,6 +1,7 @@
 import { PlatformRole } from '@prisma/client';
 import { requireRole } from '../../shared/middleware/role.middleware.js';
 import { resolveEventScope } from '../event/event.service.js';
+import { eventAssignmentLock, eventIdsFilter } from '../event-assignment/event-assignment-lock.util.js';
 import { vendorRepository } from '../vendor/vendor.repository.js';
 import { type ActivityScope } from '../activity/activity-access.util.js';
 
@@ -98,3 +99,17 @@ export const resolveCalendarScope = async (role: PlatformRole, tenantId: string,
     }
   }
 };
+
+// The activities scope of someone OTHER than the caller (may they be given a
+// to-do, or access to money?). resolveCalendarScope reads the event
+// assignments of whoever is signed in to this request, whatever userId it is
+// given, so an event admin's are read here by who they are.
+export const resolveActivityScopeOf = async (user: { id: string; role: PlatformRole }, tenantId: string): Promise<ActivityScope> =>
+  user.role === PlatformRole.EVENT_ADMIN
+    ? {
+        tenantId,
+        userId: user.id,
+        admin: { kind: 'EVENTS', eventIds: eventIdsFilter(await eventAssignmentLock.resolveForUser(user.id, user.role)) },
+        money: 'WHEN_GRANTED',
+      }
+    : (await resolveCalendarScope(user.role, tenantId, user.id)).activities;

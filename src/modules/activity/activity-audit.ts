@@ -19,6 +19,13 @@ export type ActivityAuditAction =
   | 'MEMBER_REMOVED'
   | 'MONEY_ACCESS_GRANTED'
   | 'MONEY_ACCESS_REMOVED'
+  | 'TODO_CREATED'
+  | 'TODO_UPDATED'
+  | 'TODO_DONE'
+  | 'TODO_REOPENED'
+  | 'TODOS_REORDERED'
+  | 'TODO_DELETED'
+  | 'TODO_RESTORED'
   // An event's own activity, kept in step with it.
   | 'EVENT_SYNCED';
 

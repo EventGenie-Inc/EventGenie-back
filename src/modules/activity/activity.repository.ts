@@ -5,7 +5,7 @@ type Tx = Prisma.TransactionClient;
 type Db = Tx | typeof prisma;
 
 // An event as an activity shows it, with what its effective status needs.
-const EVENT_SELECT = {
+export const EVENT_SELECT = {
   id: true,
   name: true,
   status: true,
@@ -81,7 +81,7 @@ export interface ActivityFields {
 
 // Someone who could be on an activity: of the organisation, and able to
 // sign in.
-const activeUserWhere = (tenantId: string) => ({ tenantId, isActive: true, isArchived: false, lockedAt: null });
+export const activeUserWhere = (tenantId: string) => ({ tenantId, isActive: true, isArchived: false, lockedAt: null });
 
 const spanOf = (days: ActivityDayWrite[]) => {
   const times = days.map((day) => day.date.getTime());
