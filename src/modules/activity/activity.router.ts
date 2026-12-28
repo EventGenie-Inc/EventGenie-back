@@ -9,6 +9,7 @@ import { type ActivityActor } from './activity.types.js';
 // ─────────────────────────────────────────
 //  /api/calendar?from&to          GET   every activity the caller sees
 //  /api/activities                POST  a custom activity
+//  /api/activities/create-options?q  GET  what the caller may choose
 //  /api/activities/:id            GET, PUT, DELETE (soft)
 //  /api/activities/:id/restore    POST
 //  /api/activities/:id/status     PUT   { status }
@@ -46,6 +47,8 @@ calendarRouter.get('/', answer((req, actor) => activityService.getCalendar(actor
 export const activityRouter = Router();
 activityRouter.use(...guards);
 activityRouter.post('/', answer((req, actor) => activityService.create(actor, req.body), 201));
+// Above /:id, which would take it for an activity's id.
+activityRouter.get('/create-options', answer((req, actor) => activityService.getCreateOptions(actor, { q: req.query['q'] })));
 activityRouter.get('/:id', answer((req, actor) => activityService.getDetail(param(req, 'id'), actor)));
 activityRouter.put('/:id', answer((req, actor) => activityService.update(param(req, 'id'), actor, req.body)));
 activityRouter.delete('/:id', answer((req, actor) => activityService.archive(param(req, 'id'), actor)));

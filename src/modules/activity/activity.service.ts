@@ -1,21 +1,35 @@
-import { type Prisma } from '@prisma/client';
+import { type PlatformRole, type Prisma } from '@prisma/client';
 import { HttpError } from '../../shared/errors/http-error.js';
+import { sastDay } from '../../shared/utils/sast-date.util.js';
 import { resolveCalendarScope } from '../event-calendar/event-calendar-access.util.js';
 import { dateOnly, parseCalendarRange, requireCalendarPlan, wallClock } from '../event-calendar/event-calendar.service.js';
 import { resolveEffectiveStatus } from '../event/event-status.util.js';
 import { eventAssignmentLock, eventIdsFilter } from '../event-assignment/event-assignment-lock.util.js';
-import { activityPermissions, addablePeopleWhere, mayOwnFor, reachesEvent, visibleActivitiesWhere, type ActivityScope } from './activity-access.util.js';
+import {
+  activityPermissions,
+  addablePeopleWhere,
+  linkableEventsWhere,
+  mayOwnFor,
+  ownableSpacesWhere,
+  reachesEvent,
+  visibleActivitiesWhere,
+  type ActivityScope,
+} from './activity-access.util.js';
 import { recordActivityChange, type ActivityAuditAction } from './activity-audit.js';
-import { readActivityInput, readBody, readRoleNote, readStatus, requireTitleAndDays } from './activity-input.util.js';
+import { readActivityInput, readBody, readRoleNote, readSearch, readStatus, requireTitleAndDays } from './activity-input.util.js';
 import { activityRepository, type ActivityDayWrite, type ActivityDetailRow, type ActivityFields, type CalendarActivityRow } from './activity.repository.js';
 import {
   ACTIVITY_CALENDAR_MAX_RANGE_DAYS,
   ACTIVITY_ERROR_CODES as CODES,
+  ACTIVITY_LINKABLE_EVENTS_MAX,
   type ActivityActor,
   type ActivityColor,
+  type ActivityCreateOptions,
   type ActivityDayView,
   type ActivityDetail,
   type ActivityEventView,
+  type ActivityMemberOption,
+  type ActivityOwnerView,
   type CalendarActivity,
 } from './activity.types.js';
 
@@ -58,15 +72,16 @@ const eventView = (scope: ActivityScope, row: CalendarActivityRow): ActivityEven
 
 const statusOf = (row: CalendarActivityRow) => (row.event && resolveEffectiveStatus(row.event) === 'COMPLETED' ? ('DONE' as const) : row.status);
 
+const ownerView = (organisationName: string, vendor: { id: string; name: string } | null): ActivityOwnerView =>
+  vendor ? { type: 'VENDOR', vendorSpaceId: vendor.id, name: vendor.name } : { type: 'ORGANISATION', vendorSpaceId: null, name: organisationName };
+
 const baseView = ({ scope, organisationName }: Caller, row: CalendarActivityRow) => ({
   id: row.id,
   kind: row.kind,
   title: row.title,
   status: statusOf(row),
   color: row.color as ActivityColor | null,
-  owner: row.vendorSpace
-    ? { type: 'VENDOR' as const, vendorSpaceId: row.vendorSpaceId, name: row.vendorSpace.name }
-    : { type: 'ORGANISATION' as const, vendorSpaceId: null, name: organisationName },
+  owner: ownerView(organisationName, row.vendorSpace),
   event: eventView(scope, row),
   firstDate: row.firstDate && dateOnly(row.firstDate),
   lastDate: row.lastDate && dateOnly(row.lastDate),
@@ -92,7 +107,30 @@ const permissionsOf = (scope: ActivityScope, row: ActivityDetailRow) =>
     hasMoneyAccess: row.moneyAccess.some((m) => m.userId === scope.userId),
   });
 
-const detailView = (caller: Caller, row: ActivityDetailRow): ActivityDetail => {
+// Whether someone can be given access to this activity's money: an event
+// admin who manages it. What the grant and the options both ask.
+const mayHaveMoneyAccess = async (row: ActivityDetailRow, user: { id: string; role: PlatformRole }): Promise<boolean> => {
+  if (user.role !== 'EVENT_ADMIN') return false;
+  const theirs: ActivityScope = {
+    tenantId: row.tenantId,
+    userId: user.id,
+    admin: { kind: 'EVENTS', eventIds: eventIdsFilter(await eventAssignmentLock.resolveForUser(user.id, user.role)) },
+    money: 'WHEN_GRANTED',
+  };
+  return permissionsOf(theirs, row).canManage;
+};
+
+const moneyAccessOptions = async (scope: ActivityScope, row: ActivityDetailRow) => {
+  const eventAdmins = await activityRepository.findActiveUsers(scope.tenantId, { AND: [addablePeopleWhere(scope), { role: 'EVENT_ADMIN' }] });
+  const eligible = await Promise.all(eventAdmins.map((user) => mayHaveMoneyAccess(row, user)));
+  const granted = new Set(row.moneyAccess.map((m) => m.userId));
+  return eventAdmins.filter((_, i) => eligible[i]).map((user) => ({ userId: user.id, name: user.username, hasAccess: granted.has(user.id) }));
+};
+
+const findMemberOptions = async (scope: ActivityScope): Promise<ActivityMemberOption[]> =>
+  (await activityRepository.findActiveUsers(scope.tenantId, addablePeopleWhere(scope))).map((user) => ({ userId: user.id, name: user.username, role: user.role }));
+
+const detailView = async (caller: Caller, row: ActivityDetailRow): Promise<ActivityDetail> => {
   const permissions = permissionsOf(caller.scope, row);
   return {
     ...baseView(caller, row),
@@ -105,6 +143,7 @@ const detailView = (caller: Caller, row: ActivityDetailRow): ActivityDetail => {
     permissions,
     ...(permissions.canGrantMoneyAccess && {
       moneyAccess: row.moneyAccess.map((m) => ({ userId: m.userId, name: m.user.username, grantedAt: m.createdAt })),
+      moneyAccessOptions: await moneyAccessOptions(caller.scope, row),
     }),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -153,7 +192,7 @@ const assertPlacement = async (tx: Prisma.TransactionClient, scope: ActivityScop
     }
     if (next.vendorSpaceId === null) {
       if (!mayOwnFor(scope, null)) throw new HttpError(422, 'Choose which of your vendors this activity is for.', CODES.INVALID);
-    } else if (!mayOwnFor(scope, next.vendorSpaceId) || !(await activityRepository.findOwnerSpace(tx, scope.tenantId, next.vendorSpaceId))) {
+    } else if (!(await activityRepository.findOwnerSpace(tx, next.vendorSpaceId, ownableSpacesWhere(scope)))) {
       throw new HttpError(404, 'Vendor space not found');
     }
   }
@@ -161,10 +200,7 @@ const assertPlacement = async (tx: Prisma.TransactionClient, scope: ActivityScop
     if (before?.linkedEventId && !reachesEvent(scope, before.linkedEventId)) {
       throw new HttpError(403, "You can't change which event this activity is for.", CODES.NOT_ALLOWED);
     }
-    if (
-      next.linkedEventId !== null &&
-      (!reachesEvent(scope, next.linkedEventId) || !(await activityRepository.findLinkableEvent(tx, scope.tenantId, next.linkedEventId)))
-    ) {
+    if (next.linkedEventId !== null && !(await activityRepository.findLinkableEvent(tx, next.linkedEventId, linkableEventsWhere(scope)))) {
       throw new HttpError(404, 'Event not found');
     }
   }
@@ -226,6 +262,26 @@ export const activityService = {
     const row = await activityRepository.findOne(id, visibleActivitiesWhere(caller.scope));
     if (!row) throw notFound();
     return detailView(caller, row);
+  },
+
+  // GET /api/activities/create-options?q: what the caller may choose for a
+  // new activity, each by the rule the save asks (activity-access.util.ts).
+  // q searches the events alone.
+  getCreateOptions: async (actor: ActivityActor, query: { q?: unknown }): Promise<ActivityCreateOptions> => {
+    const { scope, organisationName } = await resolveCaller(actor);
+    const today = new Date(`${sastDay(new Date())}T00:00:00.000Z`);
+    const [spaces, events, memberOptions] = await Promise.all([
+      activityRepository.findOwnerSpaces(ownableSpacesWhere(scope)),
+      activityRepository.findLinkableEvents(linkableEventsWhere(scope), readSearch(query.q), today, ACTIVITY_LINKABLE_EVENTS_MAX),
+      findMemberOptions(scope),
+    ]);
+    const forOrganisation = mayOwnFor(scope, null);
+    return {
+      owners: [...(forOrganisation ? [null] : []), ...spaces].map((vendor) => ownerView(organisationName, vendor)),
+      ownerRequired: !forOrganisation,
+      linkableEvents: events.map(({ id, name, activity }) => ({ id, name, firstDate: activity?.firstDate ? dateOnly(activity.firstDate) : null })),
+      memberOptions,
+    };
   },
 
   // POST /api/activities
@@ -315,9 +371,7 @@ export const activityService = {
     if (!row) throw notFound();
     requireManage(scope, row);
     const on = new Set(row.members.map((m) => m.userId));
-    return (await activityRepository.findActiveUsers(scope.tenantId, addablePeopleWhere(scope)))
-      .filter((user) => !on.has(user.id))
-      .map((user) => ({ userId: user.id, name: user.username, role: user.role }));
+    return (await findMemberOptions(scope)).filter((user) => !on.has(user.userId));
   },
 
   // POST /api/activities/:id/members { userId, roleNote? }: only someone in
@@ -370,13 +424,7 @@ export const activityService = {
       requireMoneyGranter(scope, row);
       const user = await activityRepository.findActiveUser(tx, scope.tenantId, userId, addablePeopleWhere(scope));
       if (!user) throw new HttpError(404, 'Team member not found');
-      const theirs: ActivityScope = {
-        tenantId: scope.tenantId,
-        userId,
-        admin: { kind: 'EVENTS', eventIds: eventIdsFilter(await eventAssignmentLock.resolveForUser(userId, user.role)) },
-        money: 'WHEN_GRANTED',
-      };
-      if (user.role !== 'EVENT_ADMIN' || !permissionsOf(theirs, row).canManage) {
+      if (!(await mayHaveMoneyAccess(row, user))) {
         throw new HttpError(422, 'Only an event admin who manages this activity can be given access to its money.', CODES.MONEY_ACCESS_NOT_ELIGIBLE);
       }
       if (row.moneyAccess.some((m) => m.userId === userId)) return;

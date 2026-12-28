@@ -78,26 +78,60 @@ export const visibleActivitiesWhere = (scope: ActivityScope, includeArchived = f
   }),
 });
 
-// Whether an event is one of the caller's: may be linked to, and opened.
-export const reachesEvent = (scope: ActivityScope, eventId: string): boolean => {
-  if (scope.admin.kind === 'ALL') return true;
-  return scope.admin.kind === 'EVENTS' && (!scope.admin.eventIds || scope.admin.eventIds.includes(eventId));
-};
-
-// Whether the caller may make an activity this owner's (null: the
-// organisation). A vendor admin only their own vendors'; an event admin,
-// who only discovers vendors, only the organisation's.
-export const mayOwnFor = (scope: ActivityScope, vendorSpaceId: string | null): boolean => {
+// The events that are the caller's; undefined: every one.
+const reachedEventIds = (scope: ActivityScope): string[] | undefined => {
   switch (scope.admin.kind) {
     case 'ALL':
-      return true;
+      return undefined;
     case 'EVENTS':
-      return vendorSpaceId === null;
+      return scope.admin.eventIds;
     case 'VENDORS':
-      return vendorSpaceId !== null && scope.admin.vendorSpaceIds.includes(vendorSpaceId);
     case 'NONE':
-      return false;
+      return [];
   }
+};
+
+// Whether an event is one of the caller's: may be opened, and unlinked.
+export const reachesEvent = (scope: ActivityScope, eventId: string): boolean => {
+  const ids = reachedEventIds(scope);
+  return !ids || ids.includes(eventId);
+};
+
+// The events the caller may link an activity to: what the options list and
+// the save both ask.
+export const linkableEventsWhere = (scope: ActivityScope): Prisma.EventWhereInput => {
+  const ids = reachedEventIds(scope);
+  return { tenantId: scope.tenantId, isArchived: false, ...(ids && { id: { in: ids } }) };
+};
+
+// Whom the caller may own an activity for; vendorSpaceIds undefined: any
+// vendor. A vendor admin only their own vendors; an event admin, who only
+// discovers vendors, only the organisation.
+const ownerReach = (scope: ActivityScope): { organisation: boolean; vendorSpaceIds: string[] | undefined } => {
+  switch (scope.admin.kind) {
+    case 'ALL':
+      return { organisation: true, vendorSpaceIds: undefined };
+    case 'EVENTS':
+      return { organisation: true, vendorSpaceIds: [] };
+    case 'VENDORS':
+      return { organisation: false, vendorSpaceIds: scope.admin.vendorSpaceIds };
+    case 'NONE':
+      return { organisation: false, vendorSpaceIds: [] };
+  }
+};
+
+// Whether an activity of this owner's (null: the organisation) is the
+// caller's to give or take.
+export const mayOwnFor = (scope: ActivityScope, vendorSpaceId: string | null): boolean => {
+  const { organisation, vendorSpaceIds } = ownerReach(scope);
+  return vendorSpaceId === null ? organisation : !vendorSpaceIds || vendorSpaceIds.includes(vendorSpaceId);
+};
+
+// The vendors the caller may make an activity for: what the options list and
+// the save both ask.
+export const ownableSpacesWhere = (scope: ActivityScope): Prisma.VendorSpaceWhereInput => {
+  const { vendorSpaceIds } = ownerReach(scope);
+  return { tenantId: scope.tenantId, isArchived: false, ...(vendorSpaceIds && { id: { in: vendorSpaceIds } }) };
 };
 
 // Whom the caller may add to an activity (Levy, 28 Dec): what the options
