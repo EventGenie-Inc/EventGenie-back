@@ -50,6 +50,7 @@ separate clean-up.)
 
 Newest first:
 
+- 2026-12-28 · `2026-12-28-1544-eg-84-activities-frontend.md` · EG-84, activities, Round 2 (frontend, `feat/eg-84-activities-frontend`, on the backend's Rounds 1 and 1b): the Calendar from `GET /api/calendar` per month grid, each activity on every day it covers (title, time or "All day", its colour, the event mark), a month view with day buttons (arrows, Home and End) and a phone agenda, "Nothing on the calendar in <month>." for every role; making one from a day or "+ New activity" (title, days each all day or timed with "Ends the next day", "For" and "Event" from `create-options` with a name search at 50, location, description, one of nine colours, people added after it is made), the backend's words beside each field; `/calendar/activities/:id` (Edit, Mark as done, Mark as cancelled, Mark as planned and Archive for `canEdit`; Restore as an Undo on the Calendar; "Managed from the event" with a link when it can be opened; people for `canManageMembers`, Leave for members; "Let <name> see this activity's money" from `moneyAccessOptions`, the answer's `hasAccess` shown; To-do list coming next for all, Budget for `canSeeMoney`); a null answer or 404 back to the Calendar with a notice; nine `--eg-act-*` colour tokens; the shared picker's select 44px. 24 revert-and-fail mutations all caught; full suite 4,651 tests, 0 failures; build and both typechecks clean; real run on a local backend, 82 checks, four roles; the colours AA in both themes (an agreed exception to "no new colours", STEERING §5); the form run again on the final code with the vendor 404 · Done (merged into dev)
 - 2026-12-28 · `2026-12-28-1251-eg-84-activity-options.md` · EG-84, activities, Round 1b (backend, `feat/eg-84-activity-options`): what the frontend may offer, from the save's own rules: `GET /api/activities/create-options` (owners and whether one is required, events to link with `?q=`, at most 50, people to add) and, for tenant admins, `moneyAccessOptions` on an activity's detail. No migration · Done (committed and merged into `dev`)
 - 2026-12-28 · `2026-12-28-1055-eg-84-activities.md` · EG-84, activities, Round 1 (backend, `feat/eg-84-activities`): everything on the calendar is an activity; every event has exactly one, kept in step in its own transaction (`syncEventActivity`) and backfilled; custom activities for the organisation or a vendor, with days, members and an optional linked event; who sees and manages them by role (vendor admins now see their vendors'); `GET /api/calendar` (93 days) and `/api/activities`; a money access grant stored for Round 4; every change recorded (`ActivityAuditEntry`). `GET /api/events/calendar` unchanged · Done (committed and merged into `dev`)
 - 2026-12-28 · `2026-12-28-1034-ticket-19-card-polish.md` · Ticket 19, public website v1, Round 4b (frontend, `feat/ticket-19-card-polish`): the hero's lifecycle card without steps (Levy: e-velope isn't a step-by-step process; people start wherever they need): no "11 / 12" count, the title "Everything your event needs, in one place", no numbers in the text alternative ("What you can do with e-velope") or the live region (the feature's name), `aria-current="true"`; e-velope's own envelope (`EnvelopePreview`: white, closed, the brand's wax seal with its white "e") sent in the Invite scene, the email and SMS counts starting at 6 and 2; a QR code with its three finder squares, black on white, at check-in. Found and fixed: in production builds none of the card's animations played since Round 4 (Angular renamed its top-level keyframes but not the minified `animation:` declarations inside `@media`; the keyframes now sit inside that block). The feature pages' illustration card has the same problem (open item). Card spec, typechecks and the production build clean; checked in the browser at 390 and 1280px, light and dark · Done (merged into dev)
@@ -6536,7 +6537,7 @@ files are in `public/brand/mashware/`, read through `brand-assets.ts`:
 | `mashware-logo-dark.svg` | The same with gold lettering: `/mashware` in dark mode | the same |
 | `mashware-mark.svg` | Olive tile, gold "M": the footer, in both modes (there is no white version) | "MashWare" |
 
-**The one exception to "no new colours"** (§5) is that page. MashWare's
+**One exception to "no new colours"** (§5) is that page. MashWare's
 olive `#3B4630` and gold `#E0C36F` are custom properties scoped to it, and
 appear as accents only: the grid's icons, the quote's rule, a faint wash
 behind the call to action. They are never text and never a solid
@@ -6544,6 +6545,16 @@ background; every word on the page uses e-velope's tokens. Olive is the
 accent in the light theme and gold in the dark, because each fails the
 other: olive on the dark background is 1.84:1, gold on white 1.72:1, both
 below the 3:1 a non-text accent needs. No other page uses these colours.
+
+**The other exception is the activity colours** (EG-84, agreed by Levy
+on 2026-12-28): the nine an activity can carry, by the backend's names,
+as `--eg-act-blue`, `-green`, `-yellow`, `-orange`, `-red`, `-pink`,
+`-purple`, `-teal` and `-grey` in `src/styles.css`, one set for each
+theme, set on an element by `.eg-act-color--<NAME>`. They mark an activity
+only: its bar, a 12% tint behind its words, and the form's swatches. Words
+stay in the ink tokens, at least 4.5:1 on the tint, and each colour is at
+least 3:1 against the surface, the page and its own tint, in both themes
+(`2026-12-28-1544-eg-84-activities-frontend.md`). Nothing else uses them.
 
 ---
 
