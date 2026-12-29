@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { type PlatformRole, type Prisma, type TicketCancelReasonCode, type TicketOrderStatus } from '@prisma/client';
+import { type PlatformRole, type Prisma, type TicketCancelReasonCode, type TicketFeePayer, type TicketOrderStatus } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { eventService } from '../event/event.service.js';
@@ -7,6 +7,7 @@ import { adminAuditService } from '../admin-audit/admin-audit.service.js';
 import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
 import { ticketOrderRepository } from '../ticket-order/ticket-order.repository.js';
 import { ticketOrderConfirmService } from '../ticket-order/ticket-order-confirm.service.js';
+import { orderMoney } from '../ticket-order/ticket-order-money.util.js';
 import { ticketOrderEmails } from '../ticket-order/ticket-order-emails.js';
 import { namedTicket, ticketLabel } from '../ticket-order/ticket-order-view.js';
 import { ticketSalesCounts } from '../ticket/ticket-sales-count.util.js';
@@ -43,6 +44,9 @@ export const TICKET_CANCEL_CODES = {
   INVALID: 'TICKET_CANCEL_REQUEST_INVALID',
   REFUND_INVALID: 'TICKET_CANCEL_REFUND_INVALID',
 } as const;
+
+// In exports.
+export const FEE_PAYER_LABEL: Record<TicketFeePayer, string> = { GUESTS: 'Guest', ORGANISER: 'Organiser' };
 
 export const DEFAULT_REFUND_REASON = 'Refunded by the organiser';
 const MAX_METHOD_NOTE = 200;
@@ -83,12 +87,17 @@ const parseRefund = (raw: unknown, now: Date): RefundDetails => {
   return { amountCents: amount, refundedOn: on, methodNote: note };
 };
 
+const organiserSideOf = (o: Parameters<typeof orderMoney>[0]) => {
+  const { feePayer, commissionCents, processingFeeCents, feesDeductedCents, netCents, estimated } = orderMoney(o);
+  return { feePayer, commissionCents, processingFeeCents, feesDeductedCents, organiserNetCents: netCents, estimated };
+};
+
 const refundRecordsOf = (eventId: string) =>
   prisma.ticketRefundRecord.findMany({
     where: { eventId },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     include: {
-      order: { select: { id: true, buyerName: true, buyerEmail: true, items: { select: { id: true, typeName: true } }, _count: { select: { tickets: true } } } },
+      order: { select: { id: true, buyerName: true, buyerEmail: true, totalCents: true, feePayer: true, items: { select: { id: true, typeName: true } }, _count: { select: { tickets: true } } } },
       tickets: { orderBy: { indexInOrder: 'asc' }, select: { id: true, number: true, indexInOrder: true, orderItemId: true } },
     },
   });
@@ -97,6 +106,10 @@ const refundView = (r: Awaited<ReturnType<typeof refundRecordsOf>>[number]) => (
   id: r.id,
   orderId: r.orderId,
   buyer: { name: r.order.buyerName, email: r.order.buyerEmail },
+  // EG-63: what the guest paid for the whole order, fees included if they
+  // paid them.
+  guestPaidCents: r.order.totalCents,
+  feePayer: r.order.feePayer,
   amountCents: r.amountCents,
   refundedOn: r.refundedOn ? r.refundedOn.toISOString().slice(0, 10) : null,
   methodNote: r.methodNote,
@@ -214,7 +227,9 @@ export const ticketSalesOrdersService = {
         oversold: o.oversold,
         buyer: { name: o.buyerName, email: o.buyerEmail, phone: o.buyerPhone },
         items: o.items.map((i) => ({ ticketTypeId: i.ticketTypeId, typeName: i.typeName, quantity: i.quantity, unitPriceCents: i.unitPriceCents })),
-        amounts: { subtotalCents: o.subtotalCents, feesCents: o.transactionChargeCents, totalCents: o.totalCents, currency: o.currency },
+        // feesCents: what the guest paid on top, so subtotal + fees = total
+        // whoever pays (EG-63). The organiser's side is the rest.
+        amounts: { subtotalCents: o.subtotalCents, feesCents: orderMoney(o).bookingFeeCents, totalCents: o.totalCents, currency: o.currency, ...organiserSideOf(o) },
         createdAt: o.createdAt,
         paidAt: o.paidAt,
         tickets: o.tickets.map((t) => ({
@@ -343,6 +358,8 @@ export const ticketSalesOrdersService = {
       { header: 'Buyer email', key: 'email', width: 30 },
       { header: 'Tickets', key: 'tickets', width: 60 },
       { header: 'Number of tickets', key: 'count', width: 10 },
+      { header: 'Guest paid for the order (R)', key: 'guestPaid', width: 16 },
+      { header: 'Fees paid by', key: 'feePayer', width: 14 },
       { header: 'Amount refunded (R)', key: 'amount', width: 16 },
       { header: 'Refunded on', key: 'refundedOn', width: 14 },
       { header: 'Method', key: 'method', width: 28 },
@@ -357,6 +374,8 @@ export const ticketSalesOrdersService = {
         email: r.buyer.email,
         tickets: r.tickets.map((t) => `${t.name} (${t.number}, ${t.typeName})`).join('; '),
         count: r.tickets.length,
+        guestPaid: r.guestPaidCents / 100,
+        feePayer: FEE_PAYER_LABEL[r.feePayer],
         amount: r.amountCents === null ? '' : r.amountCents / 100,
         refundedOn: r.refundedOn ?? '',
         method: r.methodNote ?? '',

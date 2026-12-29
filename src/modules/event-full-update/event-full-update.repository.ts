@@ -4,6 +4,7 @@ import { type UpdateEventDto } from '../event/event.types.js';
 import { eventDayRepository, type EventDayWrite, type EventDayPatch } from '../event-day/event-day.repository.js';
 import { isDayLabelUniqueViolation, duplicateDayLabelMessage } from '../event-day/event-day-validation.util.js';
 import { ticketRepository } from '../ticket/ticket.repository.js';
+import { assertWrittenPricesCoverFees } from '../ticket-sales/ticket-fee-payer.util.js';
 import { type TicketTypeWrite } from '../ticket/ticket.types.js';
 import { forgetRemovedDays } from '../ticket/ticket-day-guard.util.js';
 import { assertTicketChangesWithinCeiling } from '../guest/guest-ceiling.util.js';
@@ -114,6 +115,8 @@ export const eventFullUpdateRepository = {
           creates: plan.tickets.creates,
         });
       }
+      // EG-63: with the organiser paying the fees, a price must cover them.
+      await assertWrittenPricesCoverFees(tx, eventId, [...plan.tickets.updates.map((u) => u.data), ...plan.tickets.creates]);
       for (const id of plan.tickets.archives) await ticketRepository.archive(id, userId, tx);
       for (const { id, data } of plan.tickets.updates) await ticketRepository.update(id, userId, data, tx);
       for (const data of plan.tickets.creates) await ticketRepository.create(eventId, userId, data, tx);

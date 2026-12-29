@@ -8,6 +8,7 @@ import { ticketSalesCount, ticketSalesCounts, type TicketSalesCount } from './ti
 import { eventService } from '../event/event.service.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { formatSaLocal } from '../reminder-schedule/reminder-schedule-time.util.js';
+import { assertWrittenPricesCoverFees } from '../ticket-sales/ticket-fee-payer.util.js';
 import { ticketQuantityWarnings, type TicketQuantityWarning } from '../event-day/day-capacity.util.js';
 
 // Ticket has no tenantId of its own — ownership is transitive through its
@@ -104,7 +105,10 @@ export const ticketService = {
       nextSortOrder: await ticketRepository.nextSortOrder(eventId),
     });
     return viewOf(
-      await withTicketCeilingCheck(eventId, (before) => before + (write.totalQuantity ?? 0), (tx) => ticketRepository.create(eventId, userId, write, tx))
+      await withTicketCeilingCheck(eventId, (before) => before + (write.totalQuantity ?? 0), async (tx) => {
+        await assertWrittenPricesCoverFees(tx, eventId, [write]);
+        return ticketRepository.create(eventId, userId, write, tx);
+      })
     );
   },
 
@@ -119,7 +123,10 @@ export const ticketService = {
       await withTicketCeilingCheck(
         eventId,
         (before) => before - (ticket.totalQuantity ?? 0) + (write.totalQuantity ?? 0),
-        (tx) => ticketRepository.update(id, userId, write, tx)
+        async (tx) => {
+          await assertWrittenPricesCoverFees(tx, eventId, [write]);
+          return ticketRepository.update(id, userId, write, tx);
+        }
       )
     );
   },

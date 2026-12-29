@@ -9,6 +9,7 @@ import { paymentReconciliationRepository } from '../payment-reconciliation/payme
 import { type WebhookContext } from '../payment-webhook/payment-webhook.types.js';
 import { PAYMENT_TRANSACTION_OPTIONS, runPostCommit, type PostCommitWork } from '../payment-webhook/payment-context.util.js';
 import { ticketOrderRepository, type OrderRow } from './ticket-order.repository.js';
+import { orderMoney, paystackChargeOf } from './ticket-order-money.util.js';
 import { ticketOrderEmails } from './ticket-order-emails.js';
 import { daysOverIfSold } from '../ticket/ticket-day-capacity.util.js';
 import { buyerGuestService } from './buyer-guest.service.js';
@@ -52,13 +53,24 @@ const subaccountOf = (data: Record<string, unknown>): string | null => {
 };
 
 // What the subaccount received and the charge kept, when Paystack says.
-const splitOf = (data: Record<string, unknown>): { subaccountCents: number | null; transactionChargeCents: number | null } => {
+const splitOf = (data: Record<string, unknown>): { subaccountCents: number | null; transactionChargeCents: number | null; bearer: string | null } => {
   const split = data['fees_split'];
-  if (!split || typeof split !== 'object') return { subaccountCents: null, transactionChargeCents: null };
+  if (!split || typeof split !== 'object') return { subaccountCents: null, transactionChargeCents: null, bearer: null };
   const s = split as Record<string, unknown>;
   const params = (s['params'] && typeof s['params'] === 'object' ? s['params'] : {}) as Record<string, unknown>;
   const num = (v: unknown): number | null => (typeof v === 'number' ? v : typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : null);
-  return { subaccountCents: num(s['subaccount']), transactionChargeCents: num(params['transaction_charge']) };
+  return { subaccountCents: num(s['subaccount']), transactionChargeCents: num(params['transaction_charge']), bearer: typeof params['bearer'] === 'string' ? params['bearer'] : null };
+};
+
+// What the subaccount's share may be. Guests pay the fees: exactly the
+// tickets' price. The organiser pays (EG-63): the price less e-velope's
+// charge, and less Paystack's fee. Paystack's docs don't say whether the
+// share it reports is before or after its own fee, so either is right; a
+// paid buyer is never held up over it (bearer is checked on its own).
+const expectedShares = (order: OrderRow, actualFeeCents: number | null): number[] => {
+  if (order.feePayer === 'GUESTS') return [order.subtotalCents];
+  const beforeFee = order.totalCents - paystackChargeOf(order);
+  return [beforeFee - (actualFeeCents ?? order.processingFeeCents), beforeFee];
 };
 
 const feesOf = (data: Record<string, unknown>): number | null => (typeof data['fees'] === 'number' ? (data['fees'] as number) : null);
@@ -144,11 +156,15 @@ export const ticketOrderConfirmService = {
     const split = splitOf(data);
     const splitProblems: string[] = [];
     if (subaccount !== order.subaccountCode) splitProblems.push(`subaccount ${subaccount ?? 'missing'}, expected ${order.subaccountCode}`);
-    if (split.subaccountCents !== null && split.subaccountCents !== order.subtotalCents) {
-      splitProblems.push(`subaccount share ${split.subaccountCents}, expected ${order.subtotalCents}`);
+    const shares = expectedShares(order, feesOf(data));
+    if (split.subaccountCents !== null && !shares.includes(split.subaccountCents)) {
+      splitProblems.push(`subaccount share ${split.subaccountCents}, expected ${shares.join(' or ')}`);
     }
-    if (split.transactionChargeCents !== null && split.transactionChargeCents !== order.transactionChargeCents) {
-      splitProblems.push(`transaction charge ${split.transactionChargeCents}, expected ${order.transactionChargeCents}`);
+    if (order.feePayer === 'ORGANISER' && split.bearer !== null && split.bearer !== 'subaccount') {
+      splitProblems.push(`Paystack's fee paid by ${split.bearer}, expected subaccount`);
+    }
+    if (split.transactionChargeCents !== null && split.transactionChargeCents !== paystackChargeOf(order)) {
+      splitProblems.push(`transaction charge ${split.transactionChargeCents}, expected ${paystackChargeOf(order)}`);
     }
 
     if (!amount.ok || splitProblems.length > 0) {
@@ -193,7 +209,7 @@ export const ticketOrderConfirmService = {
             paystackTransactionId: transactionId,
             tenantId: order.tenantId,
             eventId: order.eventId,
-            expectedAmountCents: order.subtotalCents,
+            expectedAmountCents: shares[0]!,
             actualAmountCents: split.subaccountCents,
             currency: order.currency,
             details: { product: 'TICKET', relatedType: 'TicketOrder', relatedId: order.id, problems: splitProblems },
@@ -261,8 +277,10 @@ export const ticketOrderConfirmService = {
 
     const feeDifferenceCents = actualFeeCents === null ? null : actualFeeCents - order.processingFeeCents;
     // e-velope's net beyond its commission: its charge, less the commission,
-    // less what Paystack actually took.
-    const netCents = actualFeeCents === null ? null : order.transactionChargeCents - order.commissionCents - actualFeeCents;
+    // less what Paystack actually took (nothing of e-velope's when the
+    // organiser's subaccount pays Paystack, EG-63).
+    const evelopePaidCents = order.feePayer === 'ORGANISER' ? 0 : actualFeeCents;
+    const netCents = evelopePaidCents === null ? null : paystackChargeOf(order) - order.commissionCents - evelopePaidCents;
     await paymentLedgerService.record(
       {
         type: 'TICKET_PAYMENT_SUCCEEDED',
@@ -277,10 +295,15 @@ export const ticketOrderConfirmService = {
         ...(occurredAt && { occurredAt }),
         payload: {
           tickets: count,
+          feePayer: order.feePayer,
+          bookingFeeCents: orderMoney(order).bookingFeeCents,
+          // With Paystack's real fee when the organiser paid it.
+          organiserNetCents: orderMoney({ ...order, actualFeeCents }).netCents,
           subtotalCents: order.subtotalCents,
           commissionCents: order.commissionCents,
           platformFixedFeeCents: order.platformFixedFeeCents,
           transactionChargeCents: order.transactionChargeCents,
+          paystackChargeCents: paystackChargeOf(order),
           calculatedProcessingFeeCents: order.processingFeeCents,
           actualFeeCents,
           feeDifferenceCents,
@@ -312,7 +335,7 @@ export const ticketOrderConfirmService = {
     // A real loss only: Paystack's fee above e-velope's whole charge. A fee
     // above the calculated one that still leaves e-velope something (an
     // international card) is the fee difference above, totalled daily.
-    if (actualFeeCents !== null && isTicketLoss(actualFeeCents, order.transactionChargeCents)) {
+    if (actualFeeCents !== null && isTicketLoss(actualFeeCents, order.transactionChargeCents, order.feePayer)) {
       const lossCents = actualFeeCents - order.transactionChargeCents;
       await paymentReconciliationRepository.createMismatch(
         {

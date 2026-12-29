@@ -5,7 +5,14 @@ import { isUniqueViolationOfIndex } from '../../shared/utils/prisma-error.util.j
 import { adminAuditService } from '../admin-audit/admin-audit.service.js';
 import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
 import {
+  BUYING_TICKETS_PARAGRAPH,
+  CHECKOUT_NOTICES,
+  HOSTING_CONFIRMATION_INTRO,
+  HOSTING_CONFIRMATION_TEXT,
+  HOSTING_CONFIRMATION_VERSION,
+  TICKET_NOTICE,
   TICKETING_DECLARATIONS,
+  TICKETING_DECLARATIONS_INTRO,
   TICKETING_TERMS_TEXT,
   TICKETING_TERMS_TITLE,
   TICKETING_TERMS_VERSION,
@@ -23,8 +30,9 @@ import {
 //  append-only: accepting again keeps the first).
 //
 //  GET  /api/ticketing-terms         anyone in the organisation: the current
-//                                    version, its text, the declarations and
-//                                    whether it is accepted.
+//                                    version, its text, the declarations, the
+//                                    hosting confirmation, the buyers' notices
+//                                    and whether it is accepted.
 //  POST /api/ticketing-terms/accept  Tenant Admins only (403
 //                                    TICKETING_TERMS_ROLE otherwise):
 //                                    { version, declarations: { <key>: true ×4 } }.
@@ -53,7 +61,13 @@ export interface TicketingTermsStatus {
   currentVersion: string;
   title: string;
   text: string;
+  declarationsIntro: string;
   declarations: { key: TicketingDeclarationKey; text: string }[];
+  // Ticked once per event (the event's own ticket sales page has it too).
+  hostingConfirmation: { version: string; intro: string; text: string };
+  // What buyers are told, as templates ({organiserName}, {bookingFee}): the
+  // quote and the order carry the checkout's, chosen and filled in.
+  buyerNotices: { checkout: { GUESTS: string; ORGANISER: string }; ticket: string; termsOfService: string };
   // The current version is accepted.
   accepted: boolean;
   // The acceptance of the current version, else the latest earlier one.
@@ -73,7 +87,10 @@ const statusOf = async (tenantId: string, role: PlatformRole): Promise<Ticketing
     currentVersion: TICKETING_TERMS_VERSION,
     title: TICKETING_TERMS_TITLE,
     text: TICKETING_TERMS_TEXT,
+    declarationsIntro: TICKETING_DECLARATIONS_INTRO,
     declarations: TICKETING_DECLARATIONS.map((d) => ({ key: d.key, text: d.text })),
+    hostingConfirmation: { version: HOSTING_CONFIRMATION_VERSION, intro: HOSTING_CONFIRMATION_INTRO, text: HOSTING_CONFIRMATION_TEXT },
+    buyerNotices: { checkout: CHECKOUT_NOTICES, ticket: TICKET_NOTICE, termsOfService: BUYING_TICKETS_PARAGRAPH },
     accepted: current !== null,
     acceptance: shown ? { version: shown.version, acceptedAt: shown.acceptedAt, userEmail: shown.userEmail, role: shown.role } : null,
     canAccept: role === 'TENANT_ADMIN',

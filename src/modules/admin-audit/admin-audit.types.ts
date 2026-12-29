@@ -115,6 +115,9 @@ export const ADMIN_AUDIT_ACTIONS = {
   // An event's refund and cancellation policy set or changed (details: the
   // event, the old and new text, whether sales were on).
   TICKET_REFUND_POLICY_CHANGED: 'TICKET_REFUND_POLICY_CHANGED',
+  // EG-63: who pays an event's ticket fees changed (details: the event, from,
+  // to, whether sales were on). Applies to orders started after it.
+  TICKET_FEE_PAYER_CHANGED: 'TICKET_FEE_PAYER_CHANGED',
   // The super admin's ticketing controls on an organisation (details: the
   // control, on or off, the reason, the state after).
   TICKETING_CONTROL_CHANGED: 'TICKETING_CONTROL_CHANGED',

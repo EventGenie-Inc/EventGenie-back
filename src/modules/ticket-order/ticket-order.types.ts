@@ -59,10 +59,16 @@ export interface QuoteInput {
 
 export interface QuoteView {
   items: { ticketTypeId: string; typeName: string; quantity: number; unitPriceCents: number; allInUnitPriceCents: number }[];
+  // As on the order: with the organiser paying the fees (EG-63),
+  // commissionBps and feesCents are 0.
   amounts: { subtotalCents: number; commissionBps: number; feesCents: number; totalCents: number; currency: string };
   seller: { name: string };
   refundPolicy: string | null;
   feesRefundable: false;
+  // The notice above the Pay button, by who pays the fees, with the seller's
+  // name and this cart's booking fee (ticketing-terms.config.ts). Its
+  // "[View the refund policy]" is the page's link.
+  checkoutNotice: string;
 }
 
 export interface OrderDayView {
@@ -118,6 +124,11 @@ export interface OrderView {
   seller: { name: string | null };
   refundPolicy: string | null;
   feesRefundable: false;
+  // As on the quote, by the order's own choice of who pays the fees; null
+  // only when no seller's name is found.
+  checkoutNotice: string | null;
+  // The fees are the buyer's: all 0 when the organiser pays them (EG-63),
+  // and totalCents is then subtotalCents.
   amounts: {
     subtotalCents: number;
     // The commission rate the order was priced at (basis points, 200 = 2%).

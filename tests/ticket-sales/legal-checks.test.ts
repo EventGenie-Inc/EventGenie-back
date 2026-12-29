@@ -299,7 +299,7 @@ describe('what the buyer sees', () => {
     const line = `Sold by ${seller}. e-velope provides the ticketing.`;
     expect(sent.text).toContain(line);
     expect(sent.html).toContain(`/tickets/refund-policy?ref=${policyRef}`);
-    expect(sent.text).toContain(`Refund and cancellation policy:\n`);
+    expect(sent.text).toContain(`Refund policy:\n`);
     expect(sent.text).toContain(`/tickets/refund-policy?ref=${policyRef}`);
     expect(sent.html + sent.text).not.toContain('refund-policy?ticket=');
 
@@ -307,8 +307,8 @@ describe('what the buyer sees', () => {
     expect(pages).toHaveLength(2);
     pages.forEach((p) => {
       const text = p.text.join('\n');
-      // In the footer: "Sold by <seller>." then "e-velope provides the ticketing. …" and the link.
-      expect(text).toContain(`Sold by ${seller}.\ne-velope provides the ticketing. Refund and cancellation policy:`);
+      // In the footer: the ticket notice, a sentence a line, and the link.
+      expect(text).toContain(`Sold by ${seller}. e-velope provides the ticketing.\nQuestions about this event or refunds: contact ${seller}.\nRefund policy: `);
       expect(text).toContain(`/tickets/refund-policy?ref=${policyRef}`);
     });
   }, 90000);

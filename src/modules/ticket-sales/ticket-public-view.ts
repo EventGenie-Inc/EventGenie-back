@@ -1,9 +1,10 @@
+import { type TicketFeePayer } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { ticketSalesCounts } from '../ticket/ticket-sales-count.util.js';
 import { effectiveRemaining, placesLeftByDay } from '../ticket/ticket-day-capacity.util.js';
 import { lastDayEndsAt } from '../ticket/ticket-validation.util.js';
 import { formatSaLocal } from '../reminder-schedule/reminder-schedule-time.util.js';
-import { calculateTicketOrderFees } from './ticket-fee-calculator.js';
+import { priceTicketOrder, type TicketPrice } from './ticket-fee-calculator.js';
 import { getTicketFeeConfig } from '../../shared/payments/payments.config.js';
 import { type EntitlementDerivableEvent } from '../event-pass/event-entitlement.util.js';
 import { resolveEventTicketCommissionBps } from './ticket-commission-rate.util.js';
@@ -22,7 +23,10 @@ import { FEES_REFUNDABLE } from '../ticketing-terms/ticketing-terms.config.js';
 //  Prices: the ticket's own (`priceCents`), the all-in price of one ticket
 //  (`allInPriceCents`, what one ticket alone costs the guest), and the
 //  fees for one ticket, split (commission, e-velope's fixed fee, processing).
-//  Both are returned: the page's wording waits for legal advice. All from
+//  When the organiser pays the fees (EG-63), allInPriceCents is priceCents
+//  and every fee is 0.
+//  Both are returned. The checkout's notice needs the cart's booking fee, so
+//  it is on the quote and the order (checkoutNotice), not here. All from
 //  the one fee calculator, at the event's plan's commission now (Round A2;
 //  checkout stores the rate it used). A bigger order costs a little less than n × the
 //  all-in price (Paystack's flat fee is charged once per payment); Round B's
@@ -88,11 +92,24 @@ export interface PublicTicketSales {
   ticketTypes: PublicTicketType[];
 }
 
+// The fees as the guest pays them. With the organiser paying (EG-63), none:
+// what comes out of the organiser's share is never shown to a guest.
+const guestFeesOf = (fees: TicketPrice): PublicTicketType['fees'] => {
+  const guestsPay = fees.feePayer === 'GUESTS';
+  return {
+    commissionCents: guestsPay ? fees.commissionCents : 0,
+    platformFixedFeeCents: guestsPay ? fees.platformFixedFeeCents : 0,
+    processingFeeCents: guestsPay ? fees.processingFeeCents : 0,
+    totalCents: fees.bookingFeeCents,
+  };
+};
+
 export const buildPublicTicketSales = async (
   event: Omit<EntitlementDerivableEvent, 'eventDays'> & {
     id: string;
     salesPaused: boolean;
     ticketRefundPolicy: string | null;
+    ticketFeePayer: TicketFeePayer;
     eventDays: { id: string; label: string; date: Date; endTime: Date | null }[];
   },
   now: Date = new Date()
@@ -111,7 +128,7 @@ export const buildPublicTicketSales = async (
   const feeConfig = getTicketFeeConfig(await resolveEventTicketCommissionBps(event, now));
 
   const ticketTypes = rows.map((row): PublicTicketType => {
-    const fees = calculateTicketOrderFees({ unitPriceCents: row.priceCents, quantity: 1 }, feeConfig);
+    const fees = priceTicketOrder({ unitPriceCents: row.priceCents, quantity: 1, feePayer: event.ticketFeePayer }, feeConfig);
     const count = counts.get(row.id) ?? { sold: 0, held: 0 };
     const own = row.totalQuantity === null ? null : Math.max(0, row.totalQuantity - count.sold - count.held);
     const left = effectiveRemaining(own, { admitsAllDays: row.admitsAllDays, admittedDayIds: row.admittedDays.map((d) => d.eventDayId) }, liveDayIds, placesLeft);
@@ -133,12 +150,7 @@ export const buildPublicTicketSales = async (
         .map((d) => ({ id: d.id, label: d.label, date: d.date })),
       priceCents: row.priceCents,
       allInPriceCents: fees.totalCents,
-      fees: {
-        commissionCents: fees.commissionCents,
-        platformFixedFeeCents: fees.platformFixedFeeCents,
-        processingFeeCents: fees.processingFeeCents,
-        totalCents: fees.totalCents - fees.subtotalCents,
-      },
+      fees: guestFeesOf(fees),
       availability,
       salesStart: row.salesStart,
       salesEnd: row.salesEnd,

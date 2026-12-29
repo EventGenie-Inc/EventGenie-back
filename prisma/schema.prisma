@@ -794,6 +794,11 @@ model Event {
   // organiser may pause sales instead of switching them off (which is
   // refused once a ticket is sold). Meaningless while FREE.
   salesPaused                 Boolean         @default(false)
+  // EG-63: who pays e-velope's commission and the processing fee on this
+  // event's ticket orders. Changed through ticket-sales/fee-payer only
+  // (audited); each order keeps the value it started with
+  // (TicketOrder.feePayer), so a change applies to later orders only.
+  ticketFeePayer              TicketFeePayer  @default(GUESTS)
   // Ticket 18: the organiser's "Show on e-velope's website" switch (the
   // control centre, PUT /api/events/:id/website). Set on only while the
   // event is PUBLIC and the organisation's plan has publicEventsOnWebsite;
@@ -4138,6 +4143,15 @@ enum IssuedTicketStatus {
   REVERSED
 }
 
+// EG-63: who pays the fees on a ticket order. GUESTS: added on top at
+// checkout as a booking fee, the organiser receives the full ticket price.
+// ORGANISER: the guest pays exactly the ticket price, and the fees come out
+// of the organiser's share.
+enum TicketFeePayer {
+  GUESTS
+  ORGANISER
+}
+
 model TicketOrder {
   id                    String            @id @default(cuid())
   eventId               String
@@ -4166,6 +4180,20 @@ model TicketOrder {
   // changed after; a later rate change applies to new orders only. Orders
   // from before it were backfilled to 200 (the environment's 2%).
   commissionBps         Int
+  // EG-63: who paid the fees, as the event was set when checkout started;
+  // never changed after. transactionChargeCents is total − subtotal
+  // (TicketOrder_money_check), so 0 under ORGANISER; what Paystack is sent as
+  // transaction_charge is then the commission and fixed fee, and the
+  // organiser's subaccount pays Paystack (ticket-order-money.util.ts's
+  // paystackChargeOf).
+  feePayer              TicketFeePayer    @default(GUESTS)
+  // What the guest paid above the tickets' price (0 under ORGANISER), and
+  // what the organiser was due when the order was priced: the subtotal under
+  // GUESTS; less commission, fixed fee and the local-card processing fee
+  // under ORGANISER. Null only on an order written by the release before
+  // EG-63; read both through ticket-order-money.util.ts.
+  bookingFeeCents       Int?
+  organiserNetCents     Int?
   currency              String            @default("ZAR")
   // The organisation's live payout subaccount at checkout: the split.
   subaccountCode        String

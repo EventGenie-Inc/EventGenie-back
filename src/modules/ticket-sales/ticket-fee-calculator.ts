@@ -1,14 +1,24 @@
+import { type TicketFeePayer } from '@prisma/client';
 import { getPaystackFeeConfig, type PaystackFeeConfig, type TicketFeeConfig } from '../../shared/payments/payments.config.js';
 import { applyBasisPoints } from '../../shared/payments/money.util.js';
 
 // ─────────────────────────────────────────
 //  THE TICKET FEE CALCULATOR (ticket sales Round A)
 //
-//  One pure function, used for every ticket price anyone sees or pays: the
-//  public page's all-in price, and (Round B) the checkout's amount and its
-//  split. Integer cents in, integer cents out.
+//  priceTicketOrder (EG-63) is the one pure function used for every ticket
+//  price anyone sees or pays: the public page, the organiser's preview, the
+//  quote, the checkout's amount and split, and the order's receipt. Who pays
+//  the fees is always given, never assumed. Integer cents in, integer cents
+//  out.
 //
-//  Split at source: the organiser receives exactly the ticket subtotal.
+//  ORGANISER (the organiser pays the fees): the guest pays exactly the
+//  ticket subtotal. Paystack is sent transaction_charge = commission + fixed
+//  fee with bearer "subaccount", so its own fee on the subtotal comes out of
+//  the organiser's share too. organiserNetCents is estimated at the local
+//  card rate; the payout statement uses the fee Paystack really took
+//  (ticket-order-money.util.ts).
+//
+//  GUESTS (the guests pay; calculateTicketOrderFees): split at source: the organiser receives exactly the ticket subtotal.
 //  e-velope keeps its commission (the plan's rate, config.commissionBasisPoints,
 //  of the subtotal) and its fixed fee per order (PLATFORM_TICKET_FIXED_FEE_CENTS).
 //  The guest pays those and Paystack's fee on top, through a gross-up of
@@ -69,10 +79,11 @@ export interface TicketOrderFees {
   processingFeeCents: number;
   // What the guest pays: the Paystack amount.
   totalCents: number;
-  // What the organiser receives: always exactly subtotalCents.
+  // What the organiser receives: exactly subtotalCents when the guests pay.
   organiserShareCents: number;
-  // e-velope's transaction charge at Paystack: totalCents − subtotalCents
-  // (commission + fixed fee + processing).
+  // The fees added on top: totalCents − subtotalCents (commission + fixed
+  // fee + processing), 0 when the organiser pays. What Paystack is sent as
+  // transaction_charge is TicketPrice.paystackChargeCents.
   transactionChargeCents: number;
 }
 
@@ -90,6 +101,8 @@ export const paystackFeeCents = (totalCents: number, c: PaystackFeeConfig = getP
   return Number(beforeVat + vat);
 };
 
+// The guests-pay arithmetic (also what the retired ticket purchase path
+// used). Price through priceTicketOrder, which is told who pays.
 // The config is required: its commission is the plan's rate for this event
 // or order (getTicketFeeConfig(rate)), never a default (Ticket 9, Round A2).
 export const calculateTicketOrderFees = (input: TicketOrderInput, config: TicketFeeConfig): TicketOrderFees => {
@@ -124,3 +137,53 @@ export const calculateTicketOrderFees = (input: TicketOrderInput, config: Ticket
     transactionChargeCents: totalCents - subtotalCents,
   };
 };
+
+export interface TicketPrice extends TicketOrderFees {
+  feePayer: TicketFeePayer;
+  // Paystack's `transaction_charge`: what goes to e-velope's account. Guests
+  // pay: everything on top (e-velope then pays Paystack out of it).
+  // Organiser pays: commission + fixed fee.
+  paystackChargeCents: number;
+  // What the guest pays above the tickets' price: 0 when the organiser pays.
+  bookingFeeCents: number;
+  // The fees taken out of the organiser's share: 0 when the guests pay.
+  feesDeductedCents: number;
+  // What the organiser receives (organiserShareCents is the same number).
+  organiserNetCents: number;
+}
+
+// THE price of an order (or of one ticket), whoever pays the fees. With the
+// organiser paying, the net can come out at 0 or below on a price too low to
+// cover them: pricing says so, the callers refuse it (coversFees).
+export const priceTicketOrder = (input: TicketOrderInput & { feePayer: TicketFeePayer }, config: TicketFeeConfig): TicketPrice => {
+  const { feePayer, ...order } = input;
+  const guestsPay = calculateTicketOrderFees(order, config);
+  if (feePayer === 'GUESTS') {
+    return { ...guestsPay, feePayer, paystackChargeCents: guestsPay.transactionChargeCents, bookingFeeCents: guestsPay.transactionChargeCents, feesDeductedCents: 0, organiserNetCents: guestsPay.subtotalCents };
+  }
+  const { subtotalCents, commissionCents, platformFixedFeeCents } = guestsPay;
+  const processingFeeCents = paystackFeeCents(subtotalCents, config);
+  const paystackChargeCents = commissionCents + platformFixedFeeCents;
+  const feesDeductedCents = paystackChargeCents + processingFeeCents;
+  const organiserNetCents = subtotalCents - feesDeductedCents;
+  return {
+    ...guestsPay,
+    feePayer,
+    processingFeeCents,
+    totalCents: subtotalCents,
+    transactionChargeCents: 0,
+    paystackChargeCents,
+    organiserShareCents: organiserNetCents,
+    bookingFeeCents: 0,
+    feesDeductedCents,
+    organiserNetCents,
+  };
+};
+
+// The organiser is left with something. Paystack refuses a payment whose
+// subaccount share can't cover its fee, and nobody sells a ticket for
+// nothing. If each type's ticket passes alone, any cart of them does too: the
+// flat fee is charged once, and rounding costs under a cent a ticket. With
+// the guests paying, any price does.
+export const coversFees = (price: Pick<TicketPrice, 'feePayer' | 'organiserNetCents'>): boolean =>
+  price.feePayer === 'GUESTS' || price.organiserNetCents > 0;
