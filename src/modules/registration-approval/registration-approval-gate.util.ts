@@ -38,6 +38,12 @@ export const GUEST_NOT_AWAITING_APPROVAL = {
   registrationDeclinedAt: null,
 } as const satisfies Prisma.GuestWhereInput;
 
+// Someone who registered themselves, or a plus-one they brought: a place
+// from a registration, not from an organiser's invitation.
+export const FROM_REGISTRATION = {
+  OR: [{ selfRegisteredAt: { not: null } }, { hostGuest: { selfRegisteredAt: { not: null } } }],
+} as const satisfies Prisma.GuestWhereInput;
+
 export const INVITE_TOKEN_USABLE = {
   isArchived: false,
   guest: { isArchived: false, ...GUEST_NOT_AWAITING_APPROVAL },

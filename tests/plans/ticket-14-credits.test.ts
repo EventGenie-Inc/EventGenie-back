@@ -322,7 +322,11 @@ describe('every send path uses one credit', () => {
       // Round 7: bought credits (the quote's "after this purchase", and a
       // refund taking back what is unused).
       'src/modules/credit-purchase/credit-purchase.service.ts',
+      // EG-87: the organisation's dashboard, which only reads what is left.
+      'src/modules/dashboard/dashboard.service.ts',
     ].sort());
+    const dashboard = readFileSync('src/modules/dashboard/dashboard.service.ts', 'utf8');
+    expect([...dashboard.matchAll(/messageCreditService\.(\w+)/g)].map((m) => m[1])).toEqual(['getTypeBalances']);
   });
 });
 

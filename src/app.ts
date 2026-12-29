@@ -97,6 +97,7 @@ import { eventTemplateRouter, eventGrantRouter } from './modules/event-grant/eve
 import { assertSmsProviderConfigValid } from './shared/messaging/sms-provider.js';
 import { assertShareUrlConfigValid } from './shared/utils/share-url.util.js';
 import { analyticsAdminRouter, analyticsRouter } from './modules/analytics/analytics.router.js';
+import dashboardRouter from './modules/dashboard/dashboard.router.js';
 import sharePreviewRouter from './modules/share-preview/share-preview.router.js';
 import sitemapRouter from './modules/public-website/sitemap.router.js';
 import { adminGuideRouter } from './modules/guide/guide.router.js';
@@ -293,6 +294,8 @@ app.use('/api/todos', todoListsRouter);
 app.use('/api/activities', activityBudgetRouter);
 app.use('/api/activities', activityRouter);
 app.use('/api/money', moneyRouter);
+// EG-87: the organisation dashboard's numbers, each role its own sections.
+app.use('/api/dashboard', dashboardRouter);
 app.use('/api/events', eventRouter);
 app.use('/api/events/:eventId/full', eventFullUpdateRouter);
 app.use('/api/events/:eventId/days', eventDayRouter);

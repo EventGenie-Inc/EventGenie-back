@@ -266,7 +266,7 @@ describe('the summary and the export', () => {
   it('the export is a row an entry, in rands, safe to open in a spreadsheet', async () => {
     const { res, rows } = await exported(books);
     expect(res.headers['content-type']).toContain('text/csv');
-    expect(res.headers['content-disposition']).toBe('attachment; filename="e-velope-money-2027-01-01-to-2027-12-31.csv"');
+    expect(res.headers['content-disposition']).toBe('attachment; filename="e-velope-finances-2027-01-01-to-2027-12-31.csv"');
     expect(res.headers['cache-control']).toBe('no-store');
     expect(res.text.startsWith('\uFEFF')).toBe(true);
     expect(rows).toHaveLength(4);

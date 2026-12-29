@@ -12,7 +12,7 @@ import { readCategoryInput, readMoneyRange, readOwner } from './activity-budget-
 import { activityBudgetRepository } from './activity-budget.repository.js';
 import { categoryView } from './activity-budget.service.js';
 import { compareCategories, groupEntries, moneyTotals, totalsByCategory } from './activity-budget-totals.util.js';
-import { BUDGET_ERROR_CODES, type MoneyCategoryView, type MoneyFlags, type MoneySummary } from './activity-budget.types.js';
+import { BUDGET_ERROR_CODES, type MoneyCategoryView, type MoneyFlags, type MoneySummary, type MoneyTotals } from './activity-budget.types.js';
 import { invalid } from './activity-input.util.js';
 import { ownerView, resolveCaller } from './activity.service.js';
 import { ACTIVITY_ERROR_CODES, type ActivityActor } from './activity.types.js';
@@ -106,6 +106,13 @@ const changeCategory = (id: string, actor: ActivityActor, action: ActivityAuditA
   });
 
 export const moneyService = {
+  // Behind the plan and the calendar switch, which the caller has asked.
+  canSeeAny: seesAnyMoney,
+
+  // The summary's `totals` alone, worked out by the database (EG-87).
+  getTotals: async (scope: ActivityScope, from: Date, to: Date): Promise<MoneyTotals> =>
+    moneyTotals(await activityBudgetRepository.sumMoney(moneyActivitiesWhere(scope), from, to)),
+
   // GET /api/tenants/me's `money`: never a refusal, false instead.
   // planAllows: eventCalendarEnabled as /me's planSettings has it, absent
   // while the eventCalendar feature is off. A super admin's is false (Levy):
@@ -161,7 +168,7 @@ export const moneyService = {
       e._count.proofs,
     ]);
     return {
-      fileName: `e-velope-money-${dateOnly(from)}-to-${dateOnly(to)}.csv`,
+      fileName: `e-velope-finances-${dateOnly(from)}-to-${dateOnly(to)}.csv`,
       // The byte order mark lets Excel read accents (Décor).
       csv: '\uFEFF' + [CSV_HEADER, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n') + '\r\n',
     };
