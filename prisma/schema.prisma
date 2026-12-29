@@ -1109,6 +1109,8 @@ model Invite {
   reminderLogs    InviteReminderLog[]
   emailSendItems  EmailSendItem[]
   documents       GuestDocument[]
+
+  @@index([eventId])
 }
 
 // ─────────────────────────────────────────

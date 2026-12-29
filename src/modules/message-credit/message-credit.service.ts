@@ -577,19 +577,31 @@ const sweepShortfalls = async (where: { tenantId?: string; eventId?: string }, n
   await messageCreditRepository.resolveShortfalls(prisma, declined, 'GUEST_DECLINED', now, null);
 };
 
+// Every type's balance under the organisation's plan.
+const typeBalances = async (tenant: CreditTenant, plan: ResolvedPlan, now: Date) => {
+  const period = resolveCreditPeriod(tenant, now);
+  const bundles = await bundleState(prisma, tenant.id, now);
+  const balanceOf = (type: CreditType) => channelBalance(prisma, tenant.id, type, planAllowance(plan.values, type), period, now, bundles);
+  const [email, sms, reminderRounds, announcements] = await Promise.all([
+    balanceOf('EMAIL'),
+    balanceOf('SMS'),
+    balanceOf('REMINDER_ROUND'),
+    balanceOf('ANNOUNCEMENT'),
+  ]);
+  return { period, bundles, email, sms, reminderRounds, announcements };
+};
+
 export const messageCreditService = {
+  // The balances alone (EG-87), for a tenant and plan already read: nothing
+  // is written, where getBalance settles skipped registration emails first.
+  getTypeBalances: typeBalances,
+
   // The organisation's balance per channel (GET /api/credits).
   getBalance: async (tenantId: string, now: Date = new Date()): Promise<CreditBalance> => {
     const tenant = await loadTenant(tenantId);
     const plan = await resolveTenantPlan(tenant, now);
-    const period = resolveCreditPeriod(tenant, now);
-    const bundles = await bundleState(prisma, tenant.id, now);
-    const balanceOf = (type: CreditType) => channelBalance(prisma, tenant.id, type, planAllowance(plan.values, type), period, now, bundles);
-    const [email, sms, reminderRounds, announcements, registrationEmailsSkipped] = await Promise.all([
-      balanceOf('EMAIL'),
-      balanceOf('SMS'),
-      balanceOf('REMINDER_ROUND'),
-      balanceOf('ANNOUNCEMENT'),
+    const [{ period, bundles, email, sms, reminderRounds, announcements }, registrationEmailsSkipped] = await Promise.all([
+      typeBalances(tenant, plan, now),
       sweepShortfalls({ tenantId: tenant.id }, now).then(() =>
         messageCreditRepository.countOpenShortfalls(prisma, tenant.id, CREDIT_REASONS.REGISTRATION)
       ),

@@ -69,6 +69,12 @@ export type MoneyEntryRow = Prisma.ActivityBudgetEntryGetPayload<{ select: typeo
 // A built-in category, or one of the organisation's.
 const categoriesOf = (tenantId: string): Prisma.MoneyCategoryWhereInput => ({ OR: [{ tenantId: null }, { tenantId }] });
 
+const moneyWhere = (activities: Prisma.ActivityWhereInput, from: Date, to: Date): Prisma.ActivityBudgetEntryWhereInput => ({
+  isArchived: false,
+  date: { gte: from, lte: to },
+  activity: activities,
+});
+
 // Nothing here decides who sees money: the caller has been judged by
 // canSeeMoney, or `activities` is moneyActivitiesWhere.
 export const activityBudgetRepository = {
@@ -162,9 +168,19 @@ export const activityBudgetRepository = {
   findOwners: async (activities: Prisma.ActivityWhereInput): Promise<({ id: string; name: string } | null)[]> =>
     (await prisma.activity.findMany({ where: activities, distinct: ['vendorSpaceId'], select: { vendorSpace: { select: { id: true, name: true } } } })).map((a) => a.vendorSpace),
 
+  // What moneyTotals adds up, each direction and status already summed.
+  sumMoney: async (activities: Prisma.ActivityWhereInput, from: Date, to: Date) =>
+    (
+      await prisma.activityBudgetEntry.groupBy({
+        by: ['direction', 'status'],
+        where: moneyWhere(activities, from, to),
+        _sum: { amountCents: true },
+      })
+    ).map(({ direction, status, _sum }) => ({ direction, status, amountCents: _sum.amountCents ?? 0 })),
+
   findMoneyEntries: (activities: Prisma.ActivityWhereInput, from: Date, to: Date): Promise<MoneyEntryRow[]> =>
     prisma.activityBudgetEntry.findMany({
-      where: { isArchived: false, date: { gte: from, lte: to }, activity: activities },
+      where: moneyWhere(activities, from, to),
       orderBy: [...IN_ORDER],
       select: MONEY_ENTRY_SELECT,
     }),

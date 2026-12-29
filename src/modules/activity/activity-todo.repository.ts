@@ -78,6 +78,12 @@ export const isOverdue = (todo: { status: ActivityTodoStatus; dueDate: Date | nu
   return todo.dueTime ? todo.dueTime < wall : todo.dueDate < dayOf(wall);
 };
 
+// isOverdue, for open to-dos, as a query.
+const overdueWhere = (now: Date): Prisma.ActivityTodoWhereInput => {
+  const wall = sastWallClock(now);
+  return { OR: [{ dueTime: { lt: wall } }, { dueTime: null, dueDate: { lt: dayOf(wall) } }] };
+};
+
 // Prisma queries only: who sees or changes what is activity-todo.service.ts's.
 export const activityTodoRepository = {
   // Every id asked for is in the answer, with zeros when it has no to-dos.
@@ -132,6 +138,18 @@ export const activityTodoRepository = {
       prisma.activityTodo.count({ where }),
     ]);
     return { rows, total };
+  },
+
+  // Someone's open to-dos on `activities`: all, those overdue, and those
+  // still to come due by `weekEnd`.
+  countOpenOf: async (userId: string, activities: Prisma.ActivityWhereInput, weekEnd: Date, now: Date) => {
+    const open = { ...LIVE, status: 'OPEN', assigneeUserId: userId, activity: activities } satisfies Prisma.ActivityTodoWhereInput;
+    const [all, overdue, dueBySunday] = await Promise.all([
+      prisma.activityTodo.count({ where: open }),
+      prisma.activityTodo.count({ where: { ...open, ...overdueWhere(now) } }),
+      prisma.activityTodo.count({ where: { ...open, dueDate: { lte: weekEnd } } }),
+    ]);
+    return { open: all, overdue, dueThisWeek: dueBySunday - overdue };
   },
 
   findPeople: (tenantId: string, among: Prisma.UserWhereInput, id?: string) =>

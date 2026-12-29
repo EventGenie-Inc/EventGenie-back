@@ -88,17 +88,26 @@ const spanOf = (days: ActivityDayWrite[]) => {
   return { firstDate: new Date(Math.min(...times)), lastDate: new Date(Math.max(...times)) };
 };
 
+// With a day in [from, to]. The span narrows on the index; the days settle
+// it (an activity on 1 and 30 March has none in the week between).
+const inRange = (from: Date, to: Date): Prisma.ActivityWhereInput => ({
+  firstDate: { lte: to },
+  lastDate: { gte: from },
+  days: { some: { date: { gte: from, lte: to } } },
+});
+
 // `where` is always the caller's own (activity-access.util.ts's
 // visibleActivitiesWhere): nothing here decides who sees what.
 export const activityRepository = {
-  // The activities with a day in [from, to], each with all its days. The
-  // span narrows on the index; the days settle it (an activity on 1 and 30
-  // March has none in the week between).
+  // Each with all its days.
   findInRange: (where: Prisma.ActivityWhereInput, from: Date, to: Date): Promise<CalendarActivityRow[]> =>
     prisma.activity.findMany({
-      where: { AND: [where, { firstDate: { lte: to }, lastDate: { gte: from }, days: { some: { date: { gte: from, lte: to } } } }] },
+      where: { AND: [where, inRange(from, to)] },
       select: CALENDAR_SELECT,
     }),
+
+  countInRange: (where: Prisma.ActivityWhereInput, from: Date, to: Date): Promise<number> =>
+    prisma.activity.count({ where: { AND: [where, inRange(from, to)] } }),
 
   findOne: (id: string, where: Prisma.ActivityWhereInput, db: Db = prisma): Promise<ActivityDetailRow | null> =>
     db.activity.findFirst({ where: { AND: [{ id }, where] }, select: DETAIL_SELECT }),

@@ -77,6 +77,8 @@ export interface DiscoveryQuery {
   radiusKm?: number;
   paging?: { page: number; pageSize: number };
   spaceId?: string;
+  // One organisation's spaces. Never from a request.
+  tenantId?: string;
 }
 
 // Who the results are for (Ticket 18). APP (the default): signed-in
@@ -249,6 +251,7 @@ const findCandidates = (query: DiscoveryQuery, coords: { latitude: number; longi
     for (const word of wordsOf(query.location.region)) where.push(matches(Prisma.sql`coalesce(s."area", '')`, word));
   }
   if (query.spaceId !== undefined) where.push(Prisma.sql`s."id" = ${query.spaceId}`);
+  if (query.tenantId !== undefined) where.push(Prisma.sql`s."tenantId" = ${query.tenantId}`);
   // A cap: the bounding box first (cheap), the exact distance after.
   if (coords && radiusKm !== null) {
     const latDelta = radiusKm / 111;
@@ -355,6 +358,21 @@ export const listLiveVendorPages = async (now: Date = new Date()): Promise<{ slu
     const times = [space.updatedAt, ...space.vendorServices.flatMap((s) => [s.updatedAt, ...s.products.map((p) => p.updatedAt)])];
     return [{ slug, lastModified: new Date(Math.max(...times.map((t) => t.getTime()))) }];
   });
+};
+
+// How many of an organisation's spaces (`among`: the caller's own) have a
+// live page, for its dashboard (EG-87). The PAGE audience and livePageSlug,
+// as everywhere.
+export const countLiveVendorPages = async (tenantId: string, among: Prisma.VendorSpaceWhereInput, now: Date = new Date()): Promise<number> => {
+  if (!featuresAllow({ audience: 'PAGE' })) return 0;
+  const spaces = await prisma.vendorSpace.findMany({
+    where: { AND: [among, { publicPageEnabled: true }] },
+    select: { id: true, publicPageEnabled: true, pageSlug: true },
+  });
+  if (spaces.length === 0) return 0;
+  const visible = await findVisible({ tenantId }, null, null, { audience: 'PAGE' }, now);
+  const found = new Set(visible.filter((v) => v.foundByPage).map((v) => v.id));
+  return spaces.filter((space) => livePageSlug(space, found.has(space.id)) !== null).length;
 };
 
 const byName = (a: { name: string; id: string }, b: { name: string; id: string }): number =>
