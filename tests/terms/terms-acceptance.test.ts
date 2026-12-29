@@ -139,6 +139,39 @@ describe('a version bump', () => {
   }, 60000);
 });
 
+// EG-63 (docs/changelog/2026-12-29-1530-eg-63-terms-version.md): the Terms
+// gained the "Buying tickets" paragraph, so everyone accepts again.
+describe('EG-63: the 2026-12-29 version (Buying tickets)', () => {
+  it('is the current version', () => {
+    expect(TERMS_VERSION).toBe('2026-12-29');
+  });
+
+  it('an account that accepted 2026-12-01 must accept again, and its old acceptance keeps its version', async () => {
+    const user = await newcomer();
+    const old = await prisma.termsAcceptance.create({ data: { userId: user.id, version: '2026-12-01' } });
+
+    expectBlocked(await listEvents(user));
+    expect((await status(user)).body.data).toMatchObject({ currentVersion: '2026-12-29', acceptedVersion: '2026-12-01', mustAccept: true });
+
+    // The old version can't be accepted again in its place.
+    const stale = await accept(user, '2026-12-01');
+    expect(stale.status).toBe(409);
+    expect(stale.body.code).toBe(TERMS_VERSION_MISMATCH);
+    expectBlocked(await listEvents(user));
+
+    const accepted = await accept(user, '2026-12-29');
+    expect(accepted.status).toBe(200);
+    expect(accepted.body.data).toMatchObject({ currentVersion: '2026-12-29', acceptedVersion: '2026-12-29', mustAccept: false });
+    expect((await listEvents(user)).status).toBe(200);
+
+    const rows = await prisma.termsAcceptance.findMany({ where: { userId: user.id }, orderBy: { acceptedAt: 'asc' } });
+    expect(rows.map((r) => r.version).sort()).toEqual(['2026-12-01', '2026-12-29']);
+    const kept = await prisma.termsAcceptance.findUniqueOrThrow({ where: { id: old.id } });
+    expect(kept.version).toBe('2026-12-01');
+    expect(kept.acceptedAt.getTime()).toBe(old.acceptedAt.getTime());
+  }, 60000);
+});
+
 describe('the exempt routes still work before accepting', () => {
   let user: Actor;
   beforeAll(async () => {
