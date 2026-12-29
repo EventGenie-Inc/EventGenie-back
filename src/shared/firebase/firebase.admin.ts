@@ -1,4 +1,10 @@
 import { initializeApp, getApps, cert, type App } from 'firebase-admin/app';
+import { assertLoadTestConfigAllowed } from '../load-test/load-test.config.js';
+
+// FIREBASE_AUTH_EMULATOR_HOST makes this SDK accept unsigned ID tokens. It
+// reads the variable itself, so it is refused here, before the SDK starts,
+// unless this is a load test on a machine that isn't deployed (EG-80).
+assertLoadTestConfigAllowed();
 
 // ─────────────────────────────────────────
 //  Firebase Admin SDK Singleton

@@ -1,0 +1,12 @@
+# An allowlist: nothing else can enter the image, any .env included.
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!prisma.config.ts
+!prisma
+!assets
+!src
+!load-test/backend
+!load-test/seed
+**/.env*

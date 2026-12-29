@@ -1,4 +1,5 @@
 import { assertDatabaseUrlIsolated } from './database-url-guard.util.js';
+import { isLoadTest, loadTestDatabaseUrl } from '../load-test/load-test.config.js';
 
 // ─────────────────────────────────────────
 //  Pure URL-resolution logic — no dotenv, no Prisma/Neon adapter
@@ -27,6 +28,10 @@ export interface DatabaseUrlEnvNames {
 }
 
 export const resolveDatabaseUrl = (envNames: DatabaseUrlEnvNames): string => {
+  // A load test (EG-80) has its own local database and never falls through
+  // to another; LOAD_TEST on a deployed server throws here.
+  if (isLoadTest()) return loadTestDatabaseUrl();
+
   const env = process.env.NODE_ENV ?? 'development';
 
   if (env === 'production') {
