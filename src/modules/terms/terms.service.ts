@@ -13,7 +13,9 @@ import { type TermsStatus } from './terms.types.js';
 //  accept again on their next request. Guests (RSVP, registration, Memory
 //  Hub) are not accounts and never see this.
 // ─────────────────────────────────────────
-export const TERMS_VERSION = '2026-12-01';
+// 2026-12-29 (EG-63): the Buying tickets paragraph was added; every account
+// accepts again on its next visit.
+export const TERMS_VERSION = '2026-12-29';
 
 export const TERMS_NOT_ACCEPTED = 'TERMS_NOT_ACCEPTED';
 export const TERMS_NOT_ACCEPTED_MESSAGE = 'Please accept the Terms of Service to continue.';
