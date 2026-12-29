@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { paystackBaseUrl } from '../load-test/load-test.config.js';
 
 // ─────────────────────────────────────────
 //  PAYSTACK CLIENT
@@ -19,7 +20,9 @@ import crypto from 'crypto';
 //  key is missing, before the server ever binds a port.
 // ─────────────────────────────────────────
 
-const PAYSTACK_BASE_URL = 'https://api.paystack.co';
+// The real Paystack, always, except in a load test (EG-80), which names its
+// fake; refused on a deployed server (load-test.config.ts).
+const PAYSTACK_BASE_URL = paystackBaseUrl();
 
 const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY;
 if (!PAYSTACK_SECRET_KEY) {

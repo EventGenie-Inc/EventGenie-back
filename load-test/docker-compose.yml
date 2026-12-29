@@ -1,0 +1,143 @@
+# The local load test (EG-80). Started by load-test/run.mjs; see README.md.
+#
+# `inner` is an INTERNAL network: no container on it can reach the internet,
+# so the real Paystack, Resend, SMSPortal, Cloudinary, HERE, Sentry, Firebase
+# and Neon are out of reach whatever the settings say. nginx alone is also on
+# `edge`, for k6 to come in through (port 8088, this machine only).
+#
+# Every "secret" below is a made-up value for this stack, never a real one.
+name: evelope-load-test
+
+x-backend-env: &backend-env
+  NODE_ENV: loadtest
+  LOAD_TEST: "1"
+  DATABASE_URL_LOAD_TEST: postgresql://postgres@pgbouncer:6432/evelope
+  PAYSTACK_BASE_URL: http://fakes:4010
+  RESEND_BASE_URL: http://fakes:4020
+  FIREBASE_AUTH_EMULATOR_HOST: fakes:9099
+  FIREBASE_PROJECT_ID: evelope-load-test
+  FIREBASE_CLIENT_EMAIL: load-test@evelope-load-test.invalid
+  PAYSTACK_SECRET_KEY: sk_test_loadtest_not_a_real_key
+  PAYSTACK_PUBLIC_KEY: pk_test_loadtest_not_a_real_key
+  RESEND_API_KEY: re_loadtest_not_a_real_key
+  RESEND_FROM_EMAIL: no-reply@loadtest.invalid
+  RESEND_INVITE_EMAIL: invites@loadtest.invalid
+  RESEND_EVENT_EMAIL: events@loadtest.invalid
+  ADMIN_EMAIL: admin@loadtest.invalid
+  JWT_SECRET: load-test-session-secret-not-a-real-one
+  JWT_EXPIRES_IN: 24h
+  CHECKIN_QR_SECRET: load-test-checkin-qr-secret-not-a-real-one
+  FRONTEND_BASE_URL: http://loadtest.invalid
+  STORAGE_ENV: dev
+  CLOUDINARY_CLOUD_NAME: loadtest
+  CLOUDINARY_API_KEY: loadtest
+  CLOUDINARY_API_SECRET: loadtest
+  # Off: SMS_PROVIDER, HERE_API_KEY and SENTRY_DSN are unset.
+  SMS_PROVIDER: ""
+  HERE_API_KEY: ""
+  SENTRY_DSN: ""
+  PLATFORM_COMMISSION_PERCENT: "2"
+  PORT: "5000"
+
+services:
+  postgres:
+    image: postgres:${PG_MAJOR:-17}-alpine
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_DB: evelope
+    # DB_SIZE: load-test/run.mjs sets these from --size (cold, warm, seed).
+    cpus: ${PG_CPUS:-2}
+    mem_limit: ${PG_MEM:-8g}
+    memswap_limit: ${PG_MEM:-8g}
+    shm_size: 512m
+    command:
+      - postgres
+      - -c
+      - max_connections=901
+      - -c
+      - superuser_reserved_connections=4
+      # Neon keeps shared_buffers small and caches in its own local file cache
+      # (up to 75% of RAM); here the container's page cache plays that part.
+      - -c
+      - shared_buffers=${PG_SHARED_BUFFERS:-256MB}
+      - -c
+      - effective_cache_size=${PG_EFFECTIVE_CACHE:-6GB}
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.max=5000
+      - -c
+      - track_io_timing=on
+      - -c
+      - log_lock_waits=on
+      - -c
+      - log_min_duration_statement=5000
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    networks: [inner]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d evelope"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+  pgbouncer:
+    build: ./pgbouncer
+    ulimits: { nofile: 65535 }
+    depends_on: { postgres: { condition: service_healthy } }
+    networks: [inner]
+
+  fakes:
+    image: node:24-bookworm-slim
+    command: ["node", "/fakes/server.mjs"]
+    environment:
+      PAYSTACK_SECRET_KEY: sk_test_loadtest_not_a_real_key
+      PAY_MIN_MS: ${PAY_MIN_MS:-4000}
+      PAY_MAX_MS: ${PAY_MAX_MS:-12000}
+      WEBHOOK_DELAY_MS: ${WEBHOOK_DELAY_MS:-1000}
+      WEBHOOK_RETRY_MS: ${WEBHOOK_RETRY_MS:-20000}
+      PAYMENT_FAILURE_RATE: ${PAYMENT_FAILURE_RATE:-0.03}
+      RESEND_PER_SECOND: ${RESEND_PER_SECOND:-10}
+      FIREBASE_LOOKUP_MS: ${FIREBASE_LOOKUP_MS:-50}
+    volumes: ["./fakes:/fakes:ro"]
+    ulimits: { nofile: 65535 }
+    networks: [inner]
+
+  backend:
+    image: evelope-load-test-backend
+    build: { context: .., dockerfile: load-test/Dockerfile }
+    # Render: 1 CPU, 2 GB, one instance.
+    cpus: 1
+    mem_limit: 2g
+    memswap_limit: 2g
+    environment:
+      <<: *backend-env
+      NODE_OPTIONS: --import=/app/load-test/backend/preload.mjs
+    ulimits: { nofile: 65535 }
+    depends_on: { pgbouncer: { condition: service_started }, fakes: { condition: service_started } }
+    networks: [inner]
+
+  nginx:
+    image: nginx:1.29-alpine
+    volumes: ["./nginx/nginx.conf:/etc/nginx/nginx.conf:ro"]
+    ulimits: { nofile: 65535 }
+    ports: ["127.0.0.1:8088:8080"]
+    depends_on: [backend]
+    networks: [inner, edge]
+
+  seed:
+    image: evelope-load-test-backend
+    profiles: [tools]
+    environment:
+      <<: *backend-env
+      # Migrations and bulk inserts go straight to Postgres, as deploys do.
+      DATABASE_URL_LOAD_TEST: postgresql://postgres@postgres:5432/evelope
+      SEED_SOLD: ${SEED_SOLD:-none}
+    command: ["node", "load-test/seed/seed.mjs"]
+    depends_on: { postgres: { condition: service_healthy } }
+    networks: [inner]
+
+networks:
+  inner: { internal: true }
+  edge: {}
+volumes:
+  pgdata: {}

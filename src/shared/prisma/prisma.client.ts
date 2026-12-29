@@ -5,6 +5,7 @@ import type { PrismaPg as PrismaPgType } from '@prisma/adapter-pg';
 import type { Pool as PgPoolType } from 'pg';
 import dotenv from 'dotenv';
 import { resolveDatabaseUrl } from './resolve-database-url.util.js';
+import { isLoadTest } from '../load-test/load-test.config.js';
 
 dotenv.config();
 
@@ -124,10 +125,17 @@ const globalForPrisma = globalThis as unknown as {
 // $disconnect() (already called in every test file's own afterAll) must
 // actually end it — otherwise the open TCP handles are exactly what
 // leaves Vitest hanging after the tests themselves finish.
+//
+// A load test (EG-80; LOAD_TEST=1, refused on a deployed server) talks to a
+// plain local Postgres, which has no Neon WebSocket proxy, so it takes the pg
+// adapter too, given only the URL, as PrismaNeon is: both then use pg's own
+// pool defaults (10 connections, no limit on waiting for one).
 const adapter =
   useTestAdapter && testPgPool
     ? new (require('@prisma/adapter-pg').PrismaPg as typeof PrismaPgType)(testPgPool, { disposeExternalPool: true })
-    : new PrismaNeon({ connectionString: getDatabaseUrl() });
+    : isLoadTest()
+      ? new (require('@prisma/adapter-pg').PrismaPg as typeof PrismaPgType)({ connectionString: getDatabaseUrl() })
+      : new PrismaNeon({ connectionString: getDatabaseUrl() });
 
 export const prisma: PrismaClient =
   globalForPrisma.prisma ??
