@@ -3,6 +3,7 @@ import { resolve } from 'path';
 import QRCode from 'qrcode';
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage, type PDFPage, type RGB } from 'pdf-lib';
 import { formatGuestDate, formatGuestTime } from '../../shared/utils/guest-date.util.js';
+import { TICKET_NOTICE_LINES, TICKET_NOTICE_LINK } from '../ticketing-terms/ticketing-terms.config.js';
 
 // ─────────────────────────────────────────
 //  THE TICKETS PDF (ticket sales Round B)
@@ -44,7 +45,7 @@ export interface PdfOrder {
   hostName: string | null;
   buyerName: string;
   // Ticket 9, Round B: the seller of record, printed in the footer beside
-  // the logo ("Sold by … e-velope provides the ticketing."), with the link
+  // the logo (the ticket notice, ticketing-terms.config.ts), with the link
   // to the order's refund and cancellation policy (by the order's policy
   // reference, never a ticket's number). Left out (older callers, tests),
   // the footer has the logo only.
@@ -337,30 +338,37 @@ const safeOrder = (order: PdfOrder): PdfOrder => ({
   })),
 });
 
-// ── The seller footer (Ticket 9, Round B) ──
-// Inside the footer band, right of the logo, three lines: "Sold by
-// <organiser>." (a long name cut with "…"), "e-velope provides the
-// ticketing. Refund and cancellation policy:", then the link, shrunk
-// (never cut) until it fits. Three lines of 6.5pt fill the logo's
-// 24pt height, so the page above is laid out exactly as before.
+// ── The seller footer (Ticket 9, Round B; the notice's words, EG-63) ──
+// Inside the footer band, right of the logo, three lines: the ticket
+// notice's two sentences (ticketing-terms.config.ts), then "Refund policy:"
+// and the link. A line too wide is shrunk (never below 5pt; the link, never
+// cut, below 4pt), and only then is a long name cut with "…", never the
+// words around it. Three lines of 6.5pt fill the logo's 24pt height, so the
+// page above is laid out exactly as before.
 export const FOOTER_TEXT_SIZE = 6.5;
+const FOOTER_NAME_MIN_SIZE = 5;
 const FOOTER_LINK_MIN_SIZE = 4;
-const drawSellerFooter = (page: PDFPage, order: PdfOrder, ticket: PdfTicket, font: PDFFont, x: number): void => {
+const drawSellerFooter = (page: PDFPage, order: PdfOrder, font: PDFFont, x: number): void => {
   const width = PAGE[0] - MARGIN - x;
-  const size = FOOTER_TEXT_SIZE;
-  const advance = size + 1.5;
-  let y = LOGO_Y + LOGO_HEIGHT - size;
-  // The name is cut, never the full stop after it.
-  const [name] = clamp(order.sellerName ?? '', font, size, width - font.widthOfTextAtSize('Sold by .', size), 1);
-  page.drawText(`Sold by ${name ?? ''}.`, { x, y, size, font, color: MUTED });
-  y -= advance;
-  const url = order.policyUrl ? pdfSafe(order.policyUrl) : null;
-  page.drawText(url ? 'e-velope provides the ticketing. Refund and cancellation policy:' : 'e-velope provides the ticketing.', { x, y, size, font, color: MUTED });
-  if (!url) return;
-  y -= advance;
-  let linkSize = size;
-  while (linkSize > FOOTER_LINK_MIN_SIZE && font.widthOfTextAtSize(url, linkSize) > width) linkSize -= 0.25;
-  page.drawText(url, { x, y, size: linkSize, font, color: MUTED });
+  const shrink = (text: string, min: number): number => {
+    let size = FOOTER_TEXT_SIZE;
+    while (size > min && font.widthOfTextAtSize(text, size) > width) size -= 0.25;
+    return size;
+  };
+  let y = LOGO_Y + LOGO_HEIGHT - FOOTER_TEXT_SIZE;
+  const draw = (text: string, size: number): void => {
+    page.drawText(text, { x, y, size, font, color: MUTED });
+    y -= FOOTER_TEXT_SIZE + 1.5;
+  };
+  for (const template of TICKET_NOTICE_LINES) {
+    const [before, after] = template.split('{organiserName}') as [string, string];
+    const size = shrink(before + order.sellerName + after, FOOTER_NAME_MIN_SIZE);
+    const [name] = clamp(order.sellerName ?? '', font, size, width - font.widthOfTextAtSize(before + after, size), 1);
+    draw(before + (name ?? '') + after, size);
+  }
+  if (!order.policyUrl) return;
+  const link = `${TICKET_NOTICE_LINK}: ${pdfSafe(order.policyUrl)}`;
+  draw(link, shrink(link, FOOTER_LINK_MIN_SIZE));
 };
 
 export const buildTicketsPdf = async (input: PdfOrder): Promise<Buffer> => {
@@ -399,7 +407,7 @@ export const buildTicketsPdf = async (input: PdfOrder): Promise<Buffer> => {
       page.drawText('e-velope', { x: MARGIN, y: LOGO_Y + 8, size: 10, font: fonts.bold, color: MUTED });
       logoRight = MARGIN + fonts.bold.widthOfTextAtSize('e-velope', 10);
     }
-    if (order.sellerName) drawSellerFooter(page, order, ticket, fonts.regular, logoRight + 12);
+    if (order.sellerName) drawSellerFooter(page, order, fonts.regular, logoRight + 12);
   }
   return Buffer.from(await pdf.save());
 };

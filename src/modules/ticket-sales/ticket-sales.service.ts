@@ -1,4 +1,4 @@
-import { type PlatformRole } from '@prisma/client';
+import { type PlatformRole, type TicketFeePayer } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { eventService } from '../event/event.service.js';
@@ -7,9 +7,16 @@ import { resolveEventPlan } from '../subscription-tier-config/effective-plan.uti
 import { paidTicketingRefusal } from '../subscription-tier-config/event-tier-enforcement.util.js';
 import { eventTicketsSold } from '../ticket/ticket-sales-count.util.js';
 import { ticketSalesCeilingRefusal } from '../guest/guest-ceiling.util.js';
+import { guestRepository } from '../guest/guest.repository.js';
+import { getTicketFeeConfig } from '../../shared/payments/payments.config.js';
+import { MAX_TICKET_PRICE_CENTS } from '../ticket/ticket-validation.util.js';
+import { coversFees, priceTicketOrder } from './ticket-fee-calculator.js';
+import { resolveEventTicketCommissionBps } from './ticket-commission-rate.util.js';
+import { priceBelowFeesError, typesBelowFees } from './ticket-fee-payer.util.js';
 import { HAVE_SALES_MESSAGE, PUBLIC_ONLY_MESSAGE, TICKET_SALES_ERROR_CODES } from './ticket-sales-rules.util.js';
 import { hasAcceptedCurrentTicketingTerms } from '../ticketing-terms/ticketing-terms.service.js';
 import {
+  HOSTING_CONFIRMATION_INTRO,
   HOSTING_CONFIRMATION_TEXT,
   HOSTING_CONFIRMATION_VERSION,
   REFUND_POLICY_MAX,
@@ -50,7 +57,11 @@ import { ADMIN_AUDIT_ACTIONS } from '../admin-audit/admin-audit.types.js';
 //     and this event's hosting confirmation (422
 //     TICKET_SALES_HOSTING_CONFIRMATION_REQUIRED), after registration
 //     approval and before the ceiling.
-//  None of these three is needed to resume a pause: a new terms version
+//  EG-63 (docs/changelog/2026-12-29-1406-eg-63-who-pays-fees.md): with the
+//  organiser paying the fees, every ACTIVE type's price must cover them (422
+//  TICKET_SALES_PRICE_BELOW_FEES, after the quantities; resuming needs it
+//  too).
+//  None of these three (terms, refund policy, hosting) is needed to resume a pause: a new terms version
 //  never stops an event already selling. A super admin's pause does stop
 //  resuming (409 TICKET_SALES_SUSPENDED).
 //  (The `ticketing` flag itself is the route's: off, a 404.)
@@ -79,6 +90,9 @@ export interface TicketSalesRequirements {
   // Every type on sale (ACTIVE) has a quantity: one saved before quantities
   // were required would sell without limit (Ticket 9, Round A, D7).
   everyTypeHasQuantity: boolean;
+  // EG-63: with the organiser paying the fees, every type on sale costs
+  // enough to cover them. Always true when the guests pay.
+  everyPriceCoversFees: boolean;
   registrationApprovalOff: boolean;
   // Its guests plus its ticket types' total quantity within the 5,000 guest
   // ceiling (Ticket 9, Round A, decision D1; guest-ceiling.util.ts).
@@ -108,12 +122,15 @@ export interface TicketSalesView {
   // 2%): its plan's rate (Round A2), so the organiser sees it before sales
   // are switched on. Each order keeps the rate it was priced at.
   ticketCommissionBps: number;
+  // EG-63: who pays the fees on orders started from now on. GUESTS: added on
+  // top as a booking fee. ORGANISER: out of the organiser's payout.
+  feePayer: TicketFeePayer;
   // Ticket 9, Round B. The event's refund and cancellation policy (shown to
   // buyers; each order keeps its own copy) and its limits.
   refundPolicy: { text: string | null; updatedAt: Date | null; minLength: number; maxLength: number };
   // The latest hosting confirmation, and the wording to confirm.
   hostingConfirmation: { confirmedAt: Date; userEmail: string; version: string } | null;
-  hostingConfirmationText: { version: string; text: string };
+  hostingConfirmationText: { version: string; intro: string; text: string };
   // The Ticketing Terms version switching on needs (GET /api/ticketing-terms
   // has its text).
   ticketingTermsVersion: string;
@@ -164,6 +181,7 @@ const requirementsFor = async (
   refusal: HttpError | null;
   planMessage: string | null;
   noQuantity: string[];
+  belowFees: string[];
   ticketCommissionBps: number;
   controls: Awaited<ReturnType<typeof ticketingControlsFor>>;
   hosting: Awaited<ReturnType<typeof latestHostingConfirmation>>;
@@ -173,10 +191,11 @@ const requirementsFor = async (
   const plan = await resolveEventPlan(tenant, event);
   const activeTypes = await prisma.ticket.findMany({
     where: { eventId: event.id, isArchived: false, status: 'ACTIVE' },
-    select: { name: true, totalQuantity: true },
+    select: { name: true, totalQuantity: true, priceCents: true },
     orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
   });
   const noQuantity = activeTypes.filter((t) => t.totalQuantity === null).map((t) => t.name);
+  const belowFees = event.ticketFeePayer === 'ORGANISER' ? typesBelowFees(activeTypes, plan.ticketCommissionBps) : [];
   const ceilingRefusal = await ticketSalesCeilingRefusal(event.id);
   const [termsAccepted, hosting, controls, policy] = await Promise.all([
     hasAcceptedCurrentTicketingTerms(event.tenantId),
@@ -191,6 +210,7 @@ const requirementsFor = async (
     payoutAccountActive: tenant.paystackSubaccountStatus === 'ACTIVE' && tenant.paystackSubaccountCode !== null,
     activeTicketType: activeTypes.length > 0,
     everyTypeHasQuantity: noQuantity.length === 0,
+    everyPriceCoversFees: belowFees.length === 0,
     registrationApprovalOff: event.registrationAutoApprove,
     withinGuestCeiling: ceilingRefusal === null,
     hasAcceptedTicketingTerms: termsAccepted,
@@ -226,6 +246,8 @@ const requirementsFor = async (
     refusal = activeTypeRequiredError();
   } else if (!requirements.everyTypeHasQuantity) {
     refusal = typeQuantityRequiredError(noQuantity);
+  } else if (!requirements.everyPriceCoversFees) {
+    refusal = priceBelowFeesError(belowFees);
   } else if (!requirements.registrationApprovalOff) {
     refusal = new HttpError(
       422,
@@ -248,7 +270,7 @@ const requirementsFor = async (
   } else if (ceilingRefusal) {
     refusal = ceilingRefusal;
   }
-  return { requirements, refusal, planMessage, noQuantity, ticketCommissionBps: plan.ticketCommissionBps, controls, hosting };
+  return { requirements, refusal, planMessage, noQuantity, belowFees, ticketCommissionBps: plan.ticketCommissionBps, controls, hosting };
 };
 
 const viewOf = async (event: ScopedEvent): Promise<TicketSalesView> => {
@@ -266,9 +288,10 @@ const viewOf = async (event: ScopedEvent): Promise<TicketSalesView> => {
     planMessage,
     canDisable: ticketsSold === 0,
     ticketCommissionBps,
+    feePayer: event.ticketFeePayer,
     refundPolicy: { text: policy.ticketRefundPolicy, updatedAt: policy.ticketRefundPolicyUpdatedAt, minLength: REFUND_POLICY_MIN, maxLength: REFUND_POLICY_MAX },
     hostingConfirmation: hosting ? { confirmedAt: hosting.confirmedAt, userEmail: hosting.userEmail, version: hosting.version } : null,
-    hostingConfirmationText: { version: HOSTING_CONFIRMATION_VERSION, text: HOSTING_CONFIRMATION_TEXT },
+    hostingConfirmationText: { version: HOSTING_CONFIRMATION_VERSION, intro: HOSTING_CONFIRMATION_INTRO, text: HOSTING_CONFIRMATION_TEXT },
     ticketingTermsVersion: TICKETING_TERMS_VERSION,
     platformControls: { salesPaused: controls.effective.salesPaused, newPaidSalesBlocked: controls.effective.newPaidSalesBlocked },
   };
@@ -283,6 +306,23 @@ const parseBody = (body: unknown): { enabled?: boolean; paused?: boolean } => {
   if (paused !== undefined && typeof paused !== 'boolean') throw new HttpError(400, 'paused must be true or false.', TICKET_SALES_ERROR_CODES.INVALID);
   if (enabled === undefined && paused === undefined) throw new HttpError(400, 'Send enabled, paused, or both.', TICKET_SALES_ERROR_CODES.INVALID);
   return { ...(enabled !== undefined && { enabled }), ...(paused !== undefined && { paused }) };
+};
+
+const FEE_PAYERS: readonly TicketFeePayer[] = ['GUESTS', 'ORGANISER'];
+
+// One ticket at a price, under one option, as the organiser's preview shows it.
+const previewOf = (unitPriceCents: number, feePayer: TicketFeePayer, commissionBps: number) => {
+  const p = priceTicketOrder({ unitPriceCents, quantity: 1, feePayer }, getTicketFeeConfig(commissionBps));
+  return {
+    guestPaysCents: p.totalCents,
+    bookingFeeCents: p.bookingFeeCents,
+    commissionCents: p.commissionCents,
+    platformFixedFeeCents: p.platformFixedFeeCents,
+    processingFeeCents: p.processingFeeCents,
+    feesDeductedCents: p.feesDeductedCents,
+    organiserNetCents: p.organiserNetCents,
+    coversFees: coversFees(p),
+  };
 };
 
 export const ticketSalesService = {
@@ -309,12 +349,13 @@ export const ticketSalesService = {
     // plan allowed it; a downgrade since doesn't stop it selling), but sales
     // still need somewhere to land and something to sell.
     if (change.paused === false && event.ticketing === 'PAID' && event.salesPaused && change.enabled !== false) {
-      const { requirements, noQuantity, controls } = await requirementsFor(event);
+      const { requirements, noQuantity, belowFees, controls } = await requirementsFor(event);
       // The super admin's pause holds every event of the organisation.
       if (controls.effective.salesPaused) throw suspendedError();
       if (!requirements.payoutAccountActive) throw payoutRequiredError();
       if (!requirements.activeTicketType) throw activeTypeRequiredError();
       if (!requirements.everyTypeHasQuantity) throw typeQuantityRequiredError(noQuantity);
+      if (!requirements.everyPriceCoversFees) throw priceBelowFeesError(belowFees);
     }
 
     await prisma.event.update({
@@ -352,6 +393,62 @@ export const ticketSalesService = {
       .record({ actorUserId: user.id, tenantId: event.tenantId, action: ADMIN_AUDIT_ACTIONS.EVENT_HOSTING_CONFIRMED, details: { eventId, version: HOSTING_CONFIRMATION_VERSION, ipAddress } })
       .catch((err: unknown) => console.error(`[ticket-sales] audit entry for the hosting confirmation of ${eventId} not written:`, err));
     return viewOf(await eventService.getScopedWithPass(eventId, user.role, user.tenantId));
+  },
+
+  // PUT …/fee-payer { feePayer: 'GUESTS' | 'ORGANISER' } (EG-63): who pays
+  // the fees on orders started from now on; an order already started (its
+  // retries too) keeps its own (TicketOrder.feePayer). Under the event's row
+  // lock, with the audit entry in the same transaction: a dispute over a
+  // payout needs to know who changed it and when.
+  setFeePayer: async (eventId: string, user: Caller, body: unknown): Promise<TicketSalesView> => {
+    const event = await eventService.getScopedWithPass(eventId, user.role, user.tenantId);
+    const feePayer = (body && typeof body === 'object' ? (body as { feePayer?: unknown }).feePayer : undefined) as TicketFeePayer;
+    if (!FEE_PAYERS.includes(feePayer)) {
+      throw new HttpError(422, 'Choose who pays the fees: your guests, or you.', TICKET_SALES_ERROR_CODES.FEE_PAYER_INVALID, { allowed: FEE_PAYERS });
+    }
+    const ticketCommissionBps = await resolveEventTicketCommissionBps(event);
+    await guestRepository.withEventGuestLock(eventId, async (tx) => {
+      const before = await tx.event.findUniqueOrThrow({ where: { id: eventId }, select: { ticketFeePayer: true, ticketing: true } });
+      if (before.ticketFeePayer === feePayer) return;
+      // Already selling: what is on sale must cover the fees at once. Not
+      // selling yet: checked when sales are switched on.
+      if (feePayer === 'ORGANISER' && before.ticketing === 'PAID') {
+        const types = await tx.ticket.findMany({ where: { eventId, isArchived: false, status: 'ACTIVE' }, select: { name: true, priceCents: true }, orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }] });
+        const below = typesBelowFees(types, ticketCommissionBps);
+        if (below.length > 0) throw priceBelowFeesError(below);
+      }
+      await tx.event.update({ where: { id: eventId }, data: { ticketFeePayer: feePayer, updatedBy: user.id } });
+      await adminAuditService.record(
+        {
+          actorUserId: user.id,
+          tenantId: event.tenantId,
+          action: ADMIN_AUDIT_ACTIONS.TICKET_FEE_PAYER_CHANGED,
+          details: { eventId, from: before.ticketFeePayer, to: feePayer, salesOn: before.ticketing === 'PAID' },
+        },
+        tx
+      );
+    });
+    return viewOf(await eventService.getScopedWithPass(eventId, user.role, user.tenantId));
+  },
+
+  // GET …/price-preview?priceCents= (EG-63): one ticket at that price under
+  // each option, at the event's commission now, from the checkout's own
+  // calculator. The processing fee is the local card rate; when the organiser
+  // pays, another payment method changes the real net a little.
+  pricePreview: async (eventId: string, role: PlatformRole, tenantId: string | null, rawPrice: unknown) => {
+    const event = await eventService.getScopedWithPass(eventId, role, tenantId);
+    const priceCents = typeof rawPrice === 'string' && /^\d{1,9}$/.test(rawPrice) ? Number(rawPrice) : 0;
+    if (priceCents < 1 || priceCents > MAX_TICKET_PRICE_CENTS) {
+      throw new HttpError(422, 'Send priceCents: a whole number of cents, up to R100,000.', TICKET_SALES_ERROR_CODES.PREVIEW_PRICE_INVALID, { max: MAX_TICKET_PRICE_CENTS });
+    }
+    const commissionBps = await resolveEventTicketCommissionBps(event);
+    return {
+      priceCents,
+      currency: 'ZAR',
+      ticketCommissionBps: commissionBps,
+      feePayer: event.ticketFeePayer,
+      options: { GUESTS: previewOf(priceCents, 'GUESTS', commissionBps), ORGANISER: previewOf(priceCents, 'ORGANISER', commissionBps) },
+    };
   },
 
   // PUT …/refund-policy { text }: the event's refund and cancellation

@@ -32,7 +32,10 @@ const ticketFeeDifferences = (ledger: PaymentLedgerEntry[]): { ticketFeeDifferen
   let count = 0;
   for (const entry of ledger) {
     if (entry.type !== 'TICKET_PAYMENT_SUCCEEDED' || entry.relatedType !== 'TicketOrder') continue;
-    const difference = (entry.payload as { feeDifferenceCents?: unknown } | null)?.feeDifferenceCents;
+    const payload = entry.payload as { feeDifferenceCents?: unknown; feePayer?: unknown } | null;
+    // The organiser's subaccount paid Paystack: not e-velope's difference.
+    if (payload?.feePayer === 'ORGANISER') continue;
+    const difference = payload?.feeDifferenceCents;
     if (typeof difference !== 'number') continue;
     total += difference;
     count++;
@@ -128,8 +131,8 @@ export const paymentReconciliationService = {
       // a fee that only eats into the commission, an international card, is
       // a fee difference, totalled in the summary, not a loss).
       if (entry.type === 'TICKET_PAYMENT_SUCCEEDED' && entry.relatedType === 'TicketOrder' && t.feesCents !== null) {
-        const snapshot = (entry.payload ?? {}) as { transactionChargeCents?: unknown; commissionCents?: unknown };
-        if (typeof snapshot.transactionChargeCents === 'number' && isTicketLoss(t.feesCents, snapshot.transactionChargeCents)) {
+        const snapshot = (entry.payload ?? {}) as { transactionChargeCents?: unknown; commissionCents?: unknown; feePayer?: unknown };
+        if (typeof snapshot.transactionChargeCents === 'number' && isTicketLoss(t.feesCents, snapshot.transactionChargeCents, snapshot.feePayer)) {
           mismatches.push({
             source: 'RECONCILIATION',
             kind: 'NEGATIVE_NET',

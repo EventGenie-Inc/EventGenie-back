@@ -4,6 +4,7 @@ import { requireEventAdmin } from '../../shared/middleware/role.middleware.js';
 import { requireFeature } from '../../shared/middleware/feature.middleware.js';
 import { type AuthenticatedRequest } from '../../shared/types/common.types.js';
 import { ticketSalesService } from './ticket-sales.service.js';
+import { ticketStatementService } from './ticket-statement.service.js';
 import { ticketSalesOrdersService } from './ticket-sales-orders.service.js';
 
 // /api/events/:eventId/ticket-sales — the paid switch (ticket-sales.service.ts).
@@ -39,6 +40,45 @@ router.put('/refund-policy', async (req: Request, res: Response, next: NextFunct
   try {
     const auth = req as AuthenticatedRequest;
     res.status(200).json({ status: 'ok', data: await ticketSalesService.setRefundPolicy(req.params['eventId'] as string, auth.user, req.body) });
+  } catch (err) { next(err); }
+});
+
+// EG-63: who pays the fees { feePayer: GUESTS | ORGANISER }, and what a
+// price means for the guest and the organiser under each (?priceCents=).
+router.put('/fee-payer', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    res.status(200).json({ status: 'ok', data: await ticketSalesService.setFeePayer(req.params['eventId'] as string, auth.user, req.body) });
+  } catch (err) { next(err); }
+});
+
+router.get('/price-preview', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    const data = await ticketSalesService.pricePreview(req.params['eventId'] as string, auth.user.role, auth.user.tenantId, req.query['priceCents']);
+    res.status(200).json({ status: 'ok', data });
+  } catch (err) { next(err); }
+});
+
+// EG-63: the payout statement, per paid order (sales, fees deducted and who
+// paid them, net), and the same as a CSV.
+router.get('/statement', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    res.set('Cache-Control', 'no-store');
+    const data = await ticketStatementService.statement(req.params['eventId'] as string, auth.user.role, auth.user.tenantId, req.query as Record<string, unknown>);
+    res.status(200).json({ status: 'ok', data });
+  } catch (err) { next(err); }
+});
+
+router.get('/statement/export', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    const { csv, filename } = await ticketStatementService.exportCsv(req.params['eventId'] as string, auth.user.role, auth.user.tenantId);
+    res.set('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.status(200).send(csv);
   } catch (err) { next(err); }
 });
 

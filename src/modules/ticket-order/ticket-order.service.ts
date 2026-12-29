@@ -17,7 +17,7 @@ import { lastDayEndsAt } from '../ticket/ticket-validation.util.js';
 import { assertOrderDaysHaveRoom, lockOrderDays, type AdmittingLine } from '../ticket/ticket-day-capacity.util.js';
 import { paymentAccountRepository } from '../payment-account/payment-account.repository.js';
 import { paymentLedgerService } from '../payment-ledger/payment-ledger.service.js';
-import { calculateTicketOrderFees } from '../ticket-sales/ticket-fee-calculator.js';
+import { coversFees, priceTicketOrder } from '../ticket-sales/ticket-fee-calculator.js';
 import { getTicketFeeConfig } from '../../shared/payments/payments.config.js';
 import { resolveEventPlan } from '../subscription-tier-config/effective-plan.util.js';
 import { TERMS_VERSION } from '../terms/terms.service.js';
@@ -27,8 +27,9 @@ import { ticketOrderRepository, type OrderRow } from './ticket-order.repository.
 import { toOrderView, publicShareTokenOf, type EventForView } from './ticket-order-view.js';
 import { ticketOrderConfirmService } from './ticket-order-confirm.service.js';
 import { ticketingControlsFor } from '../ticketing-control/ticketing-control.service.js';
-import { FEES_REFUNDABLE } from '../ticketing-terms/ticketing-terms.config.js';
+import { FEES_REFUNDABLE, checkoutNotice } from '../ticketing-terms/ticketing-terms.config.js';
 import { allInPriceOf } from './ticket-order-view.js';
+import { paystackChargeOf } from './ticket-order-money.util.js';
 import { newPolicyRef, normalisePolicyRef } from './policy-ref.util.js';
 import {
   type QuoteInput,
@@ -69,8 +70,9 @@ import {
 //      confirmation), the fee calculator's breakdown for the whole order, the
 //      live payout subaccount, the Terms version.
 //   5. Paystack is initialised: our reference, metadata { orderId, kind },
-//      split at source (subaccount, transaction_charge = e-velope's charge,
-//      bearer account), channels that can't cost more than a local card.
+//      split at source (subaccount, transaction_charge = e-velope's charge;
+//      bearer account, or subaccount when the organiser pays the fees:
+//      EG-63, snapshotted on the order like the rate), channels that can't cost more than a local card.
 //  Nothing is ever "paid" here: only the webhook or a verify confirms.
 //
 //  Ticket 9, Round B: a super admin's pause on the organisation refuses
@@ -237,11 +239,19 @@ const checkTypes = (items: { ticketTypeId: string; quantity: number }[], types: 
   }
 };
 
-// The whole cart through the one calculator at the event's rate now: what
-// checkout will charge (and what /quote shows).
+const paymentsUnavailable = (): HttpError =>
+  new HttpError(409, "This event can't take payments right now. Please try again later.", CODES.PAYMENTS_UNAVAILABLE);
+
+// The whole cart through the one calculator, at the event's rate and with
+// the event's choice of who pays the fees now: what checkout will charge
+// (and what /quote shows).
 const priceCart = async (event: SellingEvent, tenant: NonNullable<Awaited<ReturnType<typeof paymentAccountRepository.findStatusByTenantId>>>, subtotal: number, now: Date) => {
   const plan = await resolveEventPlan(tenant, event, now);
-  return calculateTicketOrderFees({ unitPriceCents: subtotal, quantity: 1 }, getTicketFeeConfig(plan.ticketCommissionBps));
+  const fees = priceTicketOrder({ unitPriceCents: subtotal, quantity: 1, feePayer: event.ticketFeePayer }, getTicketFeeConfig(plan.ticketCommissionBps));
+  // The organiser pays the fees and they would use up the price (a rate or
+  // fee raised since the type was put on sale): Paystack would refuse it.
+  if (!coversFees(fees)) throw paymentsUnavailable();
+  return fees;
 };
 
 
@@ -264,8 +274,11 @@ const initialise = async (order: OrderRow, reference: string): Promise<{ ok: tru
       callbackUrl,
       channels: ticketChannels(),
       subaccount: order.subaccountCode,
-      transactionChargeCents: order.transactionChargeCents,
-      bearer: 'account',
+      transactionChargeCents: paystackChargeOf(order),
+      // Who pays Paystack's own fee: e-velope out of its charge, or the
+      // organiser's subaccount (EG-63). The order's choice, so a retry
+      // after the event's setting changed keeps it.
+      bearer: order.feePayer === 'ORGANISER' ? 'subaccount' : 'account',
       metadata: { orderId: order.id, kind: 'TICKET_ORDER', cancel_action: checkoutCancelUrl(callbackUrl, reference) },
     });
     return { ok: true, url: result.authorizationUrl };
@@ -320,7 +333,7 @@ export const ticketOrderService = {
     // plan (a paid event keeps selling after a downgrade).
     const tenant = await paymentAccountRepository.findStatusByTenantId(event.tenantId);
     if (!tenant?.paystackSubaccountCode || tenant.paystackSubaccountStatus !== 'ACTIVE') {
-      throw new HttpError(409, "This event can't take payments right now. Please try again later.", CODES.PAYMENTS_UNAVAILABLE);
+      throw paymentsUnavailable();
     }
     const subaccountCode = tenant.paystackSubaccountCode;
 
@@ -385,6 +398,9 @@ export const ticketOrderService = {
           processingFeeCents: fees.processingFeeCents,
           totalCents: fees.totalCents,
           transactionChargeCents: fees.transactionChargeCents,
+          feePayer: fees.feePayer,
+          bookingFeeCents: fees.bookingFeeCents,
+          organiserNetCents: fees.organiserNetCents,
           subaccountCode,
           termsVersion: TERMS_VERSION,
           // What the buyer was shown (Ticket 9, Round B), kept as it stood.
@@ -453,7 +469,7 @@ export const ticketOrderService = {
     checkTypes(items, types, now);
     const tenant = await paymentAccountRepository.findStatusByTenantId(event.tenantId);
     if (!tenant?.paystackSubaccountCode || tenant.paystackSubaccountStatus !== 'ACTIVE') {
-      throw new HttpError(409, "This event can't take payments right now. Please try again later.", CODES.PAYMENTS_UNAVAILABLE);
+      throw paymentsUnavailable();
     }
     const lines = items.map((item) => ({ item, type: types.find((t) => t.id === item.ticketTypeId)! }));
     const fees = await priceCart(event, tenant, lines.reduce((sum, l) => sum + l.type.priceCents * l.item.quantity, 0), now);
@@ -463,12 +479,13 @@ export const ticketOrderService = {
         typeName: type.name,
         quantity: item.quantity,
         unitPriceCents: type.priceCents,
-        allInUnitPriceCents: allInPriceOf(type.priceCents, fees.commissionBps),
+        allInUnitPriceCents: allInPriceOf(type.priceCents, fees.commissionBps, fees.feePayer),
       })),
-      amounts: { subtotalCents: fees.subtotalCents, commissionBps: fees.commissionBps, feesCents: fees.totalCents - fees.subtotalCents, totalCents: fees.totalCents, currency: 'ZAR' },
+      amounts: { subtotalCents: fees.subtotalCents, commissionBps: fees.feePayer === 'GUESTS' ? fees.commissionBps : 0, feesCents: fees.bookingFeeCents, totalCents: fees.totalCents, currency: 'ZAR' },
       seller: { name: tenant.name },
       refundPolicy: event.ticketRefundPolicy,
       feesRefundable: FEES_REFUNDABLE,
+      checkoutNotice: checkoutNotice(tenant.name, fees.feePayer, fees.bookingFeeCents),
     };
   },
 

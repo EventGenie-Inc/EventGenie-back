@@ -15,8 +15,11 @@ export const formatRand = (cents: number | null | undefined, currency = 'ZAR'): 
 // allowance). A fee that only eats into the commission (an international
 // card: 3.1% + R1) still leaves e-velope money: a fee difference, recorded
 // and totalled daily, never NEGATIVE_NET. Used by the webhook's confirmation
-// and the daily reconciliation.
-export const isTicketLoss = (actualFeeCents: number, transactionChargeCents: number): boolean => actualFeeCents > transactionChargeCents;
+// and the daily reconciliation. With the organiser paying the fees (EG-63),
+// Paystack's fee never touches e-velope's charge, so it is never a loss; a
+// ledger row from before EG-63 says nothing, and the guests paid.
+export const isTicketLoss = (actualFeeCents: number, transactionChargeCents: number, feePayer: unknown): boolean =>
+  feePayer !== 'ORGANISER' && actualFeeCents > transactionChargeCents;
 
 export type PaymentProduct = 'SUBSCRIPTION' | 'EVENT_PASS' | 'SMS_BUNDLE' | 'TICKET' | 'CREDITS' | 'ONCE_OFF' | 'CUSTOM_PLAN';
 

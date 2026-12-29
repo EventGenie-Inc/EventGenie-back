@@ -1,9 +1,11 @@
 import { buildPassPayload } from '../check-in-pass/check-in-pass-token.util.js';
+import { type TicketFeePayer } from '@prisma/client';
+import { orderMoney } from './ticket-order-money.util.js';
 import { type OrderRow } from './ticket-order.repository.js';
 import { type OrderDayView, type OrderTicketView, type OrderView } from './ticket-order.types.js';
-import { calculateTicketOrderFees } from '../ticket-sales/ticket-fee-calculator.js';
+import { priceTicketOrder } from '../ticket-sales/ticket-fee-calculator.js';
 import { getTicketFeeConfig } from '../../shared/payments/payments.config.js';
-import { FEES_REFUNDABLE } from '../ticketing-terms/ticketing-terms.config.js';
+import { FEES_REFUNDABLE, checkoutNotice } from '../ticketing-terms/ticketing-terms.config.js';
 
 // ─────────────────────────────────────────
 //  WHAT A BUYER SEES OF THEIR ORDER (no sign-in: the order token)
@@ -110,13 +112,16 @@ const dayView = (d: EventForView['eventDays'][number], withLink: boolean): Order
 
 // What one ticket at this price costs alone, fees included: exactly what an
 // order of that one ticket is charged (the one calculator, the same rate).
-export const allInPriceOf = (unitPriceCents: number, commissionBps: number): number =>
-  calculateTicketOrderFees({ unitPriceCents, quantity: 1 }, getTicketFeeConfig(commissionBps)).totalCents;
+export const allInPriceOf = (unitPriceCents: number, commissionBps: number, feePayer: TicketFeePayer): number =>
+  priceTicketOrder({ unitPriceCents, quantity: 1, feePayer }, getTicketFeeConfig(commissionBps)).totalCents;
 
 export const toOrderView = (order: OrderRow, event: EventForView, now: Date = new Date()): OrderView => {
   const confirmed = orderHasTickets(order);
   const latest = order.payments[order.payments.length - 1] ?? null;
   const holding = order.status === 'PENDING' && order.holdReleasedAt === null && order.holdExpiresAt > now;
+  const guestsPay = order.feePayer === 'GUESTS';
+  const sellerName = order.sellerName ?? event.sellerName ?? null;
+  const bookingFeeCents = orderMoney(order).bookingFeeCents;
   const tickets: OrderTicketView[] = confirmed ? toTicketViews(order, event) : [];
   return {
     orderId: order.id,
@@ -130,20 +135,23 @@ export const toOrderView = (order: OrderRow, event: EventForView, now: Date = ne
       unitPriceCents: i.unitPriceCents,
       // One ticket of this type alone, all in, at the order's own rate: the
       // public page's allInPriceCents (Ticket 9, Round B).
-      allInUnitPriceCents: allInPriceOf(i.unitPriceCents, order.commissionBps),
+      allInUnitPriceCents: allInPriceOf(i.unitPriceCents, order.commissionBps, order.feePayer),
     })),
     // Ticket 9, Round B: the seller of record and the policy, as the buyer
     // was shown them at checkout; e-velope's fees are never refunded.
-    seller: { name: order.sellerName ?? event.sellerName ?? null },
+    seller: { name: sellerName },
     refundPolicy: order.refundPolicyText,
     feesRefundable: FEES_REFUNDABLE,
+    checkoutNotice: sellerName ? checkoutNotice(sellerName, order.feePayer, bookingFeeCents) : null,
     amounts: {
       subtotalCents: order.subtotalCents,
-      commissionBps: order.commissionBps,
-      commissionCents: order.commissionCents,
-      platformFixedFeeCents: order.platformFixedFeeCents,
-      processingFeeCents: order.processingFeeCents,
-      feesCents: order.transactionChargeCents,
+      // The fees as the buyer paid them. With the organiser paying (EG-63)
+      // there are none: every one is 0 and the total is the tickets' price.
+      commissionBps: guestsPay ? order.commissionBps : 0,
+      commissionCents: guestsPay ? order.commissionCents : 0,
+      platformFixedFeeCents: guestsPay ? order.platformFixedFeeCents : 0,
+      processingFeeCents: guestsPay ? order.processingFeeCents : 0,
+      feesCents: bookingFeeCents,
       totalCents: order.totalCents,
       currency: order.currency,
     },

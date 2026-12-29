@@ -72,6 +72,7 @@ describe('switching on refuses without each requirement', () => {
         payoutAccountActive: true,
         activeTicketType: true,
         everyTypeHasQuantity: true,
+        everyPriceCoversFees: true,
         registrationApprovalOff: true,
         withinGuestCeiling: true,
         // Ticket 9, Round B (the fixtures meet them).
@@ -82,10 +83,11 @@ describe('switching on refuses without each requirement', () => {
       planMessage: null,
       // The plan's ticket commission (Round A2): 200 on every plan at release.
       ticketCommissionBps: 200,
+      feePayer: 'GUESTS',
       // Ticket 9, Round B.
       refundPolicy: expect.objectContaining({ text: expect.any(String), minLength: 30, maxLength: 2000 }),
       hostingConfirmation: expect.objectContaining({ version: expect.any(String) }),
-      hostingConfirmationText: { version: expect.any(String), text: expect.any(String) },
+      hostingConfirmationText: { version: expect.any(String), intro: expect.any(String), text: expect.any(String) },
       ticketingTermsVersion: expect.any(String),
       platformControls: { salesPaused: false, newPaidSalesBlocked: false },
     });

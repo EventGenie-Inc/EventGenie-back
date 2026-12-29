@@ -50,6 +50,7 @@ separate clean-up.)
 
 Newest first:
 
+- 2026-12-29 · `2026-12-29-1406-eg-63-who-pays-fees.md` · EG-63, ticket sales, Round 1 (backend, `feat/eg-63-who-pays-fees`): who pays the fees, per event: guests (the default, as before) or the organiser (the guest pays the ticket price; commission and Paystack's fee come out of the payout, `bearer: 'subaccount'`); stored on each order, a price preview, a payout statement with CSV; MashWare's draft Ticketing Terms live (`2026-12-29-draft`, `docs/legal/`) with the buyers' notices · Done
 - 2026-12-29 · `2026-12-29-1214-eg-87-dashboard-frontend.md` · EG-87, organisation dashboard, Round 2 (frontend, `feat/eg-87-dashboard-frontend`, on the backend's Round 1): the dashboard reads `GET /api/dashboard/summary` alone (no more `GET /api/events`) and shows a card per section it holds, in order Events (status counts, the next three linked, "See all events"), Guests ("Expected" = total less the invited who said no, with invited, registered and ticket holders; the invitations' answers as a bar; check-ins), Activities and to-dos (overdue in the warning style), Vendors, Team (by role and state, seats as a meter, none without a limit), Credits (SMS processing, unlimited, monthly allowances; `/credits` with payments on, else Subscription's Credits with custom plans on, else no link) and Finances (this month, in rands); a missing section is no card, never zeros; a new organisation sees prompts with buttons only for what the person may do; vendor admins stay on their portal (ticket 23), their sections covered at component level; no route or menu change; Subscription scrolls to its Credits section on `/subscription#credits` once both its loads are done; the finances CSV keeps the backend's `e-velope-finances-<range>.csv` name (rename removed); real run against a local backend checked every card, link and width · Done (merged into dev)
 - 2026-12-29 · `2026-12-29-1010-eg-87-dashboard-summary.md` · EG-87, organisation dashboard, Round 1 (backend, `feat/eg-87-dashboard-summary`): `GET /api/dashboard/summary`, the organisation's numbers in one answer (events, guests, vendors, team, credits, activities, finances), each role getting only its sections and the rest absent, not zero; guests are the invited, the registered and ticket holders, each counted once; a fixed number of queries however many events, the numbers kept 60 seconds per user; the finances export named `e-velope-finances-<range>.csv`. One additive migration (an index on `Invite.eventId`) · Done (committed and merged into `dev`)
 - 2026-12-29 · `2026-12-29-0947-eg-84-polish.md` · EG-84, activities, Round 6 (frontend, `feat/eg-84-polish`): "Money" is "Finances" everywhere users see it (`/finances`, `/money` redirects keeping its query string; CSV `e-velope-finances-<range>.csv`), "My to-dos" is "To-dos" (still `/todos`); an activity's page is tabs at their own addresses (Overview, "To-do list (n)", Budget only with `canSeeMoney`), linked from To-dos, the Calendar's to-do badges and Finances to the matching tab; the super admin areas' tab strip extracted into the shared `TabStrip`, the areas unchanged · Done (merged into dev)
@@ -203,6 +204,8 @@ rule here wins; its changelog has the detail.
 - The backend repo is the source of truth for `STEERING.md` and `docs/changelog/`: a changelog file written in the frontend is copied into the backend's `docs/changelog/` with its index line added there, then both repos' copies are checked identical with `cmp` and SHA-256. (`2026-12-06-1850-ticket-9-frontend.md`)
 - e-velope's ticket commission is a plan setting, `ticketCommissionBps` (basis points, 0 to 1000, 422 `TICKET_COMMISSION_OUT_OF_RANGE`), on standard tiers, Event Pass tiers and custom tiers (null there: the base plan's); nothing reads `PLATFORM_COMMISSION_PERCENT`. (`2026-12-06-1443-ticket-9-round-a2.md`)
 - An event's commission rate comes from `resolveEventPlan` when checkout starts (the lowest rate among the plans that apply: the tenant's plan or custom tier, an active Event Pass, a grant) and is stored on the order (`TicketOrder.commissionBps`); nothing after checkout re-prices an order. (`2026-12-06-1443-ticket-9-round-a2.md`)
+- Who pays the ticket fees (`Event.ticketFeePayer`, `GUESTS` or `ORGANISER`) is read from the event only when an order starts; after that everything reads the order's own `feePayer`. Ticket prices come only from `priceTicketOrder`, and an order's money only from `orderMoney` (`TicketOrder.transactionChargeCents` is 0 when the organiser pays: use `paystackChargeOf`). (`2026-12-29-1406-eg-63-who-pays-fees.md`)
+- The Ticketing Terms and buyers' notices are published from `docs/legal/ticketing-terms-<version>.md` (the source of record; old versions are kept), copied word for word into `ticketing-terms.config.ts` with a new version; a test holds the two together. How: `2026-12-29-1406-eg-63-who-pays-fees.md`, "To publish the lawyer's version later".
 - A ticket type with no quantity is never sold: checkout refuses it, the public page leaves it out, and sales can't be switched on or resumed while one is on sale (422 `TICKET_SALES_TYPE_QUANTITY_REQUIRED`). (`2026-12-06-1100-ticket-9-round-a.md`)
 - Every check of the 5,000 cap on ticket quantities runs under the event's row lock, the full update's inside its write. (`2026-12-06-1100-ticket-9-round-a.md`)
 - An email has one button; any other link is a plain `link` block below it. (`2026-12-06-1100-ticket-9-round-a.md`)
@@ -4571,8 +4574,8 @@ GET /api/events/:eventId/ticket-sales → TicketSalesView
 PUT /api/events/:eventId/ticket-sales { enabled?: boolean, paused?: boolean } → TicketSalesView
 TicketSalesView = { enabled, paused, ticketsSold, canEnable, canDisable,
   requirements: { publicEvent, planAllowsTicketSales, payoutAccountActive,
-                  activeTicketType, registrationApprovalOff },
-  planMessage: string | null }
+                  activeTicketType, registrationApprovalOff, everyPriceCoversFees },
+  planMessage: string | null, feePayer: 'GUESTS'|'ORGANISER' }
 ```
 
 `planMessage` is the plan's refusal, word for word what a refused Start
@@ -4774,7 +4777,8 @@ the door list and a scan's `detail`.
   organisation's live payout subaccount and the Terms version accepted.
 - **Paystack**: our reference (`tko_…`), `metadata { orderId, kind:
   'TICKET_ORDER', cancel_action }`, `subaccount` = the snapshot's,
-  `transaction_charge` = e-velope's charge, `bearer: 'account'`, callback
+  `transaction_charge` = e-velope's charge, `bearer: 'account'`
+  (`'subaccount'` when the organiser pays the fees, below), callback
   `<frontend>/tickets/checkout/callback`. **Channels** `card`, `eft`,
   `capitec_pay` (`PAYSTACK_TICKET_CHANNELS` overrides): those whose fee
   never exceeds the local card fee the price is grossed up for (EFT and
@@ -4922,6 +4926,48 @@ cancel. A chargeback opened: the order `UNDER_REVIEW` (`DISPUTE`), the
 tickets stay valid; lost: as a full refund (`REVERSED`); won: back to PAID.
 Each tells the organisation's admins (responsible for chargebacks under the
 Terms). e-velope's commission is never returned.
+
+**Who pays the fees** (EG-63; `Event.ticketFeePayer`, per event, no split).
+`GUESTS`, the default, is everything described above. `ORGANISER`: the guest
+pays exactly the ticket price, and e-velope's commission and Paystack's fee
+come out of the organiser's payout. A R200 ticket at 2%: the guest pays
+R212.24 and the organiser gets R200.00, or the guest pays R200.00 and the
+organiser gets R188.18 (R4.00 and R7.82 deducted).
+
+```
+PUT …/ticket-sales/fee-payer { feePayer: 'GUESTS'|'ORGANISER' } → TicketSalesView
+GET …/ticket-sales/price-preview?priceCents= → { priceCents, currency, ticketCommissionBps, feePayer,
+      options: { GUESTS, ORGANISER: { guestPaysCents, bookingFeeCents, commissionCents,
+      platformFixedFeeCents, processingFeeCents, feesDeductedCents, organiserNetCents, coversFees } } }
+GET …/ticket-sales/statement[?page&pageSize] → { page, pageSize, total, totals, items }
+GET …/ticket-sales/statement/export → <event>-ticket-statement.csv
+```
+
+- **A change applies only to orders started after it.** The order stores its
+  own `feePayer`, `bookingFeeCents` and `organiserNetCents`; retries and
+  confirmation use those. Changing it is audited (`TICKET_FEE_PAYER_CHANGED`).
+- **Paystack** is sent `transaction_charge` = the commission (plus the fixed
+  fee) and `bearer: 'subaccount'`, so it takes its own fee from the
+  organiser's share. That fee is never e-velope's loss: no `NEGATIVE_NET`,
+  and not in the day's fee differences.
+- **Buyers see no fee** (every fee 0, the all-in price the ticket price) and
+  are never told about the deduction.
+- **A price that can't cover the fees** while the organiser pays is 422
+  `TICKET_SALES_PRICE_BELOW_FEES` (`details.ticketTypes`): on the change, on
+  switching on or resuming, and on saving a type of a selling event.
+- **The payout statement**: each paid order's sales, fees deducted, who paid
+  them and the net, with Paystack's real fee once known. An order refunded or
+  charged back through Paystack has no net and is in no total. It is worked
+  out from the orders; it isn't Paystack's settlement report.
+
+**The Ticketing Terms and the buyers' notices** (`ticketing-terms.config.ts`,
+its words from `docs/legal/`): `GET /api/ticketing-terms` (signed in) has the
+version, the text, the declarations, the hosting confirmation and the notices
+as templates (`buyerNotices`). The quote and every order view have
+`checkoutNotice`, chosen by who pays the fees and filled in; its
+"[View the refund policy]" is the page's link. The confirmation email and each
+ticket's footer have the ticket notice. A new version must be accepted before
+sales are switched on for another event; old acceptances keep their version.
 
 **The invitation purchase path is retired**: `POST /api/rsvp/ticket-quote`,
 an RSVP submit with a `ticketId`, `/api/rsvp/ticket-purchase/retry` and

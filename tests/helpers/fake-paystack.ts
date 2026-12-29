@@ -214,8 +214,9 @@ export const fakePaystack = {
         subaccount: { subaccount_code: tx.subaccount },
         fees_split: {
           paystack: tx.fees ?? fakePaystackFee(tx.amount),
-          integration: (tx.transaction_charge ?? 0) - (tx.fees ?? fakePaystackFee(tx.amount)),
-          subaccount: tx.amount - (tx.transaction_charge ?? 0),
+          // bearer "subaccount" (EG-63): the subaccount pays Paystack's fee.
+          integration: (tx.transaction_charge ?? 0) - (tx.bearer === 'subaccount' ? 0 : (tx.fees ?? fakePaystackFee(tx.amount))),
+          subaccount: tx.amount - (tx.transaction_charge ?? 0) - (tx.bearer === 'subaccount' ? (tx.fees ?? fakePaystackFee(tx.amount)) : 0),
           params: { bearer: tx.bearer ?? 'account', transaction_charge: String(tx.transaction_charge ?? 0), percentage_charge: '0' },
         },
       }),

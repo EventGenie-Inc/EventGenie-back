@@ -13,7 +13,7 @@ import { buyerGuestService } from './buyer-guest.service.js';
 import { buildInviteRsvpLink } from '../invite/invite-message.util.js';
 import { buildTicketsPdf } from './ticket-pdf.util.js';
 import { refundPolicyLink } from './policy-ref.util.js';
-import { soldByLine } from '../ticketing-terms/ticketing-terms.config.js';
+import { TICKET_NOTICE_LINK, ticketNotice } from '../ticketing-terms/ticketing-terms.config.js';
 
 
 // The seller of record: the order's own copy, else the organisation's name
@@ -168,7 +168,7 @@ export const ticketOrderEmails = {
           // The seller of record (Ticket 9, Round B): the organiser sells,
           // e-velope provides the ticketing; the policy the order was sold
           // under is one link away.
-          { kind: 'paragraph', text: soldByLine(sellerName) },
+          { kind: 'paragraph', text: ticketNotice(sellerName) },
           // The buyer is a guest of the event (Ticket 9, Round A): their
           // guest page has the event, its programme, announcements, the
           // Memory Hub and their tickets. One button, to it; the order page
@@ -181,7 +181,7 @@ export const ticketOrderEmails = {
                 { kind: 'link' as const, label: 'View your order', href: orderLink(order.id) },
               ]
             : [{ kind: 'button' as const, label: 'View your order', href: orderLink(order.id) }]),
-          ...(policyUrl ? [{ kind: 'link' as const, label: 'Refund and cancellation policy', href: policyUrl }] : []),
+          ...(policyUrl ? [{ kind: 'link' as const, label: TICKET_NOTICE_LINK, href: policyUrl }] : []),
         ],
         reason: 'You received this because you bought tickets with this email address.',
       });
