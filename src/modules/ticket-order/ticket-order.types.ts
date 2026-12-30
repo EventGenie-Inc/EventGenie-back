@@ -153,8 +153,11 @@ export interface OrderView {
   // seconds. READY: POST /tickets-pdf downloads them. Null: no valid ticket.
   ticketsPdf: TicketsPdfState;
   // EG-80. Paid after its hold had run out, its tickets sold out meanwhile:
-  // no tickets, a refund due (e-velope's team has been told).
+  // no tickets, a refund due from the organiser.
   refundDue: boolean;
+  // Round 2c. Once the organiser has recorded that refund (status REFUNDED,
+  // refundDue false): its amount, day (YYYY-MM-DD) and the words to show.
+  organiserRefund: { amountCents: number; refundedOn: string; message: string } | null;
 }
 
 export type TicketsPdfState = 'PREPARING' | 'READY' | null;

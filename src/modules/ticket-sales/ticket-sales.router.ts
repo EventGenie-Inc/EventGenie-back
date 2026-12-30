@@ -132,4 +132,16 @@ router.post('/orders/:orderId/cancel', async (req: Request, res: Response, next:
   } catch (err) { next(err); }
 });
 
+// EG-80: "I've refunded the buyer", for a payment that came after its tickets
+// had sold out (refundDue): { refundedOn, note }. No money moves.
+router.post('/orders/:orderId/refunded', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    const data = await ticketSalesOrdersService.markRefunded(
+      req.params['eventId'] as string, req.params['orderId'] as string, auth.user.id, auth.user.role, auth.user.tenantId, req.body
+    );
+    res.status(200).json({ status: 'ok', data });
+  } catch (err) { next(err); }
+});
+
 export default router;

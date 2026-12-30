@@ -9,7 +9,8 @@ import { ticketOrderRepository } from '../ticket-order/ticket-order.repository.j
 import { ticketOrderConfirmService } from '../ticket-order/ticket-order-confirm.service.js';
 import { orderMoney } from '../ticket-order/ticket-order-money.util.js';
 import { ticketOrderEmails } from '../ticket-order/ticket-order-emails.js';
-import { namedTicket, ticketLabel } from '../ticket-order/ticket-order-view.js';
+import { formatSaLocal } from '../reminder-schedule/reminder-schedule-time.util.js';
+import { isRefundDue, namedTicket, ticketLabel } from '../ticket-order/ticket-order-view.js';
 import { ticketSalesCounts } from '../ticket/ticket-sales-count.util.js';
 import { countDayBreakdown, dayPlacesLeft } from '../event-day/day-capacity.util.js';
 import { PAYMENT_TRANSACTION_OPTIONS } from '../payment-webhook/payment-context.util.js';
@@ -35,6 +36,11 @@ import { PAYMENT_TRANSACTION_OPTIONS } from '../payment-webhook/payment-context.
 //  note are kept on one TicketRefundRecord for the cancel (never counted
 //  once per ticket). GET …/refunds lists those records; …/refunds/export is
 //  the same as a spreadsheet. Still no money moves through e-velope.
+//
+//  EG-80, Round 2c: an order paid after its tickets had sold out has no
+//  tickets to cancel, so its refund is recorded on the order itself
+//  (orders/:orderId/refunded): the day and a note, both required. The same
+//  TicketRefundRecord, for the whole amount, with no tickets on it.
 // ─────────────────────────────────────────
 
 export const TICKET_CANCEL_CODES = {
@@ -43,6 +49,9 @@ export const TICKET_CANCEL_CODES = {
   ORDER_NOT_FOUND: 'TICKET_ORDER_NOT_FOUND',
   INVALID: 'TICKET_CANCEL_REQUEST_INVALID',
   REFUND_INVALID: 'TICKET_CANCEL_REFUND_INVALID',
+  REFUND_NOTE_REQUIRED: 'TICKET_REFUND_NOTE_REQUIRED',
+  REFUND_DATE_REQUIRED: 'TICKET_REFUND_DATE_REQUIRED',
+  REFUND_NOT_DUE: 'TICKET_REFUND_NOT_DUE',
 } as const;
 
 // In exports.
@@ -91,6 +100,9 @@ const organiserSideOf = (o: Parameters<typeof orderMoney>[0]) => {
   const { feePayer, commissionCents, processingFeeCents, feesDeductedCents, netCents, estimated } = orderMoney(o);
   return { feePayer, commissionCents, processingFeeCents, feesDeductedCents, organiserNetCents: netCents, estimated };
 };
+
+const isoDay = (d: Date): string => d.toISOString().slice(0, 10);
+const saDay = (at: Date): string => formatSaLocal(at).slice(0, 10);
 
 const refundRecordsOf = (eventId: string) =>
   prisma.ticketRefundRecord.findMany({
@@ -232,6 +244,11 @@ export const ticketSalesOrdersService = {
         amounts: { subtotalCents: o.subtotalCents, feesCents: orderMoney(o).bookingFeeCents, totalCents: o.totalCents, currency: o.currency, ...organiserSideOf(o) },
         createdAt: o.createdAt,
         paidAt: o.paidAt,
+        // EG-80: paid after its tickets had sold out. refundDue: the
+        // organiser still has to refund it (orders/:orderId/refunded).
+        soldOutPaidAt: o.soldOutPaidAt,
+        refundDue: isRefundDue(o),
+        organiserRefundedOn: o.organiserRefundedOn ? isoDay(o.organiserRefundedOn) : null,
         tickets: o.tickets.map((t) => ({
           id: t.id,
           number: t.number,
@@ -329,6 +346,60 @@ export const ticketSalesOrdersService = {
 
     const emailSent = await ticketOrderEmails.cancelled(orderId, outcome.voided, reason, outcome.record ? { amountCents: outcome.record.amountCents } : null);
     return { orderId, cancelled, reasonCode, refundRecordId: outcome.record?.id ?? null, emailSent };
+  },
+
+  // { refundedOn: 'YYYY-MM-DD', note }: the organiser refunded a payment that
+  // came after its tickets had sold out. Asked again (a double click, a
+  // colleague): the first record stands and is returned, nothing is written.
+  markRefunded: async (eventId: string, orderId: string, userId: string, role: PlatformRole, tenantId: string | null, body: unknown) => {
+    const event = await eventService.getScoped(eventId, role, tenantId);
+    if (!body || typeof body !== 'object') throw new HttpError(400, 'The request body must be an object.', TICKET_CANCEL_CODES.INVALID);
+    const { refundedOn: rawOn, note: rawNote } = body as { refundedOn?: unknown; note?: unknown };
+    const { refundedOn, methodNote } = parseRefund({ refundedOn: rawOn, methodNote: rawNote }, new Date());
+    if (!methodNote) throw new HttpError(422, 'Add a note about the refund, such as the EFT reference.', TICKET_CANCEL_CODES.REFUND_NOTE_REQUIRED);
+    if (!refundedOn) throw new HttpError(422, 'Give the date you refunded the buyer.', TICKET_CANCEL_CODES.REFUND_DATE_REQUIRED);
+
+    return prisma.$transaction(async (tx) => {
+      const found = await tx.ticketOrder.findFirst({ where: { id: orderId, eventId }, select: { id: true } });
+      if (!found) throw new HttpError(404, 'Order not found', TICKET_CANCEL_CODES.ORDER_NOT_FOUND);
+      await ticketOrderRepository.lock(tx, orderId);
+      const order = await tx.ticketOrder.findUniqueOrThrow({ where: { id: orderId } });
+      const answer = (r: { id: string; amountCents: number | null; refundedOn: Date | null; methodNote: string | null; recordedByUserId: string; createdAt: Date }, alreadyRecorded: boolean) => ({
+        orderId,
+        status: 'REFUNDED' as const,
+        refundDue: false,
+        refundRecordId: r.id,
+        amountCents: r.amountCents,
+        refundedOn: r.refundedOn ? isoDay(r.refundedOn) : null,
+        note: r.methodNote,
+        recordedByUserId: r.recordedByUserId,
+        recordedAt: r.createdAt,
+        alreadyRecorded,
+      });
+      if (order.status === 'REFUNDED' && order.organiserRefundedOn) {
+        return answer(await tx.ticketRefundRecord.findFirstOrThrow({ where: { orderId }, orderBy: { createdAt: 'desc' } }), true);
+      }
+      if (!isRefundDue(order)) throw new HttpError(409, 'No refund is due on this order.', TICKET_CANCEL_CODES.REFUND_NOT_DUE);
+      if (isoDay(refundedOn) > saDay(new Date())) throw new HttpError(422, "The refund date can't be in the future.", TICKET_CANCEL_CODES.REFUND_INVALID);
+      if (order.soldOutPaidAt && isoDay(refundedOn) < saDay(order.soldOutPaidAt)) {
+        throw new HttpError(422, "The refund date can't be before the buyer paid.", TICKET_CANCEL_CODES.REFUND_INVALID);
+      }
+      const record = await tx.ticketRefundRecord.create({
+        data: { orderId, eventId, amountCents: order.totalCents, refundedOn, methodNote, reason: DEFAULT_REFUND_REASON, recordedByUserId: userId },
+      });
+      // reviewReason goes with UNDER_REVIEW; soldOutPaidAt still says why.
+      await tx.ticketOrder.update({ where: { id: orderId }, data: { status: 'REFUNDED', reviewReason: null, organiserRefundedOn: refundedOn } });
+      await adminAuditService.record(
+        {
+          actorUserId: userId,
+          tenantId: event.tenantId,
+          action: ADMIN_AUDIT_ACTIONS.TICKET_ORDER_REFUND_RECORDED,
+          details: { eventId, orderId, refundRecordId: record.id, amountCents: order.totalCents, refundedOn: isoDay(refundedOn), note: methodNote },
+        },
+        tx
+      );
+      return answer(record, false);
+    }, PAYMENT_TRANSACTION_OPTIONS);
   },
 
   // GET …/refunds: the refunds this event's organiser recorded, newest first.

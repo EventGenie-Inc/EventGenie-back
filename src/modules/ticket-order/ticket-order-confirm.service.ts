@@ -255,9 +255,10 @@ export const ticketOrderConfirmService = {
         where: { id: order.id },
         data: {
           status: 'UNDER_REVIEW',
-          // No paidAt: the organiser's statement lists what they were paid
-          // for, and this goes back to the buyer.
+          // No paidAt: nothing was sold. The payout statement lists it from
+          // soldOutPaidAt, since Paystack did pay the organiser.
           reviewReason: SOLD_OUT,
+          soldOutPaidAt: occurredAt ?? new Date(),
           paidReference: reference,
           paystackTransactionId: transactionId,
           actualFeeCents: feesOf(data),
@@ -453,7 +454,9 @@ export const ticketOrderConfirmService = {
 
   // A full refund or a lost chargeback (payment-adjustment.service.ts): every
   // ticket still VALID is voided (its QR stops working, its place is freed),
-  // and the order is REFUNDED or REVERSED. Idempotent.
+  // and the order is REFUNDED or REVERSED. Idempotent. An order the organiser
+  // had recorded as refunded themselves (EG-80) is still taken back: until
+  // now Paystack had paid them for it.
   takeBackWithinTransaction: async (
     ctx: WebhookContext,
     orderId: string,
@@ -462,11 +465,11 @@ export const ticketOrderConfirmService = {
     const { tx } = ctx;
     await ticketOrderRepository.lock(tx, orderId);
     const order = (await ticketOrderRepository.findById(orderId, tx))!;
-    if (order.status === 'REFUNDED' || order.status === 'REVERSED') return { voided: 0, alreadyTakenBack: true };
+    if ((order.status === 'REFUNDED' && !order.organiserRefundedOn) || order.status === 'REVERSED') return { voided: 0, alreadyTakenBack: true };
     const voided = await voidTickets(tx, order, status, null);
     await tx.ticketOrder.update({
       where: { id: orderId },
-      data: { status, ...(status === 'REVERSED' && { disputeStatus: 'LOST' }), reviewReason: null },
+      data: { status, organiserRefundedOn: null, ...(status === 'REVERSED' && { disputeStatus: 'LOST' }), reviewReason: null },
     });
     return { voided: voided.length, alreadyTakenBack: false };
   },

@@ -263,7 +263,8 @@ describe('the payout statement', () => {
     expect(data.total).toBe(2);
     expect(data.items[0]).toMatchObject({ orderId: guestId, feePayer: 'GUESTS', salesCents: 20_000, bookingFeeCents: 1_224, guestPaidCents: 21_224, feesDeductedCents: 0, netCents: 20_000, tickets: 1 });
     expect(data.items[1]).toMatchObject({ orderId: organiserId, feePayer: 'ORGANISER', salesCents: 20_000, bookingFeeCents: 0, guestPaidCents: 20_000, commissionCents: 400, processingFeeCents: 829, feesDeductedCents: 1_229, netCents: 18_771, estimated: false });
-    expect(data.totals).toEqual({ orders: 2, tickets: 2, salesCents: 40_000, bookingFeeCents: 1_224, guestPaidCents: 41_224, feesDeductedCents: 1_229, netCents: 38_771, takenBackOrders: 0 });
+    expect(data.totals).toEqual({ orders: 2, tickets: 2, salesCents: 40_000, bookingFeeCents: 1_224, guestPaidCents: 41_224, feesDeductedCents: 1_229, netCents: 38_771, takenBackOrders: 0,
+      paidAfterSellOut: { orders: 0, guestPaidCents: 0, netCents: 0, refundDueOrders: 0, refundDueCents: 0 }, includes: 'Includes 2 sales.' });
     // A page's totals are still the whole event's.
     const second = (await get(s.org.admin, s.ev.eventId, '/statement?page=2&pageSize=1')).body.data;
     expect(second.items.map((i: { orderId: string }) => i.orderId)).toEqual([organiserId]);

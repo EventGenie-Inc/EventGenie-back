@@ -106,6 +106,9 @@ export const ADMIN_AUDIT_ACTIONS = {
   // event, the order, each ticket and whether it had been checked in, the
   // reason). No money moved.
   TICKETS_CANCELLED: 'TICKETS_CANCELLED',
+  // EG-80: an organiser recorded that they refunded a payment that came after
+  // its tickets had sold out.
+  TICKET_ORDER_REFUND_RECORDED: 'TICKET_ORDER_REFUND_RECORDED',
   // Ticket 9, Round B (docs/changelog/2026-12-06-1529-ticket-9-round-b.md).
   // A Tenant Admin accepted a version of the Ticketing Terms (details: the
   // version, the four declarations, the IP).
