@@ -1,11 +1,15 @@
-import { type PlatformRole, type TicketOrderStatus } from '@prisma/client';
+import { Readable, type Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { Prisma, type PlatformRole, type TicketOrderStatus } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
+import { restBetweenBatches } from '../../shared/utils/send-as-written.util.js';
 import { centsToDecimalString } from '../../shared/payments/money.util.js';
 import { formatSaLocal } from '../reminder-schedule/reminder-schedule-time.util.js';
 import { eventService } from '../event/event.service.js';
 import { csvCell } from '../feedback/feedback-export.util.js';
 import { orderMoney } from '../ticket-order/ticket-order-money.util.js';
 import { isRefundDue } from '../ticket-order/ticket-order-view.js';
+import { isDuplicateRefundDue } from '../ticket-order/duplicate-payment.util.js';
 import { FEE_PAYER_LABEL } from './ticket-sales-orders.service.js';
 
 // ─────────────────────────────────────────
@@ -29,15 +33,18 @@ import { FEE_PAYER_LABEL } from './ticket-sales-orders.service.js';
 //  Paystack or lost to a chargeback is listed with its status, but has no net
 //  and is in no total: the money went back.
 //
-//  A payment that came after its tickets had sold out (EG-80, Round 2c) has a
-//  row of its own, kind PAID_AFTER_SELL_OUT: no tickets, but Paystack split
-//  it to the organiser like any other, so its amounts and fees are in the
-//  totals, which say how much of them it is. It stays there once the
+//  Two kinds of payment sold nothing, and each has a row of its own with no
+//  tickets: one that came after its tickets had sold out (EG-80, Round 2c,
+//  PAID_AFTER_SELL_OUT), and one for an order already paid for (Round 3,
+//  PAID_TWICE; the order's first payment is its own row). Paystack split them
+//  to the organiser like any other, so their amounts and fees are in the
+//  totals, which say how much of them it is. They stay there once the
 //  organiser has refunded the buyer: they paid that themselves, and the
 //  payout doesn't change.
 // ─────────────────────────────────────────
 
 const PAGE_SIZE_MAX = 200;
+const BATCH = 300;
 const TAKEN_BACK: TicketOrderStatus[] = ['REFUNDED', 'REVERSED'];
 
 const STATUS_LABEL: Partial<Record<TicketOrderStatus, string>> = {
@@ -47,82 +54,157 @@ const STATUS_LABEL: Partial<Record<TicketOrderStatus, string>> = {
   REVERSED: 'Chargeback lost',
 };
 
-const statusLabelOf = (o: { status: TicketOrderStatus; soldOutPaidAt: Date | null; organiserRefundedOn: Date | null }): string => {
-  if (o.organiserRefundedOn) return `Paid after sell-out: refunded on ${o.organiserRefundedOn.toISOString().slice(0, 10)}`;
-  if (o.soldOutPaidAt && !TAKEN_BACK.includes(o.status)) return 'Paid after sell-out: refund due';
-  return STATUS_LABEL[o.status] ?? o.status;
-};
+type Kind = 'SALE' | 'PAID_AFTER_SELL_OUT' | 'PAID_TWICE';
+const NOT_A_SALE = { PAID_AFTER_SELL_OUT: 'Paid after sell-out', PAID_TWICE: 'Paid twice' } as const;
 
-const rowsOf = async (eventId: string) => {
-  const orders = await prisma.ticketOrder.findMany({
-    // Paid: one held for a payment mismatch never was (both are null).
-    where: { eventId, OR: [{ paidAt: { not: null } }, { soldOutPaidAt: { not: null } }] },
-    orderBy: { id: 'asc' },
-    include: { items: { select: { quantity: true } } },
-  });
-  const rows = orders.map((o) => {
-    const money = orderMoney(o);
-    const soldOut = o.paidAt === null;
-    const counted = !TAKEN_BACK.includes(o.status) || o.organiserRefundedOn !== null;
+const isoDay = (d: Date): string => d.toISOString().slice(0, 10);
+
+interface Position {
+  paidAt: Date;
+  orderId: string;
+  // '' is the order's own payment; otherwise its duplicate payment's id.
+  paymentId: string;
+}
+
+// Which rows, in order: the orders paid (one held for a payment mismatch
+// never was: both its dates are null) and the duplicate payments.
+const findPositions = (eventId: string, page: { after?: Position; skip?: number; take: number }) =>
+  prisma.$queryRaw<Position[]>`
+    SELECT r."paidAt", r."orderId", r."paymentId" FROM (
+      SELECT COALESCE(o."paidAt", o."soldOutPaidAt") AS "paidAt", o."id" AS "orderId", '' AS "paymentId"
+      FROM "TicketOrder" o WHERE o."eventId" = ${eventId} AND (o."paidAt" IS NOT NULL OR o."soldOutPaidAt" IS NOT NULL)
+      UNION ALL
+      SELECT p."duplicatePaidAt", o."id", p."id"
+      FROM "TicketOrder" o JOIN "TicketOrderPayment" p ON p."orderId" = o."id"
+      WHERE o."eventId" = ${eventId} AND p."duplicatePaidAt" IS NOT NULL
+    ) r
+    ${page.after ? Prisma.sql`WHERE (r."paidAt", r."orderId", r."paymentId") > (${page.after.paidAt}, ${page.after.orderId}, ${page.after.paymentId})` : Prisma.empty}
+    ORDER BY r."paidAt", r."orderId", r."paymentId"
+    LIMIT ${page.take} OFFSET ${page.skip ?? 0}`;
+
+const findRows = async (eventId: string, page: Parameters<typeof findPositions>[1]) => {
+  const positions = await findPositions(eventId, page);
+  const ids = [...new Set(positions.map((p) => p.orderId))];
+  const orders = new Map(
+    (
+      await prisma.ticketOrder.findMany({
+        where: { id: { in: ids } },
+        include: { items: { select: { quantity: true } }, payments: { where: { duplicatePaidAt: { not: null } } } },
+      })
+    ).map((o) => [o.id, o])
+  );
+  return positions.map(({ paidAt, orderId, paymentId }) => {
+    const o = orders.get(orderId)!;
+    const twice = o.payments.find((p) => p.id === paymentId);
+    const kind: Kind = twice ? 'PAID_TWICE' : o.paidAt === null ? 'PAID_AFTER_SELL_OUT' : 'SALE';
+    // A duplicate's own status: refunded by the organiser, taken back
+    // through Paystack, or neither.
+    const status: TicketOrderStatus = twice ? (twice.takenBackAs ?? (twice.organiserRefundedOn ? 'REFUNDED' : 'UNDER_REVIEW')) : o.status;
+    const { organiserRefundedOn } = twice ?? o;
+    const refundDue = twice ? isDuplicateRefundDue(twice) : isRefundDue(o);
+    // The same prices, with Paystack's real fee on this payment.
+    const money = orderMoney(twice ? { ...o, actualFeeCents: twice.actualFeeCents } : o);
+    const counted = !TAKEN_BACK.includes(status) || organiserRefundedOn !== null;
     return {
-      orderId: o.id,
-      kind: soldOut ? ('PAID_AFTER_SELL_OUT' as const) : ('SALE' as const),
-      paidAt: (o.paidAt ?? o.soldOutPaidAt)!,
-      status: o.status,
-      statusLabel: statusLabelOf(o),
-      refundDue: isRefundDue(o),
-      refundedOn: o.organiserRefundedOn ? o.organiserRefundedOn.toISOString().slice(0, 10) : null,
+      orderId,
+      // The payment to name when recording its refund (PAID_TWICE only).
+      paymentId: twice ? twice.id : null,
+      kind,
+      paidAt,
+      status,
+      statusLabel:
+        kind !== 'SALE' && organiserRefundedOn
+          ? `${NOT_A_SALE[kind]}: refunded on ${isoDay(organiserRefundedOn)}`
+          : kind !== 'SALE' && !TAKEN_BACK.includes(status)
+            ? `${NOT_A_SALE[kind]}: refund due`
+            : (STATUS_LABEL[status] ?? status),
+      refundDue,
+      refundedOn: organiserRefundedOn ? isoDay(organiserRefundedOn) : null,
       buyerName: o.buyerName,
-      paystackReference: o.paidReference,
-      // None was issued for a payment after sell-out.
-      tickets: soldOut ? 0 : o.items.reduce((n, i) => n + i.quantity, 0),
+      paystackReference: twice ? twice.reference : o.paidReference,
+      tickets: kind === 'SALE' ? o.items.reduce((n, i) => n + i.quantity, 0) : 0,
       ...money,
       netCents: counted ? money.netCents : null,
       currency: o.currency,
+      position: { paidAt, orderId, paymentId },
     };
   });
-  return rows.sort((a, b) => a.paidAt.getTime() - b.paidAt.getTime());
 };
 
-type StatementRow = Awaited<ReturnType<typeof rowsOf>>[number];
+type StatementRow = Awaited<ReturnType<typeof findRows>>[number];
+
+// Every row, BATCH at a time (EG-80, Round 3): other requests are served in
+// between, however many orders the event has.
+const batchesOf = async function* (eventId: string) {
+  let after: Position | undefined;
+  for (;;) {
+    const rows: StatementRow[] = await findRows(eventId, { ...(after && { after }), take: BATCH });
+    if (rows.length > 0) yield rows;
+    if (rows.length < BATCH) return;
+    after = rows[rows.length - 1]!.position;
+    await restBetweenBatches();
+  }
+};
 
 const count = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+const listed = (parts: string[]): string => (parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`);
 
 // What the totals are made of, in words: the CSV's last line and the page.
-const includesText = (sales: number, late: number, takenBack: number): string =>
+const includesText = (sales: number, late: number, twice: number, takenBack: number): string =>
   [
-    `Includes ${count(sales, 'sale', 'sales')}${late ? ` and ${count(late, 'payment', 'payments')} received after sell-out` : ''}.`,
-    ...(late ? ['Refunds you pay buyers yourself are not taken off.'] : []),
-    ...(takenBack ? [`Leaves out ${count(takenBack, 'order', 'orders')} refunded through Paystack or lost to a chargeback.`] : []),
+    `Includes ${listed([
+      count(sales, 'sale', 'sales'),
+      ...(late ? [`${count(late, 'payment', 'payments')} received after sell-out`] : []),
+      ...(twice ? [count(twice, 'second payment for an order already paid', 'second payments for orders already paid')] : []),
+    ])}.`,
+    ...(late + twice ? ['Refunds you pay buyers yourself are not taken off.'] : []),
+    ...(takenBack ? [`Leaves out ${count(takenBack, 'payment', 'payments')} refunded through Paystack or lost to a chargeback.`] : []),
   ].join(' ');
 
-const totalsOf = (rows: StatementRow[]) => {
-  const counted = rows.filter((r) => r.netCents !== null);
-  const sum = (pick: (r: StatementRow) => number) => counted.reduce((n, r) => n + pick(r), 0);
-  const late = counted.filter((r) => r.kind === 'PAID_AFTER_SELL_OUT');
-  const lateSum = (of: StatementRow[], pick: (r: StatementRow) => number) => of.reduce((n, r) => n + pick(r), 0);
-  const due = late.filter((r) => r.refundDue);
-  const takenBackOrders = rows.length - counted.length;
+const SUMMED = ['tickets', 'salesCents', 'bookingFeeCents', 'guestPaidCents', 'commissionCents', 'processingFeeCents', 'feesDeductedCents'] as const;
+
+const newTotals = () => {
+  const sums = { tickets: 0, salesCents: 0, bookingFeeCents: 0, guestPaidCents: 0, commissionCents: 0, processingFeeCents: 0, feesDeductedCents: 0, netCents: 0 };
+  const part = () => ({ orders: 0, guestPaidCents: 0, netCents: 0, refundDueOrders: 0, refundDueCents: 0 });
+  const of: Record<Kind, ReturnType<typeof part>> = { SALE: part(), PAID_AFTER_SELL_OUT: part(), PAID_TWICE: part() };
+  let takenBackOrders = 0;
   return {
-    orders: counted.length,
-    tickets: sum((r) => r.tickets),
-    salesCents: sum((r) => r.salesCents),
-    bookingFeeCents: sum((r) => r.bookingFeeCents),
-    guestPaidCents: sum((r) => r.guestPaidCents),
-    feesDeductedCents: sum((r) => r.feesDeductedCents),
-    netCents: sum((r) => r.netCents ?? 0),
-    // Orders listed but in none of these totals (the money went back).
-    takenBackOrders,
-    // How much of the totals above came from payments after sell-out.
-    // refundDueCents: what those buyers paid and are still owed.
-    paidAfterSellOut: {
-      orders: late.length,
-      guestPaidCents: lateSum(late, (r) => r.guestPaidCents),
-      netCents: lateSum(late, (r) => r.netCents ?? 0),
-      refundDueOrders: due.length,
-      refundDueCents: lateSum(due, (r) => r.guestPaidCents),
+    add: (rows: StatementRow[]): void => {
+      for (const r of rows) {
+        if (r.netCents === null) {
+          takenBackOrders++;
+          continue;
+        }
+        for (const key of SUMMED) sums[key] += r[key];
+        sums.netCents += r.netCents;
+        const kind = of[r.kind];
+        kind.orders++;
+        kind.guestPaidCents += r.guestPaidCents;
+        kind.netCents += r.netCents;
+        if (r.refundDue) {
+          kind.refundDueOrders++;
+          kind.refundDueCents += r.guestPaidCents;
+        }
+      }
     },
-    includes: includesText(counted.length - late.length, late.length, takenBackOrders),
+    result: () => {
+      const { commissionCents, processingFeeCents, ...shown } = sums;
+      return {
+        fees: { commissionCents, processingFeeCents },
+        totals: {
+          // Payments counted, the two kinds below included.
+          orders: of.SALE.orders + of.PAID_AFTER_SELL_OUT.orders + of.PAID_TWICE.orders,
+          ...shown,
+          // Listed but in none of these totals (the money went back).
+          takenBackOrders,
+          // How much of the totals above came from payments that sold
+          // nothing. refundDueCents: what those buyers are still owed.
+          paidAfterSellOut: of.PAID_AFTER_SELL_OUT,
+          paidTwice: of.PAID_TWICE,
+          includes: includesText(of.SALE.orders, of.PAID_AFTER_SELL_OUT.orders, of.PAID_TWICE.orders, takenBackOrders),
+        },
+      };
+    },
   };
 };
 
@@ -149,15 +231,16 @@ export const ticketStatementService = {
     await eventService.getScoped(eventId, role, tenantId);
     const page = Math.max(1, Number.parseInt(String(query['page'] ?? '1'), 10) || 1);
     const pageSize = Math.min(PAGE_SIZE_MAX, Math.max(1, Number.parseInt(String(query['pageSize'] ?? '50'), 10) || 50));
-    const rows = await rowsOf(eventId);
-    return { page, pageSize, total: rows.length, totals: totalsOf(rows), items: rows.slice((page - 1) * pageSize, page * pageSize) };
+    const sum = newTotals();
+    for await (const rows of batchesOf(eventId)) sum.add(rows);
+    const { totals } = sum.result();
+    const rows = await findRows(eventId, { skip: (page - 1) * pageSize, take: pageSize });
+    return { page, pageSize, total: totals.orders + totals.takenBackOrders, totals, items: rows.map(({ position: _position, ...row }) => row) };
   },
 
-  exportCsv: async (eventId: string, role: PlatformRole, tenantId: string | null): Promise<{ csv: string; filename: string }> => {
+  exportCsv: async (eventId: string, role: PlatformRole, tenantId: string | null): Promise<{ write: (out: Writable) => Promise<void>; filename: string }> => {
     const event = await eventService.getScoped(eventId, role, tenantId);
-    const statement = await rowsOf(eventId);
-    const totals = totalsOf(statement);
-    const rows = statement.map((r) => [
+    const cells = (r: StatementRow) => [
       formatSaLocal(r.paidAt).replace('T', ' '),
       r.orderId,
       r.paystackReference,
@@ -172,30 +255,41 @@ export const ticketStatementService = {
       centsToDecimalString(r.processingFeeCents),
       centsToDecimalString(r.feesDeductedCents),
       r.netCents === null ? null : centsToDecimalString(r.netCents),
-    ]);
-    // The last line, so it can be checked against the payout.
-    const sumOf = (pick: (r: StatementRow) => number) => centsToDecimalString(statement.reduce((n, r) => n + (r.netCents === null ? 0 : pick(r)), 0));
-    const totalRow = [
-      'Total',
-      null,
-      null,
-      null,
-      totals.includes,
-      totals.tickets,
-      centsToDecimalString(totals.salesCents),
-      null,
-      centsToDecimalString(totals.bookingFeeCents),
-      centsToDecimalString(totals.guestPaidCents),
-      sumOf((r) => r.commissionCents),
-      sumOf((r) => r.processingFeeCents),
-      centsToDecimalString(totals.feesDeductedCents),
-      centsToDecimalString(totals.netCents),
     ];
+    const lines = (rows: (string | number | null)[][]): string => rows.map((row) => row.map(csvCell).join(',') + '\r\n').join('');
+    const csv = async function* () {
+      const sum = newTotals();
+      // The byte order mark lets Excel read accents.
+      yield '\uFEFF' + lines([CSV_HEADER]);
+      for await (const rows of batchesOf(eventId)) {
+        sum.add(rows);
+        yield lines(rows.map(cells));
+      }
+      // The last line, so it can be checked against the payout.
+      const { totals, fees } = sum.result();
+      yield lines([
+        [
+          'Total',
+          null,
+          null,
+          null,
+          totals.includes,
+          totals.tickets,
+          centsToDecimalString(totals.salesCents),
+          null,
+          centsToDecimalString(totals.bookingFeeCents),
+          centsToDecimalString(totals.guestPaidCents),
+          centsToDecimalString(fees.commissionCents),
+          centsToDecimalString(fees.processingFeeCents),
+          centsToDecimalString(totals.feesDeductedCents),
+          centsToDecimalString(totals.netCents),
+        ],
+      ]);
+    };
     const slug = event.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'event';
     return {
       filename: `${slug}-ticket-statement.csv`,
-      // The byte order mark lets Excel read accents.
-      csv: '\uFEFF' + [CSV_HEADER, ...rows, totalRow].map((row) => row.map(csvCell).join(',')).join('\r\n') + '\r\n',
+      write: (out) => pipeline(Readable.from(csv()), out),
     };
   },
 };

@@ -14,7 +14,7 @@ import {
   PAYMENT_PROVIDER_UNAVAILABLE_MESSAGE,
 } from '../../shared/payments/payment-errors.util.js';
 import { checkAmount, paidAtOf, transactionIdOf } from '../../shared/payments/paystack-payload.util.js';
-import { lockPaymentScope, reuseCutoff } from '../../shared/payments/pending-checkout.util.js';
+import { lockPaymentScope, standingPending } from '../../shared/payments/pending-checkout.util.js';
 import { checkoutCancelUrl } from '../../shared/payments/checkout-cancel.util.js';
 import { paymentLedgerService } from '../payment-ledger/payment-ledger.service.js';
 import { recordAmountMismatch, recordDuplicatePayment, recordUngrantedPayment } from '../payment-reconciliation/payment-mismatch.util.js';
@@ -188,7 +188,7 @@ export const customPlanQuotePaymentService = {
         });
       }
       const pending = await tx.customPlanQuotePayment.findFirst({
-        where: { quoteId, status: 'PENDING', purchasedAt: { gte: reuseCutoff(now) } },
+        where: { quoteId, ...standingPending(now) },
         orderBy: { purchasedAt: 'desc' },
       });
       if (pending) return { kind: 'existing' as const, payment: pending, quote };

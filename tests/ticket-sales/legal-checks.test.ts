@@ -286,7 +286,11 @@ describe('what the buyer sees', () => {
 
   it('the confirmation email and every ticket say who sells it and link to the policy', async () => {
     const s = await sellingEvent();
-    const seller = await tenantName(s.org.tenantId);
+    // Fixed and short: the ticket wraps its footer by the words' width, and
+    // the fixture's random name was sometimes wide enough to break the line
+    // this reads (EG-80, Round 3).
+    const seller = 'Riverside Events';
+    await prisma.tenant.update({ where: { id: s.org.tenantId }, data: { name: seller } });
     const email = `seller-${randomUUID()}@test.invalid`;
     const res = await checkout(s, [{ ticketTypeId: s.general, quantity: 2 }], { buyer: { name: 'Lerato Mokoena', email } });
     const { pay } = await import('./orders-helpers.js');

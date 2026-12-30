@@ -16,7 +16,7 @@ import {
   PAYMENT_PROVIDER_UNAVAILABLE_MESSAGE,
 } from '../../shared/payments/payment-errors.util.js';
 import { checkAmount, paidAtOf, transactionIdOf } from '../../shared/payments/paystack-payload.util.js';
-import { lockPaymentScope, reuseCutoff, reuseEndsAt, PENDING_CHECKOUT_REUSE_MS } from '../../shared/payments/pending-checkout.util.js';
+import { lockPaymentScope, reuseEndsAt, PENDING_CHECKOUT_REUSE_MS } from '../../shared/payments/pending-checkout.util.js';
 import { checkoutCancelUrl } from '../../shared/payments/checkout-cancel.util.js';
 import { reportError } from '../../shared/monitoring/error-reporting.js';
 import { paymentLedgerService } from '../payment-ledger/payment-ledger.service.js';
@@ -325,7 +325,7 @@ export const onceOffService = {
     const reference = generateReference();
     const claim = await prisma.$transaction(async (tx) => {
       await lockPaymentScope(tx, `once-off:${tenantId}`);
-      const pending = await onceOffRepository.findRecentPending(tenantId, reuseCutoff(), tx);
+      const pending = await onceOffRepository.findRecentPending(tenantId, tx);
       if (pending) return { kind: 'existing' as const, pending };
       const purchase = await onceOffRepository.create({ tenantId, createdById: user.id, tier, amountCents, paymentRef: reference }, tx);
       await paymentLedgerService.record(

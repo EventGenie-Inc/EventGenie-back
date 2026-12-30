@@ -16,6 +16,7 @@ import { messageCreditService } from '../../src/modules/message-credit/message-c
 import { resolveCreditPeriod, addCalendarMonths } from '../../src/modules/subscription-tier-config/credit-period.util.js';
 import { priceCreditOrder, parseCreditOrder, DEFAULT_CREDIT_PRICES } from '../../src/modules/credit-purchase/credit-pricing.util.js';
 import { paymentAlertRecipient } from '../../src/modules/payment-alert/payment-alert.service.js';
+import { expectSafeToRepeat } from '../payments/safe-to-repeat.js';
 
 // ─────────────────────────────────────────
 //  Ticket 14, Round 7: BUYING EXTRA CREDITS (Part E)
@@ -310,6 +311,16 @@ describe('the purchase', () => {
     expect(other.status).toBe(409);
     expect(other.body.code).toBe('PAYMENT_ALREADY_PENDING');
     expect(other.body.details.pending).toMatchObject({ product: 'CREDITS', purchaseId: first.body.data.purchaseId, amountCents: 2_000 });
+  });
+
+  it('is safe to repeat (EG-80)', async () => {
+    const o = await org();
+    await expectSafeToRepeat({
+      start: () => startPurchase(o.admin, { email: 100 }),
+      idOf: (data) => data['purchaseId']!,
+      count: () => prisma.creditPurchase.count({ where: { tenantId: o.tenantId } }),
+      change: (id, data) => prisma.creditPurchase.update({ where: { id }, data }),
+    });
   });
 
   it('the callback page\'s reconcile confirms a paid checkout once; another organisation\'s is 404', async () => {

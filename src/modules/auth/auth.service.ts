@@ -1,5 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { getAuth } from 'firebase-admin/auth';
+import { verifyFirebaseIdToken } from '../../shared/firebase/firebase-token.js';
+import { forgetStatus } from '../../shared/firebase/firebase-status-cache.js';
 import { firebaseAdmin } from '../../shared/firebase/firebase.admin.js';
 import { authRepository, OTP_TTL_MINUTES } from './auth.repository.js';
 import { subscriptionTierConfigRepository } from '../subscription-tier-config/subscription-tier-config.repository.js';
@@ -84,8 +86,7 @@ const generateSessionToken = (payload: SessionTokenPayload): string => {
   return jwt.sign(payload, secret, { expiresIn: SESSION_TOKEN_TTL });
 };
 
-const verifyFirebaseToken = async (token: string) =>
-  getAuth(firebaseAdmin).verifyIdToken(token);
+const verifyFirebaseToken = async (token: string) => verifyFirebaseIdToken(token, 'none');
 
 // Stricter variant — also checks Firebase's revocation list (checkRevoked),
 // not just the token's own signature and expiry. Used by exchangeSession
@@ -97,8 +98,10 @@ const verifyFirebaseToken = async (token: string) =>
 // leave a real gap. register and request/verify-otp remain on the
 // lenient verifyFirebaseToken — evaluated for the same upgrade and left
 // alone; see the batch report for the per-endpoint reasoning.
-const verifyFirebaseTokenStrict = async (token: string) =>
-  getAuth(firebaseAdmin).verifyIdToken(token, true);
+//
+// Google unreachable (EG-80): a session already open goes on being refreshed
+// ('fresh'), a new one waits for Google ('required': 503).
+const verifyFirebaseTokenStrict = async (token: string, check: 'fresh' | 'required') => verifyFirebaseIdToken(token, check);
 
 // ─────────────────────────────────────────
 //  Auth Service
@@ -284,7 +287,7 @@ export const authService = {
     // clean 403 every other suspended-account check in this file uses.
     let decoded;
     try {
-      decoded = await verifyFirebaseTokenStrict(firebaseToken);
+      decoded = await verifyFirebaseTokenStrict(firebaseToken, 'required');
     } catch (error) {
       const err = error as { code?: string; message: string };
       if (
@@ -350,7 +353,9 @@ export const authService = {
   // has the identical end state as revoking a live one, and a logout
   // button that can show an error is worse than one that can't.
   logout: async (data: LogoutDto): Promise<{ message: string }> => {
-    await revokeDeviceTokenByValue(data.deviceToken, REVOKE_REASON.LOGOUT);
+    const firebaseUid = await revokeDeviceTokenByValue(data.deviceToken, REVOKE_REASON.LOGOUT);
+    // Whatever is left of this sign-in is checked with Google again.
+    if (firebaseUid) forgetStatus(firebaseUid);
     return { message: 'Signed out.' };
   },
 
@@ -368,7 +373,7 @@ export const authService = {
       // 15 minutes past the reset until it idles out on its own,
       // regardless of the new password. See verifyFirebaseTokenStrict's
       // own comment — this is now its second call site.
-      decoded = await verifyFirebaseTokenStrict(firebaseToken);
+      decoded = await verifyFirebaseTokenStrict(firebaseToken, 'fresh');
     } catch (error) {
       // Firebase Admin errors carry the reason in `.code` (e.g. 'auth/id-token-expired'),
       // not in `.message` — the human-readable message never contains these strings.

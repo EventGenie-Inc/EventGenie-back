@@ -1,3 +1,5 @@
+import { type Writable } from 'node:stream';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import ExcelJS from 'exceljs';
 import { answerValue } from '../rsvp/rsvp-answers.util.js';
 import { namedTicket } from '../ticket-order/ticket-order-view.js';
@@ -112,12 +114,10 @@ const slugify = (name: string): string =>
 const displayName = (guest: { firstName: string | null; surname: string | null }): string =>
   [guest.firstName, guest.surname].filter(Boolean).join(' ').trim() || 'Guest';
 
-// Guests come back in one flat, non-archived list (primaries and their
-// plus-ones interleaved by creation time). For an export a caterer scans
-// for seating, a plus-one belongs directly under the host they're
-// attached to, not wherever they happen to fall by timestamp — so this
-// re-groups into [primary, primary's plus-ones..., primary, ...] before
-// any row is built.
+// A batch is a flat list of primaries and their own plus-ones. For an export
+// a caterer scans for seating, a plus-one belongs directly under the host
+// they're attached to, so this re-groups into [primary, primary's
+// plus-ones..., primary, ...] before any row is built.
 const groupByHost = (guests: ExportGuest[]): ExportGuest[] => {
   const primaries = guests.filter((g) => !g.hostGuestId);
   const plusOnesByHost = new Map<string, ExportGuest[]>();
@@ -130,20 +130,28 @@ const groupByHost = (guests: ExportGuest[]): ExportGuest[] => {
   return primaries.flatMap((host) => [host, ...(plusOnesByHost.get(host.id) ?? [])]);
 };
 
-// Generates the guest-list export as a downloadable .xlsx, event-specific
-// like the import template: one column per this event's OWN days, and
-// one per this event's OWN custom RSVP fields — built fresh per call
-// since both can change between exports.
-export const buildGuestExportWorkbook = async (
-  event: TemplateEvent,
-  eventDays: ExportEventDay[],
-  rsvpFields: ExportRsvpField[],
-  guests: ExportGuest[],
-  receivedDocumentIds: ReadonlySet<string> = new Set()
-): Promise<{ buffer: Buffer; filename: string }> => {
-  const workbook = new ExcelJS.Workbook();
+export const guestExportFilename = (event: TemplateEvent): string => `guest-export-${slugify(event.name) || event.id}.xlsx`;
+
+// Writes the guest-list export as an .xlsx, event-specific like the import
+// template: one column per this event's OWN days, and one per this event's
+// OWN custom RSVP fields — built fresh per call since both can change
+// between exports. Written to `out` as the batches arrive (EG-80, Round 3):
+// a big list neither fills memory nor keeps other requests waiting.
+export const writeGuestExport = async (
+  out: Writable,
+  { eventDays, rsvpFields, withTickets, receivedDocumentIds }: {
+    eventDays: ExportEventDay[];
+    rsvpFields: ExportRsvpField[];
+    // Any guest of the event has bought tickets.
+    withTickets: boolean;
+    receivedDocumentIds: ReadonlySet<string>;
+  },
+  batches: AsyncIterable<ExportGuest[]>
+): Promise<void> => {
+  const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({ stream: out, useStyles: true });
   const sheet = workbook.addWorksheet('Guests');
 
+  let written = 0;
   const dayColumns = eventDays.map((day) => ({ header: day.label, key: `day_${day.id}`, width: 16 }));
   const fieldColumns = rsvpFields.map((field) => ({ header: field.label, key: `field_${field.id}`, width: 24 }));
 
@@ -158,7 +166,7 @@ export const buildGuestExportWorkbook = async (
     { header: 'Plus-One Of', key: 'plusOneOf', width: 24 },
     // Only on an event that has sold tickets: a free event's export is
     // unchanged (Ticket 9, Round B, D12).
-    ...(guests.some((g) => (g.ticketOrders ?? []).length > 0) ? [{ header: 'Tickets', key: 'tickets', width: 60 }] : []),
+    ...(withTickets ? [{ header: 'Tickets', key: 'tickets', width: 60 }] : []),
   ];
   sheet.getRow(1).font = { bold: true };
 
@@ -175,7 +183,9 @@ export const buildGuestExportWorkbook = async (
       "Ask them directly about anything else, such as dietary needs.";
   }
 
-  for (const guest of groupByHost(guests)) {
+  sheet.getRow(1).commit();
+
+  for await (const guests of batches) for (const guest of groupByHost(guests)) {
     const invite = guest.invites[0] ?? null;
     const attendedDayIds = new Set((invite?.attendances ?? []).map((a) => a.eventDayId));
     const invitedDayLabels = (invite?.inviteEventDay ?? []).map((d) => d.eventDay.label);
@@ -206,12 +216,9 @@ export const buildGuestExportWorkbook = async (
           : answer;
     }
 
-    sheet.addRow(row);
+    sheet.addRow(row).commit();
+    if (++written % 100 === 0) await nextTurn();
   }
 
-  const arrayBuffer = await workbook.xlsx.writeBuffer();
-  const buffer = Buffer.from(arrayBuffer as ArrayBuffer);
-  const filename = `guest-export-${slugify(event.name) || event.id}.xlsx`;
-
-  return { buffer, filename };
+  await workbook.commit();
 };

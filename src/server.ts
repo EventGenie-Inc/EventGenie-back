@@ -22,7 +22,8 @@ import { logAdminEmailConfig } from './shared/messaging/admin-recipients.util.js
 import { startPaymentMaintenance } from './modules/payment-reconciliation/payment-maintenance.service.js';
 import { startPayoutAccountWorker } from './modules/payment-account/payment-account.worker.js';
 import { startAnalytics } from './modules/analytics/analytics-buffer.js';
-import { createHttpServer, LISTEN_BACKLOG } from './http-server.js';
+import { KEY_REFRESH_MS, warmFirebaseKeys } from './shared/firebase/firebase-token.js';
+import { startHttpServers } from './http-server.js';
 import { closeDown } from './shutdown.js';
 import { startTicketOrderWorker } from './modules/ticket-order/ticket-order.worker.js';
 
@@ -65,16 +66,20 @@ const start = async (): Promise<void> => {
     // missing one is logged, never fatal (admin-recipients.util.ts).
     logAdminEmailConfig();
 
+    // Google's public keys, so the first signed-in visitor doesn't wait for
+    // them, and again every hour. Never fails, and startup doesn't wait.
+    void warmFirebaseKeys();
+    setInterval(() => void warmFirebaseKeys(), KEY_REFRESH_MS).unref();
+
     // Verify Prisma can reach the database
     // before accepting any traffic.
     await prisma.$connect();
     console.log('✔  Database connected');
 
-    createHttpServer(app).listen({ port: PORT, backlog: LISTEN_BACKLOG }, () => {
-      console.log(`✔  Server running on port ${PORT}`);
-      console.log(`✔  Environment: ${process.env.NODE_ENV ?? 'development'}`);
-      console.log(`✔  Health check: http://localhost:${PORT}/health`);
-    });
+    await startHttpServers(app, PORT);
+    console.log(`✔  Server running on port ${PORT}`);
+    console.log(`✔  Environment: ${process.env.NODE_ENV ?? 'development'}`);
+    console.log(`✔  Health check: http://localhost:${PORT}/health`);
 
     startFeedbackRequestSweeps();
     startMediaRetentionSweeps();

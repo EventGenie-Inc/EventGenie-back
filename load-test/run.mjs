@@ -8,14 +8,17 @@
 //   node load-test/run.mjs c                  the door, 20 minutes
 //   node load-test/run.mjs c-ramp             the door, raised until it breaks
 //   node load-test/run.mjs roster             the door list opened, then one ticket ticked by hand
+//   node load-test/run.mjs cpu                the backend's CPU per request, route by route
 //   node load-test/run.mjs up | down          only start (seeded) or remove it
 // Any k6 setting: --env BUYERS=500 (repeatable). --build rebuilds the backend.
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHmac, createSign, generateKeyPairSync } from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { measureCpu } from './cpu.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -31,10 +34,15 @@ const SIZES = {
 };
 const SEEDING = { PG_CPUS: '4', PG_MEM: '8g', PG_EFFECTIVE_CACHE: '6GB' };
 const SCRIPTS = { a: 'a-on-sale.js', b: 'b-sell-out.js', c: 'c-door.js', 'c-ramp': 'c-door.js' };
-if (![...Object.keys(SCRIPTS), 'roster', 'up', 'down'].includes(scenario) || !SIZES[size]) {
+if (![...Object.keys(SCRIPTS), 'roster', 'cpu', 'up', 'down'].includes(scenario) || !SIZES[size]) {
   console.error(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\nimport')[0]);
   process.exit(1);
 }
+
+// Stands for Google's signing key: made for this run, its public half served
+// by the fake Firebase.
+const googleKey = generateKeyPairSync('rsa', { modulusLength: 2048 });
+process.env.FIREBASE_SIGNING_KEY = Buffer.from(googleKey.publicKey.export({ type: 'spki', format: 'pem' })).toString('base64');
 
 const t0 = Date.now();
 const log = (m) => console.log(`[${((Date.now() - t0) / 1000).toFixed(0).padStart(4)}s] ${m}`);
@@ -61,8 +69,10 @@ if (SCRIPTS[scenario]) {
   try { execFileSync(k6, ['version'], { stdio: 'pipe' }); } catch { console.error('k6 is not installed. Run: winget install k6 --source winget'); process.exit(1); }
 }
 const children = [];
+// Cleared, then set again, every 20 seconds: after a flicker of the mains or a
+// moment's standby, Windows ignores a request that is only repeated.
 const awake = spawn('powershell.exe', ['-NoProfile', '-Command',
-  `$t = Add-Type -PassThru -Name P -Namespace W -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);'; while ($true) { [void]$t::SetThreadExecutionState([uint32]2147483651); if (-not (Get-Process -Id ${process.pid} -ErrorAction SilentlyContinue)) { exit }; Start-Sleep 20 }`], { stdio: 'ignore' });
+  `$t = Add-Type -PassThru -Name P -Namespace W -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);'; while ($true) { foreach ($f in 2147483648, 2147483651, 3) { [void]$t::SetThreadExecutionState([uint32]$f) }; if (-not (Get-Process -Id ${process.pid} -ErrorAction SilentlyContinue)) { exit }; Start-Sleep 20 }`], { stdio: 'ignore' });
 children.push(awake);
 process.on('exit', () => children.forEach((c) => c.kill()));
 const startedAt = new Date();
@@ -83,7 +93,41 @@ for (let i = 0; i < 40; i++) await get(`/api/public-events/${'a'.repeat(64)}`, 3
 sql('SELECT pg_stat_statements_reset(); SELECT pg_stat_reset();');
 await get('/__lt/fakes/reset', 5000, { method: 'POST' });
 log('ready');
+if (process.env.FIREBASE_DOWN === '1') {
+  // After the start: a server that has never reached Google has no keys.
+  await get('/__lt/fakes/config', 5000, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ firebaseDown: true }) });
+  log('Google no longer answers');
+}
 if (scenario === 'up') { log(`${BASE}; node load-test/run.mjs down to remove it`); process.exit(0); }
+
+// A signed-in member: the Firebase ID token, signed as Google signs them, and
+// the session token the backend gives after 2FA.
+const part = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+const signIn = (uid, email, role) => {
+  const now = Math.floor(Date.now() / 1000) - 10;
+  const session = `${part({ alg: 'HS256', typ: 'JWT' })}.${part({ userId: uid, firebaseUid: uid, email, role, tenantId: 'ltorgfnb0000000000000000', iat: now, exp: now + 6 * 3600 })}`;
+  const firebase = `${part({ alg: 'RS256', kid: 'load-test-key', typ: 'JWT' })}.${part({ iss: 'https://securetoken.google.com/evelope-load-test', aud: 'evelope-load-test', sub: uid, user_id: uid, email, auth_time: now, iat: now, exp: now + 6 * 3600, firebase: { identities: {}, sign_in_provider: 'password' } })}`;
+  return {
+    authorization: `Bearer ${firebase}.${createSign('RSA-SHA256').update(firebase).sign(googleKey.privateKey, 'base64url')}`,
+    'x-session-token': `${session}.${createHmac('sha256', 'load-test-session-secret-not-a-real-one').update(session).digest('base64url')}`,
+  };
+};
+const qrCode = (key, n) => { const id = `ltk${key}${String(n).padStart(17, '0')}`; return `EVT1.${id}.${createHmac('sha256', 'load-test-checkin-qr-secret-not-a-real-one').update(`EVT1|TICKET|${id}`).digest('base64url')}`; };
+
+if (scenario === 'cpu') {
+  const results = await measureCpu({ base: BASE, get, sql, signIn, qrCode, log });
+  mkdirSync(path.join(here, 'results'), { recursive: true });
+  const file = path.join(here, 'results', `${new Date(Date.now() + 2 * 3600e3).toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-')}-cpu.json`);
+  writeFileSync(file, JSON.stringify(results, null, 1));
+  const { profiles, ...figures } = results;
+  console.table(figures);
+  for (const [route, p] of Object.entries(profiles ?? {})) {
+    console.log(`\n${route}`);
+    for (const view of ['byOwner', 'byAppFile', 'byFunction']) console.log(`  ${view}: ${p[view].slice(0, 14).map((x) => `${x.name} ${x.percent}`).join(' | ')}`);
+  }
+  log(`written to ${file}`);
+  process.exit(0);
+}
 
 // ── Watching ──
 const samples = { containers: {}, backend: [], postgres: [], laptop: [], profiles: [] };
@@ -120,7 +164,7 @@ const PG_SAMPLE = `SELECT json_build_object('connections', count(*), 'active', c
   FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid();`.replace(/\n\s*/g, ' ');
 const every = (ms, fn) => { const loop = async () => { while (watching) { const s = Date.now(); await fn().catch(() => {}); await wait(Math.max(50, ms - (Date.now() - s))); } }; void loop(); };
 every(2000, async () => { psql.stdin.write(PG_SAMPLE + '\n'); });
-every(2000, async () => { const asked = Date.now(); const t = at(); const m = await get('/__lt/backend/metrics', 30_000); samples.backend.push({ t, answeredInMs: Date.now() - asked, ...m }); });
+if (scenario !== 'roster') every(2000, async () => { const asked = Date.now(); const t = at(); const m = await get('/__lt/backend/metrics', 30_000); samples.backend.push({ t, answeredInMs: Date.now() - asked, ...m }); });
 
 // The laptop itself: the hypervisor's own total counts Windows and Docker's
 // VM together, which Task Manager's figure doesn't.
@@ -145,39 +189,65 @@ let k6Cpu = null;
 let roster = null;
 
 if (scenario === 'roster') {
-  // One organiser opens the door list of a 95,000-ticket event, then checks
-  // one ticket in by hand, while a health check is made every 100 ms: how long
-  // is everyone else kept waiting?
-  const { createHmac } = await import('node:crypto');
-  const part = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  const uid = 'ltorganiser0000000000001';
-  const now = Math.floor(Date.now() / 1000) - 10;
-  const who = { userId: uid, firebaseUid: uid, email: 'organiser1@loadtest.invalid', role: 'TENANT_ADMIN', tenantId: 'ltorgfnb0000000000000000', iat: now, exp: now + 3600 };
-  const session = `${part({ alg: 'HS256', typ: 'JWT' })}.${part(who)}`;
-  const headers = {
-    authorization: `Bearer ${part({ alg: 'none', typ: 'JWT' })}.${part({ iss: 'https://securetoken.google.com/evelope-load-test', aud: 'evelope-load-test', sub: uid, user_id: uid, auth_time: now, iat: now, exp: now + 3600 })}.`,
-    'x-session-token': `${session}.${createHmac('sha256', 'load-test-session-secret-not-a-real-one').update(session).digest('base64url')}`,
-  };
+  // Every page and button an organiser has for a 95,000-ticket event, one
+  // after the other, while a health check is made every 20 ms: how long is
+  // everyone else kept waiting, and what is the longest the event loop was
+  // held? (Nothing else reads /metrics meanwhile: reading it starts it afresh.)
+  const headers = { ...signIn('ltorganiser0000000000001', 'organiser1@loadtest.invalid', 'TENANT_ADMIN'), 'content-type': 'application/json' };
   let longest = 0;
   let done = false;
-  const others = (async () => { while (!done) { const s = Date.now(); await fetch(`${BASE}/health`, { signal: AbortSignal.timeout(180_000) }).catch(() => {}); longest = Math.max(longest, Date.now() - s); await wait(100); } })();
-  const url = `${BASE}/api/events/${'lteventdoor'.padEnd(24, '0')}/check-in/days/${'ltdaydoor'.padEnd(24, '0')}`;
-  const time = async (init) => {
-    longest = 0;
-    const s = Date.now();
-    const res = await fetch(url, { headers: { ...headers, 'content-type': 'application/json' }, signal: AbortSignal.timeout(180_000), ...init }).catch((err) => ({ status: 0, text: async () => String(err) }));
-    const body = await res.text().catch((err) => String(err));
-    const tookMs = Date.now() - s;
-    await wait(1000); // the health check that was waiting is answered
-    return { status: res.status, tookMs, othersWaitedMs: longest, bodyMb: Math.round(body.length / 104857.6) / 10, ...(res.status < 300 && res.status ? {} : { body: body.slice(0, 300) }) };
+  const others = (async () => { while (!done) { const s = Date.now(); await fetch(`${BASE}/health`, { signal: AbortSignal.timeout(180_000) }).catch(() => {}); longest = Math.max(longest, Date.now() - s); await wait(20); } })();
+  const event = `/api/events/${'lteventdoor'.padEnd(24, '0')}`;
+  const day = `${event}/check-in/days/${'ltdaydoor'.padEnd(24, '0')}`;
+  const ticketId = `ltkdoor${'5'.padStart(17, '0')}`;
+  roster = {};
+  const time = async (what, path, init = {}) => {
+    const rounds = [];
+    for (let i = 0; i < (init.method ? 1 : Number(process.env.ROUNDS ?? 3)); i++) {
+      await get('/__lt/backend/metrics');
+      longest = 0;
+      const s = Date.now();
+      const res = await fetch(BASE + path, { headers, signal: AbortSignal.timeout(180_000), ...init }).catch((err) => ({ status: 0, arrayBuffer: async () => Buffer.from(String(err)) }));
+      const body = Buffer.from(await res.arrayBuffer().catch((err) => Buffer.from(String(err))));
+      const tookMs = Date.now() - s;
+      await wait(100); // the health check that was waiting is answered
+      const { eventLoop, memory } = await get('/__lt/backend/metrics', 60_000);
+      rounds.push({ status: res.status, tookMs, othersWaitedMs: longest, longestBlockMs: eventLoop.max, rssMb: memory.rssMb, bodyMb: Math.round(body.length / 104857.6) / 10, body });
+      if (res.status >= 300 || !res.status) console.log(what, res.status, body.toString().slice(0, 300));
+    }
+    // The first is the coldest; each figure is its worst.
+    const { body, ...last } = rounds.at(-1);
+    roster[what] = { ...last, ...Object.fromEntries(['tookMs', 'othersWaitedMs', 'longestBlockMs', 'rssMb'].map((k) => [k, Math.max(...rounds.map((r) => r[k]))])), blocksMs: rounds.map((r) => r.longestBlockMs) };
+    log(`${what}: ${JSON.stringify(roster[what])}`);
+    return body;
   };
-  void profile(15, 'during');
-  roster = { doorList: await time({}), oneTicketByHand: await time({ method: 'POST', body: JSON.stringify({ ticketId: `ltkdoor${'5'.padStart(17, '0')}` }) }) };
+  const first = JSON.parse(await time('door list, first page', day));
+  const next = first.data?.paging;
+  if (next) {
+    await time('door list, next page', `${day}?ticketsAfter=${encodeURIComponent(next.ticketsNext)}`);
+    await time('door list, a search', `${day}?search=buyer%2037`);
+    await time('door list, a ticket number', `${day}?search=TK-door-37000-1`);
+    await time('door list, not arrived', `${day}?status=out`);
+  }
+  await time('one ticket checked in by hand', day, { method: 'POST', body: JSON.stringify({ ticketId }) });
+  await time('and undone', `${day}/tickets/${ticketId}`, { method: 'DELETE' });
+  await time('guest list', `${event}/guests`);
+  await time('guest list export', `${event}/guests/export`);
+  await time('sales summary', `${event}/ticket-sales/summary`);
+  await time('orders', `${event}/ticket-sales/orders`);
+  await time('payout statement', `${event}/ticket-sales/statement`);
+  await time('payout statement, CSV', `${event}/ticket-sales/statement/export`);
+  await time('dashboard', '/api/dashboard/summary');
   done = true;
   await others;
 } else {
   const env = { ...(scenario === 'c-ramp' ? { RAMP: '1', MINUTES: '1' } : {}), ...Object.fromEntries(k6Env.map((e) => e.split(/=(.*)/s).slice(0, 2))), OUT: out };
-  log(`k6 run ${SCRIPTS[scenario]} ${JSON.stringify({ ...env, OUT: undefined })}`);
+  if (scenario.startsWith('c')) {
+    const file = path.join(here, 'results', 'scanners.json');
+    writeFileSync(file, JSON.stringify(Array.from({ length: 100 }, (_, i) => signIn(`ltscanner${String(i + 1).padStart(15, '0')}`, `scanner${i + 1}@loadtest.invalid`, 'EVENT_ADMIN'))));
+    env.SCANNERS = file;
+  }
+  log(`k6 run ${SCRIPTS[scenario]} ${JSON.stringify({ ...env, OUT: undefined, SCANNERS: undefined })}`);
   const run = spawn(k6, ['run', '--quiet', '--log-output', `file=${out.replace(/\.json$/, '.log')}`, '--no-usage-report', '--address', '', ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), path.join(here, 'k6', SCRIPTS[scenario])], { stdio: ['ignore', 'inherit', 'inherit'] });
   const cpuStart = Date.now();
   // Where the backend's CPU goes, ten seconds in every minute.
@@ -263,6 +333,12 @@ if (['a', 'b'].includes(scenario)) {
   checks.checkIns = Number(sql('SELECT count(*) FROM "TicketCheckIn"'));
   checks.otherEventCheckIns = Number(sql(`SELECT count(*) FROM "TicketCheckIn" c JOIN "IssuedTicket" i ON i.id = c."issuedTicketId" WHERE i."eventId" <> '${'lteventdoor'.padEnd(24, '0')}'`));
 }
+// Every day's counters against a full count, attending guests included.
+checks.dayCountersWrong = Number(sql(`SELECT count(*) FROM "EventDayTicketCount" c JOIN "EventDay" d ON d.id = c."eventDayId" WHERE (c."soldCount", c."heldCount", c."attendingCount") IS DISTINCT FROM (
+  (SELECT count(*) FROM "IssuedTicket" t JOIN "TicketOrderItem" i ON i.id = t."orderItemId" WHERE t."eventId" = d."eventId" AND t.status = 'VALID' AND (i."admitsAllDays" OR d.id = ANY(i."admittedDayIds"))),
+  (SELECT coalesce(sum(i.quantity), 0) FROM "TicketOrderItem" i JOIN "TicketOrder" o ON o.id = i."orderId" WHERE o."eventId" = d."eventId" AND o."holdReleasedAt" IS NULL AND (i."admitsAllDays" OR d.id = ANY(i."admittedDayIds"))),
+  (SELECT count(*) FROM "Attendance" a JOIN "Invite" i ON i.id = a."inviteId" AND NOT i."isArchived" AND i.status = 'ACCEPTED' JOIN "Guest" g ON g.id = i."guestId" AND NOT g."pendingApproval" AND g.source IS NULL WHERE a."eventDayId" = d.id
+    AND NOT EXISTS (SELECT 1 FROM "IssuedTicket" t JOIN "TicketOrder" o ON o.id = t."orderId" WHERE o."guestId" = g.id AND t.status = 'VALID')))`));
 checks.deadlocks = Number(sql(`SELECT deadlocks FROM pg_stat_database WHERE datname = 'evelope'`));
 const logs = execFileSync('docker', ['logs', 'evelope-load-test-backend-1'], { stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28 }).toString().split('\n');
 const errLogs = spawnErr('evelope-load-test-backend-1');
@@ -320,13 +396,13 @@ const table = (head, rows) => [row(...head), row(...head.map(() => '---')), ...r
 const u3 = (u) => `${u.avg} / ${u.p95} / ${u.max}`;
 const md = [
   `# ${name}`, '',
-  `Ran ${ranFor}s; ${k ? `${k.metrics.took?.values.count} requests, ${((k.metrics.took?.values.count ?? 0) / (ranFor - leadIn)).toFixed(1)} a second, ${((k.metrics.failed?.values.rate ?? 0) * 100).toFixed(2)}% failed` : ''}. Laptop asleep during it: ${Number(sleeps) ? 'YES, discard this run' : 'no'}. Mains power lost or returned: ${unplugged ? 'YES, discard this run' : 'no'}. Connections refused before the server: ${refused ? `${refused}, DISCARD this run` : 'none'}.\n\nWhat callers were told: ${Object.entries(outcomes).map(([o, n]) => `${o} (${n})`).join('; ')}`, '',
+  `Ran ${ranFor}s; ${k ? `${k.metrics.took?.values.count} requests, ${((k.metrics.took?.values.count ?? 0) / (ranFor - leadIn)).toFixed(1)} a second, ${((k.metrics.failed?.values.rate ?? 0) * 100).toFixed(2)}% failed, ${k.metrics.busy?.values.count ?? 0} answers of "busy, ask again" (503 with Retry-After)` : ''}. Laptop asleep during it: ${Number(sleeps) ? 'YES, discard this run' : 'no'}. Mains power lost or returned: ${unplugged ? 'YES, discard this run' : 'no'}. Connections refused before the server: ${refused ? `${refused}, DISCARD this run` : 'none'}.\n\nWhat callers were told: ${Object.entries(outcomes).map(([o, n]) => `${o} (${n})`).join('; ')}`, '',
   k && table(['Route', 'count', 'p50', 'p95', 'p99', 'max'], Object.entries(routes).filter(([, v]) => v.count).map(([n, v]) => row(n, v.count, ms(v.med), ms(v['p(95)']), ms(v['p(99)']), ms(v.max)))), '',
   k && table(['Minute', 'requests', 'failed', 'main route p50', 'p95', 'p99'], Object.entries(byMinute).filter(([, r]) => r.requests).map(([m, r]) => { const v = r.checkout ?? r.scan ?? {}; return row(m, r.requests, `${((r.failed ?? 0) * 100).toFixed(1)}%`, ms(v.med), ms(v['p(95)']), ms(v['p(99)'])); })), '',
   roster && `\`\`\`json\n${JSON.stringify(roster, null, 2)}\n\`\`\`\n`,
   table(['During the run', 'average / p95 / max'], [
     row('backend CPUs (of 1)', u3(usage.backend.cpus)), row('backend memory, MB (of 2048)', u3(usage.backend.memMb)), row('event-loop delay p99, ms', u3(usage.eventLoopP99Ms)), row('event loop busy (0 to 1)', u3(usage.eventLoopUtilisation)),
-    row('database connections in use (of 10)', u3(usage.poolInUse)), row('requests waiting for one', u3(usage.poolWaiting)),
+    row(`database connections in use (of ${samples.backend[0]?.pools[0]?.max ?? '?'})`, u3(usage.poolInUse)), row('requests waiting for one', u3(usage.poolWaiting)),
     row(`Postgres CPUs (of ${SIZES[size].PG_CPUS})`, u3(usage.postgres.cpus)), row('Postgres memory, MB', u3(usage.postgres.memMb)), row('Postgres active queries', u3(usage.postgresActive)), row('idle in a transaction', u3(usage.idleInTransaction)), row('waiting on a lock', u3(usage.waitingOnLocks)), row('oldest transaction, ms', u3(usage.oldestTransactionMs)),
     row('pgbouncer CPUs', u3(usage.pgbouncer.cpus)), row('nginx CPUs', u3(usage.nginx.cpus)), row('fakes CPUs', u3(usage.fakes.cpus)),
   ]), '',

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, beforeEach } from 'vitest';
 import request from 'supertest';
 import ExcelJS from 'exceljs';
+import { exportBuffer } from '../helpers/guest-export.js';
 import app from '../../src/app.js';
 import { guestService } from '../../src/modules/guest/guest.service.js';
 import { headersFor, installFirebaseMock } from '../helpers/team.js';
@@ -59,7 +60,7 @@ const rsvpFor = (ev: PublicEventFixture, token: string) => (body: Record<string,
   request(app).post('/api/rsvp/submit').send({ token, attending: true, firstName: 'Lebo', attendingDayIds: [ev.dayIds[0]], ...body });
 
 const exportValues = async (ev: PublicEventFixture): Promise<string[]> => {
-  const { buffer } = await guestService.exportGuests(ev.eventId, 'TENANT_ADMIN', ev.tenantId);
+  const buffer = await exportBuffer(ev.eventId, ev.tenantId);
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
   const values: string[] = [];

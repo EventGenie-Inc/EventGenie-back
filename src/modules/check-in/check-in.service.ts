@@ -1,7 +1,18 @@
 import { type EventStatus, type PlatformRole } from '@prisma/client';
 import { toDayVenueView } from '../event-day/event-day-venue.util.js';
 import { checkInRepository, type RosterInvite } from './check-in.repository.js';
-import { findRosterTickets, findTicket, recordTicketArrival, ticketAdmits, ticketAdmitsDay, undoTicketArrival } from './ticket-check-in.js';
+import { findTicket, recordTicketArrival, ticketAdmits, ticketAdmitsDay, undoTicketArrival, type TicketForCheckIn } from './ticket-check-in.js';
+import {
+  countRosterGuests,
+  countRosterTickets,
+  findGuestPage,
+  findTicketPage,
+  guestCursor,
+  ticketCursor,
+  type RosterGuestRow,
+  type RosterStatus,
+  type RosterTicketRow,
+} from './roster.repository.js';
 import { namedTicket, ticketLabel } from '../ticket-order/ticket-order-view.js';
 import { eventService } from '../event/event.service.js';
 import { HttpError } from '../../shared/errors/http-error.js';
@@ -9,7 +20,7 @@ import {
   type CheckInInput,
   type CheckInResult,
   type DayRoster,
-  type DayRosterCounts,
+  type DayRosterQuery,
   type DayRosterRow,
   type RsvpForDay,
   type UndoCheckInResult,
@@ -33,6 +44,9 @@ import {
 //  exactly like event-day / guest / invite. A day or guest belonging to
 //  anyone else's event is a 404, indistinguishable from not existing.
 // ─────────────────────────────────────────
+
+// The hard guest ceiling (guest-ceiling.util.ts), so a page can hold them all.
+export const ROSTER_PAGE_MAX = 5000;
 
 const displayName = (guest: { firstName: string | null; surname: string | null } | null | undefined): string =>
   [guest?.firstName, guest?.surname].filter(Boolean).join(' ').trim() || 'Guest';
@@ -61,16 +75,52 @@ const assertCheckInOpen = (effectiveStatus: EventStatus): void => {
   if (message) throw new HttpError(409, message);
 };
 
-const toTicketRow = (t: Awaited<ReturnType<typeof findRosterTickets>>[number]): DayRosterTicketRow => ({
+const toTicketRow = (t: Omit<RosterTicketRow, 'orderCreatedAt' | 'orderId'>): DayRosterTicketRow => ({
   ticketId: t.id,
   ticketNumber: t.number,
-  buyerName: t.order.buyerName,
-  typeName: t.item.typeName,
-  label: ticketLabel(t.indexInOrder, t.order._count.tickets),
-  name: namedTicket(t.order.buyerName, t.indexInOrder, t.order._count.tickets),
-  checkedIn: t.checkIns.length > 0,
-  checkedInAt: t.checkIns[0] ? t.checkIns[0].checkedInAt.toISOString() : null,
+  buyerName: t.buyerName,
+  typeName: t.typeName,
+  label: ticketLabel(t.indexInOrder, t.ticketsInOrder),
+  name: namedTicket(t.buyerName, t.indexInOrder, t.ticketsInOrder),
+  checkedIn: t.checkedInAt !== null,
+  checkedInAt: t.checkedInAt?.toISOString() ?? null,
 });
+
+// One ticket's row, from the ticket alone.
+const ticketRow = (t: TicketForCheckIn, checkedInAt: Date | null): DayRosterTicketRow =>
+  toTicketRow({ ...t, buyerName: t.order.buyerName, typeName: t.item.typeName, ticketsInOrder: t.order._count.tickets, checkedInAt });
+
+const toGuestRow = ({ sortKey: _sortKey, checkedInAt, ...r }: RosterGuestRow): DayRosterRow => ({
+  ...r,
+  checkedIn: checkedInAt !== null,
+  checkedInAt: checkedInAt?.toISOString() ?? null,
+});
+
+// ── The page asked for ──
+
+const cursorOf = (raw: unknown, name: string): string[] | null => {
+  if (raw === undefined || raw === '') return null;
+  try {
+    const parts: unknown = JSON.parse(Buffer.from(String(raw), 'base64url').toString('utf8'));
+    if (Array.isArray(parts) && parts.length === 4 && parts.every((p) => typeof p === 'string')) return parts as string[];
+  } catch { /* refused below */ }
+  throw new HttpError(400, `${name} must be the value the last page gave.`, 'CHECK_IN_PAGE_INVALID');
+};
+const nextCursor = <T>(rows: T[], limit: number, cursor: (row: T) => string[]): string | null =>
+  rows.length > limit ? Buffer.from(JSON.stringify(cursor(rows[limit - 1]!))).toString('base64url') : null;
+
+const parsePage = (query: DayRosterQuery) => {
+  const search = typeof query.search === 'string' ? query.search.trim().toLowerCase().slice(0, 100) : '';
+  const status = query.status === undefined || query.status === '' ? 'all' : query.status;
+  if (status !== 'all' && status !== 'in' && status !== 'out') throw new HttpError(400, 'status must be all, in or out.', 'CHECK_IN_PAGE_INVALID');
+  const list = query.list === undefined || query.list === '' ? 'both' : query.list;
+  if (list !== 'both' && list !== 'guests' && list !== 'tickets') throw new HttpError(400, 'list must be guests, tickets or both.', 'CHECK_IN_PAGE_INVALID');
+  const limit = query.limit === undefined || query.limit === '' ? ROSTER_PAGE_MAX : Number(query.limit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > ROSTER_PAGE_MAX) {
+    throw new HttpError(400, `limit must be a whole number from 1 to ${ROSTER_PAGE_MAX}.`, 'CHECK_IN_PAGE_INVALID');
+  }
+  return { search, status: status as RosterStatus, list, limit, guestsAfter: cursorOf(query.guestsAfter, 'guestsAfter'), ticketsAfter: cursorOf(query.ticketsAfter, 'ticketsAfter') };
+};
 
 const rsvpForDay = (invite: RosterInvite): RsvpForDay => {
   if (invite.status === 'PENDING') return 'NO_RESPONSE';
@@ -105,36 +155,6 @@ const onePerGuest = (invites: RosterInvite[]): RosterInvite[] => {
     if (!kept || (kept.checkIns.length === 0 && invite.checkIns.length > 0)) byGuest.set(invite.guestId, invite);
   }
   return [...byGuest.values()];
-};
-
-// What the door person searches by: alphabetical by the PRIMARY guest's
-// name, with a plus-one sitting directly under their host.
-const sortForDoor = (rows: DayRosterRow[]): DayRosterRow[] => {
-  const key = (r: DayRosterRow) => (r.isPlusOne && r.hostName ? r.hostName : r.name).toLowerCase();
-  return [...rows].sort(
-    (a, b) =>
-      key(a).localeCompare(key(b)) ||
-      Number(a.isPlusOne) - Number(b.isPlusOne) ||
-      a.name.toLowerCase().localeCompare(b.name.toLowerCase())
-  );
-};
-
-// Every count comes from the rows themselves — one source of truth, so the
-// headline numbers can never disagree with the list under them.
-const countRows = (rows: DayRosterRow[]): DayRosterCounts => {
-  const expected = rows.filter((r) => r.rsvp === 'YES');
-  const arrived = rows.filter((r) => r.checkedIn);
-  const arrivedExpected = arrived.filter((r) => r.rsvp === 'YES').length;
-  return {
-    invited: rows.length,
-    expected: expected.length,
-    noResponse: rows.filter((r) => r.rsvp === 'NO_RESPONSE').length,
-    notAttending: rows.filter((r) => r.rsvp === 'NO').length,
-    arrived: arrived.length,
-    arrivedExpected,
-    arrivedUnexpected: arrived.length - arrivedExpected,
-    stillExpected: expected.length - arrivedExpected,
-  };
 };
 
 // Resolves the tenant gate AND the day in one place, for all three methods.
@@ -198,25 +218,39 @@ export const checkInService = {
   // day: expected-vs-arrived is a forecast, and padding "expected" with
   // people who never answered (or said no) would make arrived/expected mean
   // nothing. The counts report the other groups separately.
+  //
+  // A PAGE AT A TIME (EG-80, Round 3; roster.repository.ts): `search` (a name,
+  // a host's, a contact, a ticket number), `status` in or out, `limit`, and
+  // each list's own cursor. Without a limit, ROSTER_PAGE_MAX of each: every
+  // guest an event can have, so only tickets past that need another page.
   getDayRoster: async (
     eventId: string,
     dayId: string,
     requestingRole: PlatformRole,
-    tenantId: string | null
+    tenantId: string | null,
+    query: DayRosterQuery = {}
   ): Promise<DayRoster> => {
+    const page = parsePage(query);
     const { day } = await loadEventAndDay(eventId, dayId, requestingRole, tenantId);
-    const invites = await checkInRepository.findRoster(eventId, dayId);
-    const guests = sortForDoor(onePerGuest(invites).map(toRow));
-    const tickets = (await findRosterTickets(eventId, dayId)).map(toTicketRow);
+    // One more than the page: whether there is another.
+    const ask = { eventId, dayId, search: page.search, status: page.status, limit: page.limit + 1 };
+    const [guests, tickets, counts, ticketCounts] = await Promise.all([
+      page.list === 'tickets' ? [] : findGuestPage({ ...ask, after: page.guestsAfter }),
+      page.list === 'guests' ? [] : findTicketPage({ ...ask, after: page.ticketsAfter }),
+      countRosterGuests(eventId, dayId),
+      countRosterTickets(eventId, dayId),
+    ]);
     // The day's own venue — the venue belongs to the day, and a door screen
     // for a multi-venue event should say which door it is.
     return {
       // An online day: "Online", no address, and its link for the organiser.
       day: { id: day.id, label: day.label, date: day.date, ...rosterVenue(day) },
-      counts: countRows(guests),
-      guests,
-      tickets,
-      ticketCounts: { valid: tickets.length, arrived: tickets.filter((t) => t.checkedIn).length },
+      // The whole day's, whatever the search or the page.
+      counts: { ...counts, arrivedUnexpected: counts.arrived - counts.arrivedExpected, stillExpected: counts.expected - counts.arrivedExpected },
+      guests: guests.slice(0, page.limit).map(toGuestRow),
+      tickets: tickets.slice(0, page.limit).map(toTicketRow),
+      ticketCounts,
+      paging: { limit: page.limit, guestsNext: nextCursor(guests, page.limit, guestCursor), ticketsNext: nextCursor(tickets, page.limit, ticketCursor) },
     };
   },
 
@@ -254,8 +288,7 @@ export const checkInService = {
         throw new HttpError(422, `Ticket ${ticket.number} isn't for ${day.label}, so it can't be checked in for that day.`, 'TICKET_WRONG_DAY');
       }
       const recorded = await recordTicketArrival(ticket.id, dayId, userId);
-      const row = (await findRosterTickets(eventId, dayId)).find((t) => t.id === ticket.id)!;
-      return { created: recorded.created, guest: null, ticket: toTicketRow(row) };
+      return { created: recorded.created, guest: null, ticket: ticketRow(ticket, recorded.checkInAt) };
     }
 
     let guestId = input.guestId as string;
@@ -289,8 +322,8 @@ export const checkInService = {
     const ticket = await findTicket(ticketId);
     if (!ticket || ticket.eventId !== eventId) throw new HttpError(404, 'Ticket not found');
     const removed = await undoTicketArrival(ticketId, dayId);
-    const row = (await findRosterTickets(eventId, dayId)).find((t) => t.id === ticketId);
-    return { removed, ticket: row ? toTicketRow(row) : null };
+    const listed = ticketAdmits(ticket) && ticketAdmitsDay(ticket.item, dayId);
+    return { removed, ticket: listed ? ticketRow(ticket, null) : null };
   },
 
   // Undo a wrong tap. Attendance-style hard delete: the row is removed

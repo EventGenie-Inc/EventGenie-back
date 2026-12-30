@@ -39,6 +39,7 @@ if (process.env.LOAD_TEST === '1' && isMainThread && process.argv[1]?.endsWith('
     const used = performance.eventLoopUtilization(elu);
     elu = performance.eventLoopUtilization();
     const out = {
+      cpuMs: (({ user, system }) => (user + system) / 1000)(process.cpuUsage()),
       eventLoop: { p50: ms(delay.percentile(50)), p99: ms(delay.percentile(99)), max: ms(delay.max), utilisation: Math.round(used.utilization * 1000) / 1000 },
       memory: { rssMb: Math.round(process.memoryUsage.rss() / 1048576), heapUsedMb: Math.round(process.memoryUsage().heapUsed / 1048576) },
       pools: [...pools].map((p) => ({ max: p.options.max, total: p.totalCount, idle: p.idleCount, waiting: p.waitingCount })),

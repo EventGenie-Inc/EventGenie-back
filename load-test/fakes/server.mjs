@@ -5,8 +5,9 @@
 //   :4010  Paystack   transaction initialize and verify, as in test mode, then
 //                     a signed charge.success (or charge.failed) webhook.
 //   :4020  Resend     POST /emails, with its 10-a-second team limit.
-//   :9099  Firebase   the Auth emulator's accounts:lookup, which the Admin SDK
-//                     calls on every request (verifyIdToken, checkRevoked).
+//   :9099  Firebase   GET /keys, Google's public signing keys, and the Auth
+//                     emulator's accounts:lookup (is this account disabled,
+//                     was it signed out everywhere).
 import crypto from 'node:crypto';
 import http from 'node:http';
 
@@ -30,12 +31,13 @@ const cfg = {
   resendMs: num('RESEND_MS', 150),
   resendPerSecond: num('RESEND_PER_SECOND', 10),
   firebaseMs: num('FIREBASE_LOOKUP_MS', 50),
+  firebaseDown: false,
 };
 if (!cfg.secret.startsWith('sk_test_loadtest')) throw new Error('The fake Paystack only runs with the load test key.');
 
 const fresh = () => ({
   initialized: 0, verified: 0, webhooksSent: 0, webhooksOk: 0, webhooksFailed: 0, webhooksGivenUp: 0, webhooksLost: 0, webhooksPending: 0, verifiesFailed: 0,
-  webhookMs: [], emailsAccepted: 0, emailsLimited: 0, firebaseLookups: 0, unknown: {},
+  webhookMs: [], emailsAccepted: 0, emailsLimited: 0, firebaseLookups: 0, firebaseKeys: 0, firebaseUnanswered: 0, unknown: {},
 });
 let stats = fresh();
 let transactions = new Map();
@@ -129,6 +131,15 @@ http.createServer(async (req, res) => {
     const now = Date.now();
     return json(res, 200, [...transactions.values()].filter((t) => !t.fails && now >= t.paidAt).map((t) => ({ reference: t.reference, delivered: !!t.delivered, lost: !!t.lost })));
   }
+  if (path === '/__admin/config' && req.method === 'POST') { Object.assign(cfg, await read(req), { secret: cfg.secret, webhookUrl: cfg.webhookUrl }); return json(res, 200, { ok: true }); }
+  // Sends the webhooks of `count` payments that were lost, 8 at a time.
+  if (path === '/__admin/deliver' && req.method === 'POST') {
+    const { count } = await read(req);
+    const lost = [...transactions.values()].filter((t) => t.lost).slice(0, count);
+    for (const t of lost) t.lost = false;
+    await Promise.all(Array.from({ length: 8 }, async () => { for (let t; (t = lost.pop());) await deliver(t); }));
+    return json(res, 200, { ok: true });
+  }
   if (path === '/__admin/reset' && req.method === 'POST') { stats = fresh(); transactions = new Map(); return json(res, 200, { ok: true }); }
 
   if (req.headers.authorization !== `Bearer ${cfg.secret}`) return json(res, 401, { status: false, message: 'Invalid key' });
@@ -182,6 +193,9 @@ http.createServer(async (req, res) => {
 
 http.createServer(async (req, res) => {
   const body = await read(req);
+  // Google out of reach: no answer at all until it is back.
+  if (cfg.firebaseDown) { stats.firebaseUnanswered++; return; }
+  if (req.url === '/keys') { stats.firebaseKeys++; return json(res, 200, { 'load-test-key': Buffer.from(process.env.FIREBASE_SIGNING_KEY ?? '', 'base64').toString() }, { 'cache-control': 'public, max-age=20000' }); }
   if (!req.url.includes('accounts:lookup')) return unknown(req, res);
   await wait(cfg.firebaseMs);
   stats.firebaseLookups++;

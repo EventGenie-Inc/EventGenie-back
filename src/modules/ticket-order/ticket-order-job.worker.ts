@@ -11,7 +11,7 @@ import { ticketOrderJobRepository, type ClaimedTicketJob } from './ticket-order-
 //  the organisation's Tenant Admins and e-velope's admins. The confirmation writes the job in its own transaction, so a paid order
 //  always has one, and answers Paystack without waiting for it.
 //
-//  Built one after another (a PDF is some 35 ms of work per ticket, during
+//  Built one after another (a PDF is some 10 ms of work per ticket, during
 //  which the server answers nobody), then sent through the slots every paced
 //  email in this process shares (waitForSendSlot, EMAIL_SENDS_PER_SECOND):
 //  Resend allows 10 a second for the whole team, invitations included.
@@ -38,6 +38,12 @@ const prepare: Record<ClaimedTicketJob['kind'], (job: ClaimedTicketJob) => Promi
   SOLD_OUT_REFUND_ALERT: (job) => ticketOrderEmails.prepareSoldOutRefundAlert(job.orderId),
   SOLD_OUT_BUYER: (job) => ticketOrderEmails.prepareSoldOutBuyer(job.orderId),
   SOLD_OUT_ORGANISER: (job) => ticketOrderEmails.prepareSoldOutOrganiser(job.orderId, job.recipientUserId),
+  PAID_TWICE_REFUND_ALERT: (job) => ticketOrderEmails.preparePaidTwiceRefundAlert(job.orderId, job.recipientUserId),
+  PAID_TWICE_BUYER: (job) => ticketOrderEmails.preparePaidTwiceBuyer(job.orderId, job.recipientUserId),
+  PAID_TWICE_ORGANISER: (job) => {
+    const [paymentId, userId] = job.recipientUserId.split(':') as [string, string];
+    return ticketOrderEmails.preparePaidTwiceOrganiser(job.orderId, paymentId, userId);
+  },
 };
 
 let wake: (() => void) | null = null;

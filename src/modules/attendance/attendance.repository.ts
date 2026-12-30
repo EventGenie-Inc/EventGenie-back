@@ -1,7 +1,7 @@
 import prisma from '../../shared/prisma/prisma.client.js';
-import { type Prisma } from '@prisma/client';
+import { attendingCount } from '../event-day/attending-count.js';
 
-type Db = Prisma.TransactionClient | typeof prisma;
+type Guest = { eventId: string; guestId: string };
 
 export const attendanceRepository = {
   findAll: (inviteId: string) =>
@@ -13,10 +13,20 @@ export const attendanceRepository = {
   findById: (id: string) =>
     prisma.attendance.findFirst({ where: { id }, include: { eventDay: true, invite: true } }),
 
-  // Accepts an optional transaction client — called internally by the
-  // RSVP-submit flow inside a prisma.$transaction.
-  create: (inviteId: string, eventDayId: string, db: Db = prisma) =>
-    db.attendance.create({ data: { inviteId, eventDayId } }),
+  // Both change who attends a day, so its count moves with them.
+  create: (invite: Guest, inviteId: string, eventDayId: string) =>
+    prisma.$transaction(async (tx) => {
+      const attending = await attendingCount.begin(tx, invite.eventId, [invite.guestId]);
+      const row = await tx.attendance.create({ data: { inviteId, eventDayId } });
+      await attending.finish();
+      return row;
+    }, { maxWait: 10_000, timeout: 15_000 }),
 
-  delete: (id: string) => prisma.attendance.delete({ where: { id } }),
+  delete: (invite: Guest, id: string) =>
+    prisma.$transaction(async (tx) => {
+      const attending = await attendingCount.begin(tx, invite.eventId, [invite.guestId]);
+      const row = await tx.attendance.delete({ where: { id } });
+      await attending.finish();
+      return row;
+    }, { maxWait: 10_000, timeout: 15_000 }),
 };

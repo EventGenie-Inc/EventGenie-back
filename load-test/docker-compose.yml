@@ -38,6 +38,10 @@ x-backend-env: &backend-env
   SENTRY_DSN: ""
   PLATFORM_COMMISSION_PERCENT: "2"
   PORT: "5000"
+  # Unset, the app's own defaults (src/shared/prisma/database-pool.ts).
+  DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-}
+  DATABASE_POOL_WAIT_MS: ${DATABASE_POOL_WAIT_MS:-}
+  DATABASE_BUSY_AFTER_MS: ${DATABASE_BUSY_AFTER_MS:-}
 
 services:
   postgres:
@@ -101,12 +105,14 @@ services:
       VERIFY_FAILURE_RATE: ${VERIFY_FAILURE_RATE:-0}
       RESEND_PER_SECOND: ${RESEND_PER_SECOND:-10}
       FIREBASE_LOOKUP_MS: ${FIREBASE_LOOKUP_MS:-50}
+      # The public half of the key run.mjs makes for each run's sign-ins.
+      FIREBASE_SIGNING_KEY: ${FIREBASE_SIGNING_KEY:-}
     volumes: ["./fakes:/fakes:ro"]
     ulimits: { nofile: 65535 }
     networks: [inner]
 
   backend:
-    image: evelope-load-test-backend
+    image: ${BACKEND_IMAGE:-evelope-load-test-backend}
     build: { context: .., dockerfile: load-test/Dockerfile }
     # Render: 1 CPU, 2 GB, one instance.
     cpus: 1
@@ -128,7 +134,7 @@ services:
     networks: [inner, edge]
 
   seed:
-    image: evelope-load-test-backend
+    image: ${BACKEND_IMAGE:-evelope-load-test-backend}
     profiles: [tools]
     environment:
       <<: *backend-env

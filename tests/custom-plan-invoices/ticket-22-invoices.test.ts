@@ -22,6 +22,7 @@ import { vendorPageService } from '../../src/modules/vendor-page/vendor-page.ser
 import { discoverVendor } from '../../src/modules/vendor/vendor-discovery.js';
 import { deleteVendorOrgs } from '../vendor/helpers.js';
 import { seatLockoutService } from '../../src/modules/user/seat-lockout.service.js';
+import { expectSafeToRepeat } from '../payments/safe-to-repeat.js';
 
 // ─────────────────────────────────────────
 //  Ticket 22, Round 3: MONTHLY INVOICES, GRACE AND FALLING BACK
@@ -527,6 +528,19 @@ describe('the customer\'s invoices (tenant admins only)', () => {
   }, 60_000);
 
   const NO_LONGER = { status: 'error', message: 'This invoice is no longer payable.', code: 'CUSTOM_PLAN_INVOICE_NOT_PAYABLE' };
+
+  it('paying, signed in or by the link, is safe to repeat (EG-80)', async () => {
+    const o = await billedOrg();
+    const sent = (await sendInvoice(o)).body.data;
+    const token = (sent.payUrl as string).split('/').pop()!;
+    let turn = 0;
+    await expectSafeToRepeat({
+      start: () => (turn++ % 2 ? request(app).post(`/api/custom-plan-invoices/pay/${token}`).send({}) : request(app).post(`/api/custom-plan-invoices/${sent.id}/pay`).set(as(o.admin)).send({})),
+      idOf: (data) => data['paymentId']!,
+      count: () => prisma.customPlanQuotePayment.count({ where: { invoiceId: sent.id } }),
+      change: (id, data) => prisma.customPlanQuotePayment.update({ where: { id }, data }),
+    });
+  }, 60_000);
 
   it('the pay link: shows only the organisation, number, period and amount; starts the checkout; stops once PAID', async () => {
     const o = await billedOrg();

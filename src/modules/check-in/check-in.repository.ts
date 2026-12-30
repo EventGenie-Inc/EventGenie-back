@@ -33,7 +33,8 @@ export type RosterInvite = Prisma.InviteGetPayload<{ select: ReturnType<typeof r
 // Nor is a guest whose places come from tickets (Ticket 9, Round A:
 // PLACES_FROM_RSVP): their tickets are on the list (`tickets`), each checked
 // in on its own, so they aren't a second, guest row too. An invited guest
-// whose tickets were all voided is back on it with their own answer.
+// whose tickets were all voided is back on it with their own answer. The whole
+// list, by the same rule, is roster.repository.ts's.
 const liveInvitedToDay = (eventId: string, eventDayId: string): Prisma.InviteWhereInput => ({
   eventId,
   isArchived: false,
@@ -42,17 +43,6 @@ const liveInvitedToDay = (eventId: string, eventDayId: string): Prisma.InviteWhe
 });
 
 export const checkInRepository = {
-  // The whole door list for a day in one query — the same shape as the
-  // guest export's findAllForExport (one findMany, relations selected in
-  // it, no per-guest round trips, no pagination). Newest invite first so
-  // the service's one-row-per-guest rule keeps the most recent.
-  findRoster: (eventId: string, eventDayId: string) =>
-    prisma.invite.findMany({
-      where: liveInvitedToDay(eventId, eventDayId),
-      select: rosterInviteSelect(eventDayId),
-      orderBy: { createdAt: 'desc' },
-    }),
-
   // One guest's live invites for the day (usually one; an organiser can
   // create a second, so callers must not assume).
   findGuestInvites: (eventId: string, guestId: string, eventDayId: string) =>

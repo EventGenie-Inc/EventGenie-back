@@ -13,6 +13,8 @@ import { ticketOrderJobRepository } from './ticket-order-job.repository.js';
 import { ticketOrderJobWorker } from './ticket-order-job.worker.js';
 import { ticketStockRepository, type StockLine } from './ticket-stock.repository.js';
 import { buyerGuestService } from './buyer-guest.service.js';
+import { nextCheckOfOthers } from './duplicate-payment.util.js';
+import { attendingCount } from '../event-day/attending-count.js';
 
 // ─────────────────────────────────────────
 //  CONFIRMING A TICKET ORDER (ticket sales Round B; STEERING "Ticket sales")
@@ -21,8 +23,10 @@ import { buyerGuestService } from './buyer-guest.service.js';
 //  come here, inside one transaction with the order's row locked, so two
 //  arriving together confirm it once. By the paid reference:
 //   - a reference already handled: nothing (a redelivery);
-//   - the order already paid through ANOTHER reference: a second payment,
-//     PAYMENT_DUPLICATE for the super admin (a dashboard refund), no tickets;
+//   - the order already paid through ANOTHER reference: a second payment
+//     (duplicate-payment.util.ts), no tickets, the order untouched. Paystack
+//     paid it to the organiser, who owes it back: the same three are told as
+//     for SOLD_OUT, by the queue;
 //   - the amount, currency, subaccount or split not the order's snapshot:
 //     UNDER_REVIEW (PAYMENT_MISMATCH), alerted, no tickets, its stock freed;
 //   - paid after its hold was given back, with too little stock left for it
@@ -111,8 +115,11 @@ const voidTickets = async (
   const targets = order.tickets.filter((t) => t.status === 'VALID' && (ticketIds === null || ticketIds.includes(t.id)));
   if (targets.length === 0) return [];
   const now = new Date();
-  // Before their invite is touched or the stock is: the one lock order.
-  if (order.guestId) await buyerGuestService.lockGuest(tx, order.guestId);
+  // Before their invite is touched or the stock is: the one lock order. The
+  // event is shared first: the rows written after this name it too.
+  await tx.$queryRaw`SELECT "id" FROM "Event" WHERE "id" = ${order.eventId} FOR KEY SHARE`;
+  // An invited guest with no ticket left counts by their own reply again.
+  const attending = await attendingCount.begin(tx, order.eventId, order.guestId ? [order.guestId] : []);
   await tx.issuedTicket.updateMany({
     where: { id: { in: targets.map((t) => t.id) }, status: 'VALID' },
     data: { status, voidedAt: now, ...extra },
@@ -123,7 +130,7 @@ const voidTickets = async (
   const freed = order.items
     .map((i): StockLine => ({ ...i, quantity: targets.filter((t) => t.orderItemId === i.id).length }))
     .filter((l) => l.quantity > 0);
-  await ticketStockRepository.unsell(tx, order.eventId, freed);
+  await ticketStockRepository.unsell(tx, order.eventId, freed, await attending.delta());
   return targets.map((t) => t.id);
 };
 
@@ -145,7 +152,10 @@ export const ticketOrderConfirmService = {
 
     // Paid already, through another reference: a second payment.
     if (order.paidReference && order.paidReference !== reference) {
-      await tx.ticketOrderPayment.update({ where: { id: current.id }, data: { status: 'DUPLICATE' } });
+      await tx.ticketOrderPayment.update({
+        where: { id: current.id },
+        data: { status: 'DUPLICATE', duplicatePaidAt: occurredAt ?? new Date(), paystackTransactionId: transactionId, actualFeeCents: feesOf(data) },
+      });
       await recordDuplicatePayment(ctx, {
         product: 'TICKET',
         reference,
@@ -158,9 +168,16 @@ export const ticketOrderConfirmService = {
         currency: order.currency,
         ...(occurredAt && { occurredAt }),
         duplicates: { reference: order.paidReference, relatedId: order.id, description: `ticket order ${order.id} for this event` },
+        alert: 'queued',
       });
+      await ticketOrderJobRepository.enqueuePaidTwice(tx, order, current.id);
+      ctx.after(async () => ticketOrderJobWorker.wake());
       return { outcome: 'duplicate' };
     }
+
+    // Settled by this payment, whatever comes of it: its other attempts could
+    // still be paid too, and a webhook can be lost.
+    const paymentCheckDueAt = nextCheckOfOthers(order.payments, reference);
 
     // The money, the subaccount and the split, against the snapshot.
     const amount = checkAmount(data, order.totalCents, order.currency);
@@ -183,7 +200,7 @@ export const ticketOrderConfirmService = {
       await tx.ticketOrderPayment.update({ where: { id: current.id }, data: { status: 'MISMATCH' } });
       await tx.ticketOrder.update({
         where: { id: order.id },
-        data: { status: 'UNDER_REVIEW', reviewReason: 'PAYMENT_MISMATCH', paidReference: reference, paystackTransactionId: transactionId, paymentCheckDueAt: null },
+        data: { status: 'UNDER_REVIEW', reviewReason: 'PAYMENT_MISMATCH', paidReference: reference, paystackTransactionId: transactionId, paymentCheckDueAt },
       });
       if (!amount.ok) {
         await recordAmountMismatch(ctx, {
@@ -249,6 +266,9 @@ export const ticketOrderConfirmService = {
     // nothing left.
     const fromHold = order.holdReleasedAt === null;
     const buyer = await buyerGuestService.lockBuyer(tx, order);
+    if (!fromHold) await ticketStockRepository.ensureDayCountsWithin(tx, order.eventId, order.items);
+    // A buyer who had replied: their tickets count from now on, not the reply.
+    const attending = buyer || order.guestId ? await attendingCount.begin(tx, order.eventId, [order.guestId ?? buyer!.id]) : null;
     if (!fromHold && (await ticketStockRepository.sellIfRoom(tx, order.eventId, order.items)) !== null) {
       await tx.ticketOrderPayment.update({ where: { id: current.id }, data: { status: 'SUCCEEDED' } });
       await tx.ticketOrder.update({
@@ -262,7 +282,7 @@ export const ticketOrderConfirmService = {
           paidReference: reference,
           paystackTransactionId: transactionId,
           actualFeeCents: feesOf(data),
-          paymentCheckDueAt: null,
+          paymentCheckDueAt,
         },
       });
       await recordUngrantedPayment(ctx, {
@@ -312,7 +332,7 @@ export const ticketOrderConfirmService = {
         paystackTransactionId: transactionId,
         actualFeeCents,
         holdReleasedAt: order.holdReleasedAt ?? now,
-        paymentCheckDueAt: null,
+        paymentCheckDueAt,
       },
     });
     // The buyer becomes a guest of the event, with their tickets (Ticket 9,
@@ -413,7 +433,8 @@ export const ticketOrderConfirmService = {
     await ticketOrderJobRepository.enqueue(tx, order, 'CONFIRMATION_EMAIL');
     ctx.after(async () => ticketOrderJobWorker.wake());
     // Last: the busiest rows, held only until the commit.
-    if (fromHold) await ticketStockRepository.sellHeld(tx, order.eventId, order.items);
+    if (fromHold) await ticketStockRepository.sellHeld(tx, order.eventId, order.items, await attending?.delta());
+    else await attending?.finish();
     return { outcome: 'confirmed' };
   },
 
@@ -472,6 +493,20 @@ export const ticketOrderConfirmService = {
       data: { status, organiserRefundedOn: null, ...(status === 'REVERSED' && { disputeStatus: 'LOST' }), reviewReason: null },
     });
     return { voided: voided.length, alreadyTakenBack: false };
+  },
+
+  // The same for an order's second payment: only that payment is taken back.
+  // The order's tickets were paid for by the first, and stay.
+  takeBackDuplicateWithinTransaction: async (
+    ctx: WebhookContext,
+    paymentId: string,
+    status: 'REFUNDED' | 'REVERSED'
+  ): Promise<{ alreadyTakenBack: boolean }> => {
+    const { tx } = ctx;
+    const { orderId } = await tx.ticketOrderPayment.findUniqueOrThrow({ where: { id: paymentId } });
+    await ticketOrderRepository.lock(tx, orderId);
+    const { count } = await tx.ticketOrderPayment.updateMany({ where: { id: paymentId, takenBackAs: null }, data: { takenBackAs: status, organiserRefundedOn: null } });
+    return { alreadyTakenBack: count === 0 };
   },
 
   // A chargeback opened: UNDER_REVIEW (DISPUTE), the tickets stay valid.

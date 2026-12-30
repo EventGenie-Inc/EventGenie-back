@@ -8,8 +8,9 @@ import { buildOrderToken } from '../check-in-pass/check-in-pass-token.util.js';
 import { paymentAccountRepository } from '../payment-account/payment-account.repository.js';
 import { buildPaymentAlertEmail } from '../payment-alert/payment-alert.service.js';
 import { ticketOrderRepository, type OrderRow } from './ticket-order.repository.js';
-import { admittedDaysOf, namedTicket, orderHasTickets, ticketLabel, ticketPayloadOf } from './ticket-order-view.js';
+import { admittedDaysOf, namedTicket, isRefundDue, orderHasTickets, ticketLabel, ticketPayloadOf } from './ticket-order-view.js';
 import { buyerGuestService } from './buyer-guest.service.js';
+import { isDuplicateRefundDue } from './duplicate-payment.util.js';
 import { organiserEmailOf } from '../user/organiser-email.util.js';
 import { ACTIVE_TENANT_ADMIN } from './ticket-order-job.repository.js';
 import { buildInviteRsvpLink } from '../invite/invite-message.util.js';
@@ -136,12 +137,8 @@ const pdfInputOf = async (order: OrderRow, event: EventRow, tickets: ReturnType<
   })),
 });
 
-// An order paid after its tickets sold out, still to be refunded (null once
-// it has been, or when it is under review for anything else), and what the
-// buyer and the organiser are both told about it.
-const loadSoldOut = async (orderId: string) => {
-  const order = await ticketOrderRepository.findById(orderId);
-  if (!order || order.status !== 'UNDER_REVIEW' || order.reviewReason !== 'SOLD_OUT') return null;
+// What the buyer and the organiser are both told about a payment to refund.
+const refundFactsOf = async (order: OrderRow) => {
   const event = await loadEvent(order.eventId);
   const tenant = await prisma.tenant.findUniqueOrThrow({ where: { id: order.tenantId }, select: { email: true } });
   return {
@@ -152,6 +149,21 @@ const loadSoldOut = async (orderId: string) => {
     contact: (await organiserEmailOf(event)) ?? tenant.email,
     facts: [`Order reference: ${order.id}`, ...order.items.map((i) => `${i.quantity} × ${i.typeName}`)],
   };
+};
+
+// An order paid after its tickets sold out, still to be refunded: null once
+// it has been, or when it is under review for anything else.
+const loadSoldOut = async (orderId: string) => {
+  const order = await ticketOrderRepository.findById(orderId);
+  return order && isRefundDue(order) ? refundFactsOf(order) : null;
+};
+
+// The same for the second payment of an order paid twice.
+const loadPaidTwice = async (orderId: string, paymentId: string) => {
+  const order = await ticketOrderRepository.findById(orderId);
+  const payment = order?.payments.find((p) => p.id === paymentId);
+  if (!order || !payment || !isDuplicateRefundDue(payment)) return null;
+  return { ...(await refundFactsOf(order)), payment, hasTickets: order.tickets.some((t) => t.status === 'VALID') };
 };
 
 const validTickets = (order: OrderRow, event: EventRow) => ticketsFor(order, event).filter((t) => t.ticket.status === 'VALID');
@@ -314,6 +326,81 @@ export const ticketOrderEmails = {
     });
     return {
       send: () => sendEmailAttempt({ to: admin.email, from: organisationFrom(), subject, html, text }, `ticket-sold-out-organiser/${order.id}/${userId}`),
+    };
+  },
+
+  // An order paid twice (EG-80, Round 3): the same three, about the second
+  // payment only.
+  preparePaidTwiceRefundAlert: async (orderId: string, paymentId: string): Promise<PreparedEmail | null> => {
+    const twice = await loadPaidTwice(orderId, paymentId);
+    if (!twice) return null;
+    const { order, event, amount, organiser, contact, payment } = twice;
+    const email = buildPaymentAlertEmail({
+      kind: 'DUPLICATE_PAYMENT',
+      subject: 'Refund needed: a ticket order was paid for twice',
+      lines: [
+        'The buyer paid for the same order a second time. The second payment issued no tickets; the order and its tickets are as they were.',
+        `Paystack paid it to ${organiser}, so the refund is theirs to pay (Ticketing Terms 6.1). They and the buyer are being emailed to say so.`,
+        "Don't refund it from Paystack's dashboard as well, or the buyer is paid back twice.",
+      ],
+      facts: [
+        `Reference: ${payment.reference}`,
+        `Duplicates: ${order.paidReference ?? 'none'}`,
+        `Amount: ${amount}`,
+        `Order: ${order.id}`,
+        `Event: ${event.name} (${event.id})`,
+        `Organiser: ${organiser}, ${contact}`,
+      ],
+    });
+    return {
+      send: () => (email ? sendEmailAttempt(email, `ticket-paid-twice-alert/${paymentId}`) : Promise.resolve({ ok: false, reason: 'ADMIN_EMAIL is not set', retryable: true })),
+    };
+  },
+
+  preparePaidTwiceBuyer: async (orderId: string, paymentId: string): Promise<PreparedEmail | null> => {
+    const twice = await loadPaidTwice(orderId, paymentId);
+    if (!twice) return null;
+    const { order, event, amount, organiser, contact, facts, payment, hasTickets } = twice;
+    const subject = `You paid twice for ${event.name}: your second payment will be refunded`;
+    const { html, text } = renderEmail({
+      subject,
+      preheader: `Your second payment of ${amount} will be refunded.`,
+      blocks: [
+        { kind: 'eyebrow', text: 'Paid twice' },
+        { kind: 'title', text: event.name },
+        {
+          kind: 'paragraph',
+          text: `We received two payments for the same order. ${hasTickets ? 'Your tickets are paid for by the first and stay valid. ' : ''}The second, of ${amount}, bought nothing extra, and ${organiser} will refund it. Contact them at ${contact}.`,
+        },
+        { kind: 'details', groups: [{ heading: null, lines: [...facts, `Second payment: ${payment.reference}`] }] },
+        { kind: 'button', label: 'View your order', href: orderLink(order.id) },
+      ],
+      reason: 'You received this because you paid for tickets with this email address.',
+    });
+    return {
+      send: () => sendEmailAttempt({ to: order.buyerEmail, from: fromHeader(event), replyTo: contact, subject, html, text }, `ticket-paid-twice-buyer/${paymentId}`),
+    };
+  },
+
+  preparePaidTwiceOrganiser: async (orderId: string, paymentId: string, userId: string): Promise<PreparedEmail | null> => {
+    const twice = await loadPaidTwice(orderId, paymentId);
+    if (!twice) return null;
+    const { order, event, amount, contact, facts, payment } = twice;
+    const admin = await prisma.user.findFirst({ where: { id: userId, tenantId: order.tenantId, ...ACTIVE_TENANT_ADMIN }, select: { email: true } });
+    if (!admin) return null;
+    const { subject, html, text } = organisationEmail(event, {
+      subject: `Refund due to a buyer who paid twice for ${event.name}`,
+      title: 'A buyer paid twice for one order',
+      lines: [
+        `${order.buyerName} paid ${amount} for the same order a second time. The second payment issued no tickets, but it is paid out to you like any other.`,
+        'Please refund the second payment. Refunds are yours to pay, directly to the buyer (Ticketing Terms 6.1): e-velope does not pay them for you. The order itself, and its tickets, stay as they are.',
+        `We've told the buyer you'll refund them, and to contact you at ${contact}.`,
+        "Once you've paid it, mark the second payment as refunded in your ticket sales, with the date and a note such as the EFT reference. The buyer's order page then says so.",
+      ],
+      facts: [`Buyer: ${order.buyerName}, ${order.buyerEmail}`, ...facts, `Second payment's reference: ${payment.reference}`],
+    });
+    return {
+      send: () => sendEmailAttempt({ to: admin.email, from: organisationFrom(), subject, html, text }, `ticket-paid-twice-organiser/${paymentId}/${userId}`),
     };
   },
 

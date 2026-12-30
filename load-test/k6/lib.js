@@ -1,14 +1,16 @@
 // Shared by the three scenarios. No secret here is a real one: they are the
 // made-up values of docker-compose.yml.
 import http from 'k6/http';
+import { sleep as pauseFor } from 'k6';
 import crypto from 'k6/crypto';
-import encoding from 'k6/encoding';
-import { Rate, Trend } from 'k6/metrics';
+import { Counter, Rate, Trend } from 'k6/metrics';
 
 export const BASE = __ENV.BASE_URL || 'http://127.0.0.1:8088';
 if (!/^http:\/\/(127\.0\.0\.1|localhost):8088$/.test(BASE)) throw new Error('The load test only runs against its own local stack.');
 
 export const failed = new Rate('failed'); // a request that broke: a 5xx, a timeout, an unexpected refusal
+export const busy = new Counter('busy'); // answered 503 with Retry-After
+const RETRIES = Number(__ENV.RETRIES || 3);
 // How each buyer or scan ended, counted by run.mjs from k6's log.
 export const outcome = (text) => console.log(`outcome|${text}|`);
 // How long the caller waited, answered or not: k6's own http_req_duration
@@ -25,38 +27,45 @@ export const minuteTag = (since) => String(Math.floor((Date.now() - since) / 600
 // aren't one network.
 export const ipFor = (n) => `10.${(n >> 16) & 255}.${(n >> 8) & 255}.${n & 255}`;
 
-export const call = (method, path, body, { name, since, headers = {}, ok = [200, 201], timeout = '30s' }) => {
+export const call = (method, path, body, { name, since, headers = {}, ok = [200, 201], timeout = '30s', first }) => {
   const minute = minuteTag(since || started);
-  const asked = Date.now();
-  const res = http.request(method, `${BASE}${path}`, body ? JSON.stringify(body) : null, {
-    headers: Object.assign({ 'Content-Type': 'application/json' }, headers),
-    tags: { name, minute },
-    timeout,
-  });
-  took.add(Date.now() - asked, { name, minute });
+  const asked = first ? first.asked : Date.now();
+  let res;
+  // A busy server says when to ask again (503, Retry-After), and the page
+  // does, up to RETRIES times, a little apart from everyone else. The wait
+  // counts in `took`; only the last answer can count as failed.
+  for (let attempt = 0; ; attempt++) {
+    res = first && attempt === 0 ? first.res : http.request(method, `${BASE}${path}`, body ? JSON.stringify(body) : null, {
+      headers: Object.assign({ 'Content-Type': 'application/json' }, headers),
+      tags: { name, minute },
+      timeout,
+    });
+    const after = res.status === 503 ? Number(res.headers['Retry-After']) : 0;
+    if (after) busy.add(1, { name });
+    if (!after || attempt >= RETRIES) break;
+    pauseFor(after + Math.random());
+  }
+  // One of several sent together has its own time, not the slowest one's.
+  const own = first && res === first.res && res.status !== 0 ? res.timings.blocked + res.timings.duration : Date.now() - asked;
+  took.add(own, { name, minute });
   const good = ok.includes(res.status);
   failed.add(!good, { name, minute });
   if (!good) outcome(`${name} ${res.status === 0 ? 'no answer (' + res.error_code + ')' : res.status}`);
   return res;
 };
 
-export const b64url = (s) => encoding.b64encode(s, 'rawurl');
-const JWT_SECRET = 'load-test-session-secret-not-a-real-one';
-const QR_SECRET = 'load-test-checkin-qr-secret-not-a-real-one';
-
-// A signed-in member: an unsigned Firebase ID token, which only the SDK's
-// emulator mode accepts, and the session token the backend signs after 2FA.
-export const signIn = (uid, email, role) => {
-  const now = Math.floor(Date.now() / 1000) - 10;
-  const part = (o) => b64url(JSON.stringify(o));
-  const firebase = `${part({ alg: 'none', typ: 'JWT' })}.${part({
-    iss: 'https://securetoken.google.com/evelope-load-test', aud: 'evelope-load-test', sub: uid, user_id: uid, email, auth_time: now, iat: now, exp: now + 6 * 3600, firebase: { identities: {}, sign_in_provider: 'password' },
-  })}.`;
-  const unsigned = `${part({ alg: 'HS256', typ: 'JWT' })}.${part({ userId: uid, firebaseUid: uid, email, role, tenantId: 'ltorgfnb0000000000000000', iat: now, exp: now + 6 * 3600 })}`;
-  return { Authorization: `Bearer ${firebase}`, 'X-Session-Token': `${unsigned}.${crypto.hmac('sha256', JWT_SECRET, unsigned, 'base64rawurl')}` };
+// Several reads at the same moment, as a browser sends them.
+const together = (reads) => {
+  const asked = Date.now();
+  const answers = http.batch(reads.map(([path, o]) => ['GET', `${BASE}${path}`, null, { headers: o.headers, tags: { name: o.name, minute: minuteTag(o.since || started) }, timeout: '30s' }]));
+  return reads.map(([path, o], i) => call('GET', path, null, Object.assign({ first: { res: answers[i], asked } }, o)));
 };
 
-export const scannerId = (n) => `ltscanner${String(n).padStart(15, '0')}`;
+// BROWSER=1: with the event page a buyer asks for the feature flags, as the
+// site does. It shows no tickets until it has both.
+export const BROWSER = __ENV.BROWSER === '1';
+
+const QR_SECRET = 'load-test-checkin-qr-secret-not-a-real-one';
 
 // Ticket n of a seeded event, as its QR code (check-in-pass-token.util.ts).
 export const qrCode = (key, n) => {
@@ -80,7 +89,9 @@ export const buy = ({ shareToken, n, since, types, think, sleep }) => {
   const pause = ([min, max]) => max > 0 && sleep(min + Math.random() * (max - min));
 
   if (START === 'page') {
-    if (call('GET', `/api/public-events/${shareToken}`, null, opts('event page')).status !== 200) return 'page failed';
+    const page = [`/api/public-events/${shareToken}`, opts('event page')];
+    const answers = BROWSER ? together([page, ['/api/config/features', opts('feature flags')]]) : [call('GET', page[0], null, page[1])];
+    if (answers.some((res) => res.status !== 200)) return 'page failed';
     pause(think[0]);
   }
 

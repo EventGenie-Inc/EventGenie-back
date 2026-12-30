@@ -16,7 +16,7 @@ import {
   PAYMENT_PROVIDER_UNAVAILABLE_MESSAGE,
 } from '../../shared/payments/payment-errors.util.js';
 import { checkAmount, paidAtOf, transactionIdOf } from '../../shared/payments/paystack-payload.util.js';
-import { lockPaymentScope, reuseCutoff, reuseEndsAt, PENDING_CHECKOUT_REUSE_MS } from '../../shared/payments/pending-checkout.util.js';
+import { lockPaymentScope, reuseEndsAt, PENDING_CHECKOUT_REUSE_MS } from '../../shared/payments/pending-checkout.util.js';
 import { checkoutCancelUrl } from '../../shared/payments/checkout-cancel.util.js';
 import { tenantRepository } from '../tenant/tenant.repository.js';
 import { paymentLedgerService } from '../payment-ledger/payment-ledger.service.js';
@@ -237,7 +237,7 @@ export const creditPurchaseService = {
     const reference = generateReference();
     const claim = await prisma.$transaction(async (tx) => {
       await lockPaymentScope(tx, `credits:${tenantId}`);
-      const pending = await creditPurchaseRepository.findRecentPending(tenantId, reuseCutoff(), tx);
+      const pending = await creditPurchaseRepository.findRecentPending(tenantId, tx);
       if (pending) return { kind: 'existing' as const, pending };
       const purchase = await creditPurchaseRepository.create(
         { tenantId, createdById: user.id, amountCents: priced.totalCents, lines: priced.lines, paymentRef: reference },

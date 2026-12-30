@@ -9,7 +9,7 @@ import { formatDocumentNumber, nextDocumentNumber } from '../../shared/utils/doc
 import * as paystackClient from '../../shared/payments/paystack.client.js';
 import { describePaystackFailure } from '../../shared/payments/paystack.client.js';
 import { toPaymentHttpError, PAYMENT_IN_PROGRESS, PAYMENT_IN_PROGRESS_MESSAGE } from '../../shared/payments/payment-errors.util.js';
-import { lockPaymentScope, reuseCutoff } from '../../shared/payments/pending-checkout.util.js';
+import { lockPaymentScope, standingPending } from '../../shared/payments/pending-checkout.util.js';
 import { checkoutCancelUrl } from '../../shared/payments/checkout-cancel.util.js';
 import { PAYMENT_TRANSACTION_OPTIONS } from '../payment-webhook/payment-context.util.js';
 import { paymentLedgerService } from '../payment-ledger/payment-ledger.service.js';
@@ -544,7 +544,7 @@ export const customPlanInvoiceService = {
         throw new HttpError(409, `Invoice ${invoice.number} is for a custom plan your organisation is no longer on. Contact us.`, CODES.PLAN_CHANGED);
       }
       const pending = await tx.customPlanQuotePayment.findFirst({
-        where: { invoiceId, status: 'PENDING', purchasedAt: { gte: reuseCutoff(now) } },
+        where: { invoiceId, ...standingPending(now) },
         orderBy: { purchasedAt: 'desc' },
       });
       if (pending) return { kind: 'existing' as const, payment: pending, invoice };

@@ -14,6 +14,7 @@ export const deviceTokenRepository = {
   findByHash: (tokenHash: string) =>
     prisma.deviceToken.findUnique({
       where: { tokenHash },
+      include: { user: { select: { firebaseUid: true } } },
     }),
 
   // A successful exchange: record the use and slide the expiry (the new

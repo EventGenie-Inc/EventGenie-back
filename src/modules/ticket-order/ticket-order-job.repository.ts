@@ -38,6 +38,21 @@ export const ticketOrderJobRepository = {
     });
   },
 
+  // An order's second payment: the same three are told, once each for that
+  // payment (its id is part of the job's unique key).
+  enqueuePaidTwice: async (tx: Prisma.TransactionClient, order: { id: string; eventId: string; tenantId: string }, paymentId: string) => {
+    const admins = await tx.user.findMany({ where: { tenantId: order.tenantId, ...ACTIVE_TENANT_ADMIN }, select: { id: true } });
+    const job = { orderId: order.id, eventId: order.eventId, recipientUserId: paymentId };
+    await tx.ticketOrderJob.createMany({
+      data: [
+        { ...job, kind: 'PAID_TWICE_REFUND_ALERT' },
+        { ...job, kind: 'PAID_TWICE_BUYER' },
+        ...admins.map((a) => ({ ...job, kind: 'PAID_TWICE_ORGANISER' as const, recipientUserId: `${paymentId}:${a.id}` })),
+      ],
+      skipDuplicates: true,
+    });
+  },
+
   // Paid orders whose email never went and that have no job: paid on the
   // release before EG-80, or during its deploy.
   enqueueMissing: (eventIds?: string[]) =>

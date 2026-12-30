@@ -1,6 +1,7 @@
 import { buildPassPayload } from '../check-in-pass/check-in-pass-token.util.js';
 import { type TicketFeePayer } from '@prisma/client';
 import { formatGuestDate } from '../../shared/utils/guest-date.util.js';
+import { isDuplicateRefundDue } from './duplicate-payment.util.js';
 import { orderMoney } from './ticket-order-money.util.js';
 import { type OrderRow } from './ticket-order.repository.js';
 import { type OrderDayView, type OrderTicketView, type OrderView, type TicketsPdfState } from './ticket-order.types.js';
@@ -133,6 +134,29 @@ const dayView = (d: EventForView['eventDays'][number], withLink: boolean): Order
 export const allInPriceOf = (unitPriceCents: number, commissionBps: number, feePayer: TicketFeePayer): number =>
   priceTicketOrder({ unitPriceCents, quantity: 1, feePayer }, getTicketFeeConfig(commissionBps)).totalCents;
 
+const duplicatePaymentsOf = (order: OrderRow, sellerName: string | null): OrderView['duplicatePayments'] => {
+  const amount = `R${(order.totalCents / 100).toFixed(2)}`;
+  const seller = sellerName ?? 'The organiser';
+  return order.payments.flatMap((p) =>
+    p.duplicatePaidAt === null
+      ? []
+      : [
+          {
+            paymentId: p.id,
+            amountCents: order.totalCents,
+            paidAt: p.duplicatePaidAt,
+            refundDue: isDuplicateRefundDue(p),
+            refundedOn: p.organiserRefundedOn ? p.organiserRefundedOn.toISOString().slice(0, 10) : null,
+            message: p.takenBackAs
+              ? `Your second payment of ${amount} for this order was returned to you.`
+              : p.organiserRefundedOn
+                ? `${seller} has recorded your refund of ${amount} on ${formatGuestDate(p.organiserRefundedOn)}, for the second time you paid for this order.`
+                : `You paid twice for this order. ${seller} will refund your second payment of ${amount}.`,
+          },
+        ]
+  );
+};
+
 export const toOrderView = (order: OrderRow, event: EventForView, now: Date = new Date()): OrderView => {
   const confirmed = orderHasTickets(order);
   const latest = order.payments[order.payments.length - 1] ?? null;
@@ -185,5 +209,6 @@ export const toOrderView = (order: OrderRow, event: EventForView, now: Date = ne
           message: `${sellerName ?? 'The organiser'} has recorded your refund of R${(order.totalCents / 100).toFixed(2)} on ${formatGuestDate(order.organiserRefundedOn)}.`,
         }
       : null,
+    duplicatePayments: duplicatePaymentsOf(order, sellerName),
   };
 };

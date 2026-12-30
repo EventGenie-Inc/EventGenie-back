@@ -148,7 +148,8 @@ export const recordDuplicatePayment = async (
     // The earlier payment this one duplicates.
     duplicates: { reference: string | null; relatedId: string | null; description: string };
     // Replaces the generic alert's wording (still one alert, after commit).
-    alert?: PaymentAlertOverride;
+    // 'queued': the caller has put its alert in a queue instead.
+    alert?: PaymentAlertOverride | 'queued';
   }
 ): Promise<void> => {
   await paymentLedgerRepository.create(
@@ -185,8 +186,10 @@ export const recordDuplicatePayment = async (
     },
     ctx.tx
   );
+  if (input.alert === 'queued') return;
+  const { alert } = input;
   ctx.after(async () => {
-    await paymentAlertService.send(input.alert ? { kind: 'DUPLICATE_PAYMENT', ...input.alert } : {
+    await paymentAlertService.send(alert ? { kind: 'DUPLICATE_PAYMENT', ...alert } : {
       kind: 'DUPLICATE_PAYMENT',
       subject: `Duplicate payment: the ${PRODUCT_LABEL[input.product]} was paid for twice`,
       lines: [

@@ -20,11 +20,10 @@ export interface DayRosterRow {
   checkedInAt: string | null;
 }
 
-// All counts are PEOPLE, plus-ones included, and every one is derived from
-// the same rows returned in `guests`, so the numbers can never disagree with
-// the list beside them.
+// All counts are PEOPLE, plus-ones included, and every one is of the whole
+// day by the rule `guests` lists them by, whatever the search or the page.
 export interface DayRosterCounts {
-  // Everyone invited to this day — the length of the list.
+  // Everyone invited to this day — the length of the whole list.
   invited: number;
   // Said YES to this day: the forecast "expected vs arrived" is measured against.
   expected: number;
@@ -56,13 +55,27 @@ export interface DayRosterTicketRow {
   checkedInAt: string | null;
 }
 
+// GET …/days/:dayId?search&status&list&limit&guestsAfter&ticketsAfter
+// (EG-80, Round 3), as they arrive.
+export interface DayRosterQuery {
+  search?: unknown;
+  status?: unknown;
+  list?: unknown;
+  limit?: unknown;
+  guestsAfter?: unknown;
+  ticketsAfter?: unknown;
+}
+
 export interface DayRoster {
   day: { id: string; label: string; date: Date; locationType: 'VENUE' | 'ONLINE'; location: string | null; address: string | null; onlineUrl: string | null };
   counts: DayRosterCounts;
   guests: DayRosterRow[];
-  // Every valid ticket that admits the day; [] for a free event.
+  // The valid tickets that admit the day, this page's; [] for a free event.
   tickets: DayRosterTicketRow[];
   ticketCounts: { valid: number; arrived: number };
+  // guestsNext and ticketsNext: what to send as guestsAfter and ticketsAfter
+  // for the next page; null when there is none.
+  paging: { limit: number; guestsNext: string | null; ticketsNext: string | null };
 }
 
 // Exactly one of the two. inviteToken is the invitation's own token — what a

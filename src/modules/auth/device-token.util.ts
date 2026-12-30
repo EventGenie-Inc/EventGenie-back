@@ -125,10 +125,11 @@ export const assertDeviceTokenUsable = async (rawToken: string, userId: string):
 
 // Revocation entry points. Each caller supplies its own reason (see
 // REVOKE_REASON) so the audit trail says WHY, not just when.
-export const revokeDeviceTokenByValue = async (rawToken: string, reason: string): Promise<void> => {
+export const revokeDeviceTokenByValue = async (rawToken: string, reason: string): Promise<string | null> => {
   const record = await deviceTokenRepository.findByHash(hashToken(rawToken));
-  if (!record) return; // Already gone, or never existed — logout is idempotent either way.
+  if (!record) return null; // Already gone, or never existed — logout is idempotent either way.
   await deviceTokenRepository.revoke(record.id, reason);
+  return record.user.firebaseUid;
 };
 
 export const revokeAllDeviceTokensForUser = async (userId: string, reason: string): Promise<void> => {

@@ -19,6 +19,7 @@ import { seatLockoutService } from '../../src/modules/user/seat-lockout.service.
 import { paymentMaintenanceService } from '../../src/modules/payment-reconciliation/payment-maintenance.service.js';
 import { subscriptionService } from '../../src/modules/subscription/subscription.service.js';
 import { ONCE_OFF_PRICES_CENTS } from '../../src/modules/subscription/subscription-plans.config.js';
+import { expectSafeToRepeat } from '../payments/safe-to-repeat.js';
 
 // ─────────────────────────────────────────
 //  Ticket 14, Round 8, Part D: ONCE-OFF PLANS (they replace Event Passes)
@@ -490,6 +491,16 @@ describe('the payment', () => {
     expect(other.status).toBe(409);
     expect(other.body.code).toBe('PAYMENT_ALREADY_PENDING');
     expect(other.body.details.pending).toMatchObject({ product: 'ONCE_OFF', onceOffTier: 'SPARK' });
+  });
+
+  it('is safe to repeat (EG-80)', async () => {
+    const o = await org();
+    await expectSafeToRepeat({
+      start: () => startCheckout(o, 'SPARK'),
+      idOf: (data) => data['purchaseId']!,
+      count: () => prisma.onceOffPurchase.count({ where: { tenantId: o.tenantId } }),
+      change: (id, data) => prisma.onceOffPurchase.update({ where: { id }, data }),
+    });
   });
 });
 

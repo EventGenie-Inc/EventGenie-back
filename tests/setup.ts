@@ -59,6 +59,10 @@ process.env.PAYMENTS_ALERT_EMAIL = '';
 // ─────────────────────────────────────────
 process.env.EMAIL_SENDS_PER_SECOND = '1000';
 
+// The public event page keeps nothing between requests here (EG-80, Round 3):
+// a test sees its own change at once. The cache's own tests set a time.
+process.env.PUBLIC_EVENT_CACHE_MS = '0';
+
 // ─────────────────────────────────────────
 //  SMS — no test ever reaches SMSPortal: every text goes to the fake
 //  provider (tests/helpers/fake-sms.ts), installed below and reset before
@@ -150,6 +154,15 @@ if (process.env.DATABASE_URL_TEST) {
 //  so it is harmless to let it run for real.
 // ─────────────────────────────────────────
 export const mockVerifyIdToken = vi.fn();
+
+// EG-80, Round 3: tokens are verified in firebase-token.ts, not by the SDK.
+// Every caller goes through its one function, which here asks the same mock,
+// with the SDK's old arguments (true: revocation is checked). The real one is
+// tested in tests/auth/eg-80-firebase-token.test.ts.
+vi.mock('../src/shared/firebase/firebase-token.js', async (original) => ({
+  ...(await original<typeof import('../src/shared/firebase/firebase-token.js')>()),
+  verifyFirebaseIdToken: (token: string, check: string) => (check === 'none' ? mockVerifyIdToken(token) : mockVerifyIdToken(token, true)),
+}));
 
 // Added for Part 5 (Trusted Devices Hardening batch): testing
 // forgotPassword requires these two, since it also calls

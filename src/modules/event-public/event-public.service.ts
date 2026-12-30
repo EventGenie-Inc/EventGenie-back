@@ -24,8 +24,9 @@ import {
 } from '../rsvp/rsvp-answers.util.js';
 import { toDayVenueView } from '../event-day/event-day-venue.util.js';
 import { guestDocumentService } from '../guest-document/guest-document.service.js';
+import { createShortCache } from '../../shared/utils/short-cache.util.js';
 import { resolveDocumentLimits } from '../guest-document/guest-document-allowance.util.js';
-import { buildPublicTicketSales, type PublicTicketSales } from '../ticket-sales/ticket-public-view.js';
+import { buildPublicTicketSales, loadPublicSales, publicEventCacheMs, type PublicTicketSales } from '../ticket-sales/ticket-public-view.js';
 import {
   REGISTRATION_ERROR_CODES,
   resolveRegistrationState,
@@ -320,18 +321,34 @@ const resendExistingInvitation = async (
   return emailOutcome(result);
 };
 
+// The page but for its stock and the clock (EG-80, Round 3): a crowd's views
+// share one load every PUBLIC_EVENT_CACHE_MS. An organiser's change shows
+// within those 5 seconds. An unknown link is a refusal, never kept.
+const loadPage = async (shareToken: string) => {
+  const event = await findPublicEvent(shareToken);
+  const { ticketing, status } = rulesFor(event);
+  // Selling tickets: there is no free registration to count seats for
+  // (resolveRegistrationState answers before it looks at them).
+  const paid = ticketing === 'PAID';
+  const [seats, limit, maxDocumentBytes, sales] = await Promise.all([
+    paid ? NO_SEATS : eventPublicRepository.countSeats(event.id),
+    paid ? null : resolveGuestLimit(event).then((r) => r.limit),
+    isFeatureEnabled('documentFields') ? resolveDocumentLimits(event).then((l) => l.maxBytesPerDocument) : null,
+    paid && status !== 'CANCELLED' ? loadPublicSales(event) : null,
+  ]);
+  return { event, seats, limit, maxDocumentBytes, sales };
+};
+const pages = createShortCache<Awaited<ReturnType<typeof loadPage>>>(publicEventCacheMs);
+
 export const eventPublicService = {
   // Public, unauthenticated read — resolved purely from the shareToken.
   // A closed, full or cancelled event still shows (name, cover, days) with
   // the reason registration isn't open, rather than a bare error. An
   // unknown, revoked or private-event token is the one 404.
   viewByShareToken: async (shareToken: string): Promise<PublicEventView> => {
-    const event = await findPublicEvent(shareToken);
-    const [seats, { limit }] = await Promise.all([eventPublicRepository.countSeats(event.id), resolveGuestLimit(event)]);
-    const maxDocumentBytes = isFeatureEnabled('documentFields') ? (await resolveDocumentLimits(event)).maxBytesPerDocument : null;
-    const rules = rulesFor(event);
-    const ticketSales = rules.ticketing === 'PAID' && rules.status !== 'CANCELLED' ? await buildPublicTicketSales(event) : null;
-    return toPublicView(event, resolveRegistrationState(rules, seats, limit), maxDocumentBytes, ticketSales);
+    const { event, seats, limit, maxDocumentBytes, sales } = await pages.get(shareToken, () => loadPage(shareToken));
+    const ticketSales = sales ? await buildPublicTicketSales(event, sales) : null;
+    return toPublicView(event, resolveRegistrationState(rulesFor(event), seats, limit), maxDocumentBytes, ticketSales);
   },
 
   // Creates the guest and their accepted invite (their days, their

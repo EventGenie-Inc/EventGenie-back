@@ -113,6 +113,29 @@ describe('subscribing', () => {
     expect(other.body.code).toBe('PAYMENT_ALREADY_PENDING');
   }, 60000);
 
+  // EG-80, Round 3: the server stopped, or had no database connection,
+  // before the payment link was kept.
+  it('a checkout whose start died is waited for for a minute, then started afresh', async () => {
+    const first = await api(t).subscribe('CELEBRATE', 'MONTHLY');
+    trackedReferences.push(referenceOf(first.body.data.authorizationUrl));
+    const pending = (data: object) => prisma.tenant.update({ where: { id: t.tenantId }, data });
+    const canSubscribe = async () => (await api(t).status()).body.data.canSubscribe;
+    await pending({ subscriptionPendingAuthorizationUrl: null });
+    const soon = await api(t).subscribe('CELEBRATE', 'MONTHLY');
+    expect([soon.status, soon.body.code, await canSubscribe()]).toEqual([409, 'PAYMENT_IN_PROGRESS', false]);
+
+    await pending({ subscriptionPendingStartedAt: new Date(Date.now() - 61_000) });
+    expect(await canSubscribe()).toBe(true);
+    const later = await api(t).subscribe('CELEBRATE', 'MONTHLY');
+    expect([later.status, later.body.data?.reused]).toEqual([200, false]);
+    trackedReferences.push(referenceOf(later.body.data.authorizationUrl));
+
+    // With its link it is the same checkout for the whole half hour.
+    await pending({ subscriptionPendingStartedAt: new Date(Date.now() - 29 * 60_000) });
+    expect((await api(t).subscribe('CELEBRATE', 'MONTHLY')).body.data).toEqual({ authorizationUrl: later.body.data.authorizationUrl, reused: true });
+    expect(await canSubscribe()).toBe(false);
+  }, 60000);
+
   it('Paystack failing at checkout: a neutral error and the attempt cleared', async () => {
     fakePaystack.failNext('POST /transaction/initialize', 'network');
     const res = await api(t).subscribe('CELEBRATE', 'MONTHLY');
@@ -182,6 +205,27 @@ describe('stale and out-of-order subscription webhooks (A1)', () => {
       });
     }, 60000);
   }
+});
+
+describe('a plan change sent again (EG-80, Round 3)', () => {
+  it('before it is confirmed: 409, charged once, however long it takes; after: accepted, and the new plan is left alone', async () => {
+    await subscribeAndActivate(t);
+    expect((await api(t).changeTier('ELEVATE', 'MONTHLY')).body.data).toEqual({ outcome: 'accepted' });
+    // It has no payment link to show for itself, and may have charged the card.
+    await prisma.tenant.update({ where: { id: t.tenantId }, data: { subscriptionPendingStartedAt: new Date(Date.now() - 61_000) } });
+    const soon = await api(t).changeTier('ELEVATE', 'MONTHLY');
+    expect([soon.status, soon.body.code]).toEqual([409, 'PAYMENT_ALREADY_PENDING']);
+    expect(fakePaystack.callsTo('POST', '/subscription').filter((c) => c.path === '/subscription')).toHaveLength(1);
+
+    const created = fakePaystack.subscriptionFor(t.email).find((s) => s.plan_code === PLAN.ELEVATE_MONTHLY)!;
+    await sendWebhook('subscription.create', fakePaystack.subscriptionCreateData(created));
+    const before = [await ledgerTypes(t), fakePaystack.calls.filter((c) => c.method === 'POST').length];
+    const again = await api(t).changeTier('ELEVATE', 'MONTHLY');
+    expect([again.status, again.body.data]).toEqual([200, { outcome: 'accepted' }]);
+    expect([await ledgerTypes(t), fakePaystack.calls.filter((c) => c.method === 'POST').length]).toEqual(before);
+    expect(fakePaystack.subscriptions.get(created.subscription_code)?.status).toBe('active');
+    expect(await tenantOf(t)).toMatchObject({ subscriptionTier: 'ELEVATE', subscriptionCancelAtPeriodEnd: false, paystackSubscriptionCode: created.subscription_code });
+  }, 60000);
 });
 
 describe('duplicate subscriptions (A5)', () => {

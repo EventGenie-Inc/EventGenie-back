@@ -24,6 +24,24 @@ export const paymentAdjustmentRepository = {
   // SMS bundle purchase, else the ledger's success row (a subscription
   // charge or a ticket). null when nothing we hold matches.
   findOriginal: async (keys: OriginalPaymentKeys, tx: Prisma.TransactionClient): Promise<OriginalPayment | null> => {
+    // The second payment of a ticket order paid twice (EG-80, Round 3):
+    // before the order itself, whose tickets the first one paid for.
+    const duplicate = await ticketOrderRepository.findDuplicateByPaymentKeys(keys, tx);
+    if (duplicate) {
+      const { order } = duplicate;
+      return {
+        product: 'TICKET',
+        tenantId: order.tenantId,
+        eventId: order.eventId,
+        relatedType: 'TicketOrderPayment',
+        relatedId: duplicate.id,
+        reference: duplicate.reference,
+        transactionId: duplicate.paystackTransactionId ?? keys.transactionId,
+        paidCents: order.totalCents,
+        currency: order.currency,
+        ledgerEntryId: null,
+      };
+    }
     // A ticket order (ticket sales Round B), by any of its references or its
     // transaction id, once paid.
     const order = await ticketOrderRepository.findOrderByPaymentKeys(keys, tx);

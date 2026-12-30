@@ -118,7 +118,11 @@ afterEach(async () => {
 describe('a cancelled subscription that ends leaves a clean Free state', () => {
   it('the hourly run settles it once its period is over: no tier, period, end, cancel marker or code; recorded; can subscribe again', async () => {
     await subscribeAndActivate(t);
-    expect((await api(t).cancel()).status).toBe(200);
+    const cancelled = await api(t).cancel();
+    expect(cancelled.status).toBe(200);
+    // Sent again (its answer was lost): the same answer, recorded once.
+    expect((await api(t).cancel()).body).toEqual(cancelled.body);
+    expect(await prisma.paymentLedgerEntry.count({ where: { tenantId: t.tenantId, type: 'SUBSCRIPTION_CANCELLED' } })).toBe(1);
     // Still inside its period: untouched, and the status says when it ends.
     await paymentMaintenanceService.runHourly({ tenantIds: [t.tenantId] });
     const during = (await api(t).status()).body.data;
