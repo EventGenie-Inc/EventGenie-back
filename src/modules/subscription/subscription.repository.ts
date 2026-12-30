@@ -1,4 +1,5 @@
 import prisma from '../../shared/prisma/prisma.client.js';
+import { startDiedCutoff } from '../../shared/payments/pending-checkout.util.js';
 import { type Prisma, type SubscriptionTier, type SubscriptionPeriod } from '@prisma/client';
 import { type ActivateSubscriptionInput } from './subscription.types.js';
 import { displayCardBrand } from '../../shared/payments/card-brand.util.js';
@@ -89,9 +90,10 @@ export const subscriptionRepository = {
     db.tenant.findFirst({ where: { subscriptionPendingReference: reference }, select: SUBSCRIPTION_FIELDS }),
 
   // Payments release 1: the pending attempt is CLAIMED, not overwritten. It
-  // takes only when no attempt is pending or the pending one is older than
-  // the reuse window (pending-checkout.util.ts), in one conditional UPDATE,
-  // so two clicks can't both start a checkout. false: an attempt is already
+  // takes only when no attempt is pending, or the pending one is older than
+  // the reuse window or its start died (pending-checkout.util.ts; never a
+  // plan change's, which has no link and may have charged the card), in one
+  // conditional UPDATE, so two clicks can't both start a checkout. false: an attempt is already
   // pending; the caller reads it and reuses its link or refuses.
   claimPendingAttempt: async (
     tenantId: string,
@@ -106,6 +108,11 @@ export const subscriptionRepository = {
           { subscriptionPendingReference: null },
           { subscriptionPendingStartedAt: null },
           { subscriptionPendingStartedAt: { lt: reuseCutoff } },
+          {
+            subscriptionPendingAuthorizationUrl: null,
+            subscriptionPendingStartedAt: { lt: startDiedCutoff() },
+            NOT: { subscriptionPendingReference: { startsWith: 'upg_' } },
+          },
         ],
       },
       data: {

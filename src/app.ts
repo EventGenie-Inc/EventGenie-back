@@ -1,6 +1,8 @@
 import express, { type Application, type Request, type Response, type NextFunction } from 'express';
 import cors from 'cors';
 import { HttpError } from './shared/errors/http-error.js';
+import { waitAtTheDoor, sendBusy } from './shared/middleware/database-busy.middleware.js';
+import { isNoConnectionError } from './shared/prisma/database-pool.js';
 import { captureRawBody } from './shared/middleware/raw-body.middleware.js';
 import { rejectBodyParseErrors, REQUEST_BODY_LIMIT_MB } from './shared/middleware/body-parse-errors.middleware.js';
 import { assertFeatureConfigValid } from './shared/features/feature-flags.js';
@@ -191,8 +193,18 @@ app.use(cors({
   // cross-origin response — the guest-import template download falls
   // back to a generic filename instead of the event-specific one the
   // backend actually sets.
-  exposedHeaders: ['Content-Disposition'],
+  // Retry-After: when a busy server's 503 says to try again.
+  exposedHeaders: ['Content-Disposition', 'Retry-After'],
+  // How long a browser remembers that it may send a request, instead of
+  // asking (an OPTIONS) before nearly every one: 5 seconds unless we say.
+  // Ten minutes is the longest Safari allows. The request itself still has
+  // its origin checked, every time.
+  maxAge: 600,
 }));
+
+// Too busy for another request: it waits its turn, or gets a quick 503,
+// before its body is even read.
+app.use(waitAtTheDoor);
 
 // ─────────────────────────────────────────
 //  BODY PARSERS
@@ -575,6 +587,11 @@ app.use((_req: Request, res: Response) => {
 export const GENERIC_ERROR_MESSAGE = 'Something went wrong on our side. Please try again in a moment.';
 
 app.use((err: Error, req: Request, res: Response, _next: NextFunction) => {
+  // Waited for a database connection and got none: busy, not broken.
+  if (isNoConnectionError(err) && !res.headersSent) {
+    sendBusy(res, 'gaveUp');
+    return;
+  }
   // Every unexpected error and every 5xx goes to Sentry; an HttpError
   // below 500 is an expected refusal and does not (error-reporting.ts).
   reportError(err, req, res);

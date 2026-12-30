@@ -1,4 +1,4 @@
-import { type EventStatus } from '@prisma/client';
+import { type EventStatus, type Prisma } from '@prisma/client';
 import crypto from 'crypto';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { inviteRepository } from '../invite/invite.repository.js';
@@ -37,6 +37,7 @@ import { toDayVenueView } from '../event-day/event-day-venue.util.js';
 import { eventPublicRepository } from '../event-public/event-public.repository.js';
 import { countTowardsCeiling, exceedsGuestCeiling } from '../guest/guest-ceiling.util.js';
 import { buyerGuestService } from '../ticket-order/buyer-guest.service.js';
+import { attendingCount, type AttendingChange } from '../event-day/attending-count.js';
 import {
   REGISTRATION_ERROR_CODES,
   isEmailInAllowedDomains,
@@ -202,6 +203,24 @@ const trimToUndefined = (value: string | undefined): string | undefined => {
   if (value === undefined) return undefined;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+};
+
+// What a reply locks, before it reads or writes anything (EG-80, Round 3),
+// in the one order a payment takes the same rows (ticket-stock.repository.ts):
+// the event, whole, when the answer may need seats counted (plus-ones, or a
+// self-registered guest on an event with a cap), then the guest and their
+// plus-ones. It used to write the guest first and lock the event after, so a
+// reply adding plus-ones and the same guest's payment could each hold what
+// the other was waiting for. null for an unknown link: submit answers it.
+const lockParty = async (tx: Prisma.TransactionClient, data: SubmitRsvpDto): Promise<AttendingChange | null> => {
+  const invite = await tx.invite.findUnique({
+    where: { token: data.token, ...INVITE_TOKEN_USABLE },
+    select: { eventId: true, guestId: true, guest: { select: { selfRegisteredAt: true } }, event: { select: { registrationCap: true } } },
+  });
+  if (!invite) return null;
+  const countsSeats = (data.plusOneNames?.length ?? 0) > 0 || (invite.guest.selfRegisteredAt !== null && invite.event.registrationCap !== null);
+  if (data.attending && countsSeats) await eventPublicRepository.lockEvent(tx, invite.eventId);
+  return attendingCount.begin(tx, invite.eventId, [invite.guestId]);
 };
 
 export const rsvpService = {
@@ -470,6 +489,8 @@ export const rsvpService = {
 
     const documentFieldsOn = isFeatureEnabled('documentFields');
     const result = await prisma.$transaction(async (tx) => {
+      const attending = await lockParty(tx, data);
+
       // Every lookup a later step could need is folded into this ONE
       // query — existing plus-ones (with their invite ids, for archiving)
       // and any existing ticket purchase included right here — rather
@@ -648,13 +669,13 @@ export const rsvpService = {
       // against the cap exactly like a new registrant. Checked only when
       // the answer asks for MORE seats than they hold, so a guest already
       // over a cap the organiser lowered can still edit or decline.
-      // Counted under the event's row lock, the same lock registration
-      // takes, so the two can't race past the cap together.
+      // Counted under the event's row lock (lockParty), the same lock
+      // registration takes, so the two can't race past the cap together.
       if (invite.guest.selfRegisteredAt && invite.event.registrationCap !== null) {
         const seatsHeld = invite.status !== 'DECLINED' ? 1 + invite.guest.plusOnes.length : 0;
         const seatsWanted = data.attending ? 1 + (data.plusOneNames?.length ?? 0) : 0;
         if (seatsWanted > seatsHeld) {
-          await eventPublicRepository.lockEvent(tx, invite.eventId);
+          // The event is locked already (lockParty).
           const { registeredSeats } = await eventPublicRepository.countSeats(invite.eventId, tx);
           if (registeredSeats - seatsHeld + seatsWanted > invite.event.registrationCap) {
             throw new HttpError(
@@ -786,11 +807,10 @@ export const rsvpService = {
         // checked only when this answer adds plus-ones beyond the ones it
         // just archived, so re-sending the same party is never refused.
         // Counted after the archive above and under the event's row lock
-        // (the lock registration takes), so the count is this answer's own.
+        // (lockParty; the lock registration takes), so the count is this answer's own.
         // A guest hears "full", the same answer and code as a registrant's
         // party that doesn't fit the cap, never the number.
         if (plusOneNames.length > (isEdit ? invite.guest.plusOnes.length : 0)) {
-          await eventPublicRepository.lockEvent(tx, invite.eventId);
           // Ticket quantities count too while the event sells tickets.
           if (exceedsGuestCeiling((await countTowardsCeiling(invite.eventId, tx)).total, plusOneNames.length)) {
             throw new HttpError(
@@ -999,6 +1019,7 @@ export const rsvpService = {
         },
       });
 
+      await attending?.finish();
       return { invite: updatedInvite, attendances, rsvpResponses, ticketPurchase, refundNotice, freshReservation, guestEmailForReservation, documentsReplaced };
     }, {
       // Every write in this transaction is already batched to a FIXED

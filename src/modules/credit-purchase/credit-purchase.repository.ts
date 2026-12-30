@@ -1,5 +1,6 @@
 import { type Prisma, type PaymentAttemptStatus } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
+import { standingPending } from '../../shared/payments/pending-checkout.util.js';
 import { type PricedLine } from './credit-pricing.util.js';
 
 type Db = Prisma.TransactionClient | typeof prisma;
@@ -24,10 +25,10 @@ export const creditPurchaseRepository = {
     await tx.$queryRaw`SELECT id FROM "CreditPurchase" WHERE id = ${id} FOR UPDATE`;
   },
 
-  // The organisation's checkout still pending inside the reuse window.
-  findRecentPending: (tenantId: string, since: Date, db: Db = prisma) =>
+  // The organisation's checkout still pending (pending-checkout.util.ts).
+  findRecentPending: (tenantId: string, db: Db = prisma) =>
     db.creditPurchase.findFirst({
-      where: { tenantId, status: 'PENDING', purchasedAt: { gte: since } },
+      where: { tenantId, ...standingPending() },
       orderBy: { purchasedAt: 'desc' },
     }),
 

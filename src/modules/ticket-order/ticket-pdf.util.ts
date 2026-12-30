@@ -1,7 +1,9 @@
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
+import { promisify } from 'util';
+import { deflate } from 'zlib';
 import QRCode from 'qrcode';
-import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage, type PDFPage, type RGB } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFNumber, PDFRawStream, StandardFonts, degrees, drawImage, rgb, type PDFFont, type PDFPage, type PDFRef, type RGB } from 'pdf-lib';
 import { formatGuestDate, formatGuestTime } from '../../shared/utils/guest-date.util.js';
 import { TICKET_NOTICE_LINES, TICKET_NOTICE_LINK } from '../ticketing-terms/ticketing-terms.config.js';
 
@@ -116,8 +118,8 @@ const clamp = (text: string, font: PDFFont, size: number, width: number, maxLine
 
 // ── The logo ──
 // The email lockup PNG (400x90, a byte copy of the frontend's
-// public/brand/e-velope-logo-email.png), read from disk once per process and
-// embedded once per document, drawn on every page. Resolved from the project
+// public/brand/e-velope-logo-email.png), read and unpacked once per
+// process, embedded once per document, drawn on every page. Resolved from the project
 // root, not this file: the built server runs from dist/, and the file is not
 // copied there. Never fetched over the network. If it can't be read or
 // embedded the page gets the word "e-velope" instead: a ticket is never lost
@@ -129,38 +131,81 @@ const LOGO_Y = MARGIN / 2;
 // and 8pt clear above it. Nothing else is ever drawn below its top edge.
 export const FOOTER_TOP = LOGO_Y + LOGO_HEIGHT + 8;
 
-let logoPath = TICKET_PDF_LOGO_PATH;
-// undefined: not read yet; null: unusable (already logged).
-let logoBytes: Buffer | null | undefined;
+// ── Images, ready made (EG-80, Round 3) ──
+// pdf-lib unpacks a PNG and packs it again in JavaScript, for every document
+// and every code: most of a payment's CPU. So the logo is unpacked once per
+// process and its packed pixels reused, and a code's pixels are written
+// straight into the document, packed by zlib off the main thread.
+const pack = promisify(deflate);
 
-const logoFile = (): Buffer | null => {
-  if (logoBytes === undefined) {
-    try {
-      logoBytes = readFileSync(logoPath);
-    } catch (err) {
-      console.error('[ticket-pdf] logo not read, using text instead:', err instanceof Error ? err.message : err);
-      logoBytes = null;
-    }
-  }
-  return logoBytes;
+interface PackedImage { width: number; height: number; bitsPerComponent: number; colorSpace: 'DeviceRGB' | 'DeviceGray'; pixels: Uint8Array; alpha: PackedImage | null }
+
+const addImage = (pdf: PDFDocument, image: PackedImage): PDFRef => {
+  const { width, height, bitsPerComponent, colorSpace, pixels, alpha } = image;
+  const dict = pdf.context.obj({
+    Type: 'XObject', Subtype: 'Image', Width: width, Height: height, BitsPerComponent: bitsPerComponent, ColorSpace: colorSpace, Filter: 'FlateDecode',
+    ...(alpha && { SMask: addImage(pdf, alpha) }),
+  });
+  return pdf.context.register(PDFRawStream.of(dict, pixels));
 };
 
-const embedLogo = async (pdf: PDFDocument): Promise<PDFImage | null> => {
-  const bytes = logoFile();
-  if (!bytes) return null;
+const placeImage = (page: PDFPage, image: PDFRef, at: { x: number; y: number; width: number; height: number }): void => {
+  page.pushOperators(...drawImage(page.node.newXObject('Image', image), { ...at, rotate: degrees(0), xSkew: degrees(0), ySkew: degrees(0) }));
+};
+
+// About 360 pixels across: 180 to the inch at the size it is printed.
+const QR_PIXELS = 360;
+const QR_QUIET_MODULES = 2;
+const qrImage = async (payload: string): Promise<PackedImage> => {
+  const { modules } = QRCode.create(payload, { errorCorrectionLevel: 'M' });
+  const across = modules.size + 2 * QR_QUIET_MODULES;
+  const scale = Math.max(1, Math.floor(QR_PIXELS / across));
+  const width = across * scale;
+  const grey = Buffer.alloc(width * width, 255);
+  for (let row = 0; row < modules.size; row++) {
+    const top = (row + QR_QUIET_MODULES) * scale * width;
+    for (let col = 0; col < modules.size; col++) {
+      if (modules.get(row, col)) grey.fill(0, top + (col + QR_QUIET_MODULES) * scale, top + (col + QR_QUIET_MODULES + 1) * scale);
+    }
+    for (let line = 1; line < scale; line++) grey.copyWithin(top + line * width, top, top + width);
+  }
+  return { width, height: width, bitsPerComponent: 8, colorSpace: 'DeviceGray', pixels: await pack(grey), alpha: null };
+};
+
+let logoPath = TICKET_PDF_LOGO_PATH;
+// undefined: not read yet; null: unusable (already logged).
+let logoImage: PackedImage | null | undefined;
+
+// The logo's packed pixels and transparency, as pdf-lib embeds them.
+const readLogo = async (): Promise<PackedImage | null> => {
+  let step = 'read';
   try {
-    return await pdf.embedPng(bytes);
+    const bytes = readFileSync(logoPath);
+    step = 'embedded';
+    const pdf = await PDFDocument.create();
+    const embedded = await pdf.embedPng(bytes);
+    await pdf.flush();
+    const packed = (ref: PDFRef): PackedImage => {
+      const { dict, contents } = pdf.context.lookup(ref) as PDFRawStream;
+      const number = (key: string): number => dict.lookup(PDFName.of(key), PDFNumber).asNumber();
+      const alpha = dict.get(PDFName.of('SMask'));
+      return {
+        width: number('Width'), height: number('Height'), bitsPerComponent: number('BitsPerComponent'),
+        colorSpace: dict.lookup(PDFName.of('ColorSpace'))?.toString() === '/DeviceGray' ? 'DeviceGray' : 'DeviceRGB',
+        pixels: contents, alpha: alpha ? packed(alpha as PDFRef) : null,
+      };
+    };
+    return packed(embedded.ref);
   } catch (err) {
-    console.error('[ticket-pdf] logo not embedded, using text instead:', err instanceof Error ? err.message : err);
-    logoBytes = null; // the same bytes would fail every time
-    return null;
+    console.error(`[ticket-pdf] logo not ${step}, using text instead:`, err instanceof Error ? err.message : err);
+    return null; // the same bytes would fail every time
   }
 };
 
 /** Tests only: read the logo from another path on the next PDF (none: the real one). */
 export const setTicketPdfLogoPathForTests = (path?: string): void => {
   logoPath = path ?? TICKET_PDF_LOGO_PATH;
-  logoBytes = undefined;
+  logoImage = undefined;
 };
 
 // ── Days ──
@@ -371,7 +416,7 @@ const drawSellerFooter = (page: PDFPage, order: PdfOrder, font: PDFFont, x: numb
   draw(link, shrink(link, FOOTER_LINK_MIN_SIZE));
 };
 
-// One at a time in this process: each page is some 35 ms of work during
+// One at a time in this process: each page is some 10 ms of work during
 // which nobody else is answered, so a rush of them takes turns with everything
 // else instead of piling up.
 let building: Promise<unknown> = Promise.resolve();
@@ -387,7 +432,8 @@ const build = async (input: PdfOrder): Promise<Buffer> => {
   pdf.setTitle(pdfSafe(`Tickets: ${order.eventName}`));
   pdf.setCreator('e-velope');
   const fonts = { regular: await pdf.embedFont(StandardFonts.Helvetica), bold: await pdf.embedFont(StandardFonts.HelveticaBold) };
-  const logo = await embedLogo(pdf);
+  if (logoImage === undefined) logoImage = await readLogo();
+  const logo = logoImage && { ...logoImage, ref: addImage(pdf, logoImage) };
 
   for (const ticket of order.tickets) {
     await new Promise((resolve) => setImmediate(resolve));
@@ -396,9 +442,8 @@ const build = async (input: PdfOrder): Promise<Buffer> => {
     for (const block of layoutFor(order, ticket, fonts)) {
       if (block.kind === 'space') y -= block.height;
       else if (block.kind === 'qr') {
-        const png = await QRCode.toBuffer(block.payload, { type: 'png', errorCorrectionLevel: 'M', margin: 2, width: 360 });
         y -= QR_SIZE;
-        page.drawImage(await pdf.embedPng(png), { x: (PAGE[0] - QR_SIZE) / 2, y, width: QR_SIZE, height: QR_SIZE });
+        placeImage(page, addImage(pdf, await qrImage(block.payload)), { x: (PAGE[0] - QR_SIZE) / 2, y, width: QR_SIZE, height: QR_SIZE });
       } else {
         for (const line of block.lines) {
           y -= line.size + LINE_GAP;
@@ -412,7 +457,7 @@ const build = async (input: PdfOrder): Promise<Buffer> => {
     let logoRight: number;
     if (logo) {
       const width = (logo.width / logo.height) * LOGO_HEIGHT;
-      page.drawImage(logo, { x: MARGIN, y: LOGO_Y, width, height: LOGO_HEIGHT });
+      placeImage(page, logo.ref, { x: MARGIN, y: LOGO_Y, width, height: LOGO_HEIGHT });
       logoRight = MARGIN + width;
     } else {
       page.drawText('e-velope', { x: MARGIN, y: LOGO_Y + 8, size: 10, font: fonts.bold, color: MUTED });

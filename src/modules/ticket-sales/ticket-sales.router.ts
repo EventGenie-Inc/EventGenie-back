@@ -6,6 +6,7 @@ import { type AuthenticatedRequest } from '../../shared/types/common.types.js';
 import { ticketSalesService } from './ticket-sales.service.js';
 import { ticketStatementService } from './ticket-statement.service.js';
 import { ticketSalesOrdersService } from './ticket-sales-orders.service.js';
+import { sendAsWritten } from '../../shared/utils/send-as-written.util.js';
 
 // /api/events/:eventId/ticket-sales — the paid switch (ticket-sales.service.ts).
 const router = Router({ mergeParams: true });
@@ -74,11 +75,11 @@ router.get('/statement', async (req: Request, res: Response, next: NextFunction)
 router.get('/statement/export', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;
-    const { csv, filename } = await ticketStatementService.exportCsv(req.params['eventId'] as string, auth.user.role, auth.user.tenantId);
+    const { write, filename } = await ticketStatementService.exportCsv(req.params['eventId'] as string, auth.user.role, auth.user.tenantId);
     res.set('Cache-Control', 'no-store');
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    res.status(200).send(csv);
+    await sendAsWritten(res, write);
   } catch (err) { next(err); }
 });
 
@@ -133,7 +134,8 @@ router.post('/orders/:orderId/cancel', async (req: Request, res: Response, next:
 });
 
 // EG-80: "I've refunded the buyer", for a payment that came after its tickets
-// had sold out (refundDue): { refundedOn, note }. No money moves.
+// had sold out (refundDue), or that paid for the order a second time
+// (duplicatePayments): { refundedOn, note, paymentId? }. No money moves.
 router.post('/orders/:orderId/refunded', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;

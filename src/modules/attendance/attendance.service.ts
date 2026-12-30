@@ -51,11 +51,11 @@ export const attendanceService = {
       throw new HttpError(400, `Event day '${eventDayId}' does not belong to this invite's event`);
     }
 
-    return attendanceRepository.create(inviteId, eventDayId);
+    return attendanceRepository.create(invite, inviteId, eventDayId);
   },
 
   delete: async (id: string, requestingRole: PlatformRole, tenantId: string | null) => {
-    await attendanceService.getById(id, requestingRole, tenantId);
-    return attendanceRepository.delete(id);
+    const { invite } = await attendanceService.getById(id, requestingRole, tenantId);
+    return attendanceRepository.delete(invite, id);
   },
 };

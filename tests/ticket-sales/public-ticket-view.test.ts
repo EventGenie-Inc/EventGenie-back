@@ -3,7 +3,7 @@ import request from 'supertest';
 import app from '../../src/app.js';
 import { installFirebaseMock, headersFor } from '../helpers/team.js';
 import { view } from '../public-events/helpers.js';
-import { buildPublicTicketSales } from '../../src/modules/ticket-sales/ticket-public-view.js';
+import { buildPublicTicketSales, loadPublicSales } from '../../src/modules/ticket-sales/ticket-public-view.js';
 import { parseSaLocal } from '../../src/modules/reminder-schedule/reminder-schedule-time.util.js';
 import {
   cleanupTicketSalesFixtures,
@@ -144,7 +144,7 @@ describe('sales windows are South African time, whatever the server says', () =>
 
     const event = await prisma.event.findUniqueOrThrow({ where: { id: ev.eventId }, include: { eventDays: { where: { isArchived: false } }, eventPass: true } });
     const at = async (local: string) =>
-      (await buildPublicTicketSales(event, parseSaLocal(local)!)).ticketTypes.find((t) => t.id === general)!;
+      (await buildPublicTicketSales(event, await loadPublicSales(event), parseSaLocal(local)!)).ticketTypes.find((t) => t.id === general)!;
 
     expect((await at('2027-03-02T23:58')).availability).toBe('ON_SALE');
     expect((await at('2027-03-03T00:00')).availability).toBe('SALES_ENDED');
@@ -157,7 +157,7 @@ describe('sales windows are South African time, whatever the server says', () =>
     await prisma.ticket.update({ where: { id: saturday }, data: { salesStart: parseSaLocal('2027-02-01T09:00')! } });
     const event = await prisma.event.findUniqueOrThrow({ where: { id: ev.eventId }, include: { eventDays: { where: { isArchived: false } }, eventPass: true } });
     const at = async (local: string) =>
-      (await buildPublicTicketSales(event, parseSaLocal(local)!)).ticketTypes.find((t) => t.id === saturday)!.availability;
+      (await buildPublicTicketSales(event, await loadPublicSales(event), parseSaLocal(local)!)).ticketTypes.find((t) => t.id === saturday)!.availability;
     expect(await at('2027-02-01T08:59')).toBe('NOT_YET_ON_SALE');
     expect(await at('2027-02-01T09:00')).toBe('ON_SALE');
   }, 60000);

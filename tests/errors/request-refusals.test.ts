@@ -144,6 +144,40 @@ describe('CORS', () => {
     expect(listed.headers['access-control-allow-origin']).toBe('http://localhost:4200');
   });
 
+  // What a browser asks before a scan at the door (EG-80). Left to itself it
+  // forgets the answer after 5 seconds, so it asked again before nearly every
+  // request.
+  const askFirst = (origin: string) => request(app)
+    .options('/api/events/any-event/check-in/scan')
+    .set('Origin', origin)
+    .set('Access-Control-Request-Method', 'POST')
+    .set('Access-Control-Request-Headers', 'authorization,content-type,x-session-token');
+
+  it('a browser may remember for ten minutes that our site can send a request', async () => {
+    vi.stubEnv('FRONTEND_BASE_URL', 'https://www.e-velope.co.za');
+
+    const res = await askFirst('https://www.e-velope.co.za');
+
+    expect(res.status).toBe(204);
+    expect(res.headers['access-control-max-age']).toBe('600');
+    expect(res.headers['access-control-allow-origin']).toBe('https://www.e-velope.co.za');
+    expect(res.headers['access-control-allow-methods']).toContain('POST');
+    expect(res.headers['access-control-allow-headers']).toBe('authorization,content-type,x-session-token');
+  });
+
+  it('a site taken off the list is refused at once, though its browsers may still remember a yes', async () => {
+    vi.stubEnv('FRONTEND_BASE_URL', 'https://www.e-velope.co.za');
+    vi.stubEnv('ALLOWED_ORIGINS', 'https://old.e-velope.co.za');
+    expect((await askFirst('https://old.e-velope.co.za')).headers['access-control-max-age']).toBe('600');
+
+    vi.stubEnv('ALLOWED_ORIGINS', '');
+    const scan = await request(app).post('/api/events/any-event/check-in/scan').set('Origin', 'https://old.e-velope.co.za').send({});
+    expect([scan.status, scan.body.message]).toEqual([403, CORS_REFUSED_MESSAGE]);
+    // Asked again, the answer is no, with nothing to remember.
+    const asked = await askFirst('https://old.e-velope.co.za');
+    expect(asked.status).toBe(403);
+    expect(asked.headers['access-control-max-age']).toBeUndefined();
+  });
 });
 
 describe('control', () => {

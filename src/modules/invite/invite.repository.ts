@@ -5,10 +5,22 @@ import { parseClientDateTime } from '../../shared/utils/date-input.util.js';
 import { GUEST_NOT_AWAITING_APPROVAL, INVITE_TOKEN_USABLE } from '../registration-approval/registration-approval-gate.util.js';
 import { type Prisma } from '@prisma/client';
 import { ACTIVE_DESIGN } from '../invitation-design/design-kinds.js';
+import { attendingCount } from '../event-day/attending-count.js';
 
 // The client or a transaction: the scheduled-reminder worker claims and
 // releases cooldowns inside its own transaction.
 type Db = Prisma.TransactionClient | typeof prisma;
+
+// An invite's status or archiving decides whether its guest counts as
+// attending (attending-count.ts).
+const updateCounted = async (tx: Prisma.TransactionClient, id: string, data: Prisma.InviteUpdateInput) => {
+  const { eventId, guestId } = await tx.invite.findUniqueOrThrow({ where: { id }, select: { eventId: true, guestId: true } });
+  const attending = await attendingCount.begin(tx, eventId, [guestId]);
+  const invite = await tx.invite.update({ where: { id }, data });
+  await attending.finish();
+  return invite;
+};
+const COUNTED_OPTIONS = { maxWait: 10_000, timeout: 15_000 };
 
 export const inviteRepository = {
 
@@ -266,9 +278,7 @@ export const inviteRepository = {
     }),
 
   update: (id: string, userId: string, data: UpdateInviteDto) =>
-    prisma.invite.update({
-      where: { id },
-      data: {
+    prisma.$transaction((tx) => updateCounted(tx, id, {
         ...(data.status !== undefined && { status: data.status }),
         ...(data.deliveryMethod !== undefined && { deliveryMethod: data.deliveryMethod }),
         // For nullable DateTime: explicitly set null or the Date value
@@ -276,14 +286,10 @@ export const inviteRepository = {
           expiresAt: data.expiresAt ? parseClientDateTime(data.expiresAt) : null,
         }),
         updatedBy: userId,
-      },
-    }),
+    }), COUNTED_OPTIONS),
 
   archive: (id: string, userId: string) =>
-    prisma.invite.update({
-      where: { id },
-      data: { isArchived: true, updatedBy: userId },
-    }),
+    prisma.$transaction((tx) => updateCounted(tx, id, { isArchived: true, updatedBy: userId }), COUNTED_OPTIONS),
 
   // Under the event's row lock, which the finish-time deletion of archived
   // invites' documents takes too (storage-retention.service.ts): a restore
@@ -291,9 +297,6 @@ export const inviteRepository = {
   reactivate: (id: string, userId: string, eventId: string) =>
     prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "Event" WHERE "id" = ${eventId} FOR UPDATE`;
-      return tx.invite.update({
-        where: { id },
-        data: { isArchived: false, updatedBy: userId },
-      });
-    }),
+      return updateCounted(tx, id, { isArchived: false, updatedBy: userId });
+    }, COUNTED_OPTIONS),
 };

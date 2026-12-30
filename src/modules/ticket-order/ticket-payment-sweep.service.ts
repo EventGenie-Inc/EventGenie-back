@@ -5,6 +5,7 @@ import { reportError } from '../../shared/monitoring/error-reporting.js';
 import { PAYMENT_TRANSACTION_OPTIONS, withPaymentContext } from '../payment-webhook/payment-context.util.js';
 import { ticketOrderRepository, type OrderRow } from './ticket-order.repository.js';
 import { ticketOrderConfirmService } from './ticket-order-confirm.service.js';
+import { isOpenAttempt } from './duplicate-payment.util.js';
 
 // ─────────────────────────────────────────
 //  NOBODY PAID IS LEFT WITHOUT TICKETS (EG-80, Round 2)
@@ -19,6 +20,10 @@ import { ticketOrderConfirmService } from './ticket-order-confirm.service.js';
 //  Paid: confirmed by the webhook's own path (confirmWithinTransaction,
 //  which does nothing for a reference already handled), so a webhook, the
 //  buyer's own page and this sweep together issue tickets once.
+//
+//  A settled order with another attempt still open is asked about too, as
+//  long as an unpaid one (Round 3): the buyer may have paid both, and the
+//  organiser then owes the second one back (duplicate-payment.util.ts).
 //
 //  A HOLD IS GIVEN BACK ONLY HERE, and only once its 30 minutes are up AND
 //  Paystack has answered for every reference that it wasn't paid. No answer
@@ -90,17 +95,20 @@ type Outcome = 'confirmed' | 'expired' | 'waiting';
 
 const check = async (orderId: string, leaseUntil: Date, now: Date): Promise<Outcome> => {
   let order = (await ticketOrderRepository.findById(orderId))!;
-  if (!isUnpaid(order)) {
+  if (!order.payments.some(isOpenAttempt)) {
     await ticketOrderRepository.planPaymentCheck(orderId, leaseUntil, null);
     return 'waiting';
   }
+  const settled = !isUnpaid(order);
   const answers: Answer[] = [];
   for (const payment of [...order.payments].reverse()) {
-    if (payment.status !== 'INITIATED' && payment.status !== 'FAILED') continue;
+    if (!isOpenAttempt(payment)) continue;
     const { answer, raw } = await ask(payment.reference);
     if (answer === 'paid') {
       await withPaymentContext('sweep', raw!, (ctx) => ticketOrderConfirmService.confirmWithinTransaction(ctx, payment.reference));
-      return 'confirmed';
+      // Its other attempts: a check of their own, planned by the confirmation.
+      if (!settled) return 'confirmed';
+      continue;
     }
     if (answer === 'failed' && payment.status === 'INITIATED') {
       await withPaymentContext('sweep', raw!, (ctx) => ticketOrderConfirmService.failWithinTransaction(ctx, payment.reference));
@@ -109,6 +117,11 @@ const check = async (orderId: string, leaseUntil: Date, now: Date): Promise<Outc
   }
   if (answers.includes('no_answer')) {
     await ticketOrderRepository.planPaymentCheck(orderId, leaseUntil, new Date(now.getTime() + MINUTE));
+    return 'waiting';
+  }
+  if (settled) {
+    const fresh = (await ticketOrderRepository.findById(orderId))!;
+    await ticketOrderRepository.planPaymentCheck(orderId, leaseUntil, fresh.payments.some(isOpenAttempt) ? nextCheck(fresh, now) : null);
     return 'waiting';
   }
   const stillPaying = answers.includes('still_paying') && now.getTime() < order.holdExpiresAt.getTime() + STILL_PAYING_GRACE_MS;

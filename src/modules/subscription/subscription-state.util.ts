@@ -1,6 +1,6 @@
 import { type SubscriptionPeriod, type SubscriptionTier } from '@prisma/client';
 import { resolveEffectiveTier, type TenantSubscriptionState } from './effective-tier.util.js';
-import { PENDING_CHECKOUT_REUSE_MS } from '../../shared/payments/pending-checkout.util.js';
+import { PENDING_CHECKOUT_REUSE_MS, START_TAKES_AT_MOST_MS } from '../../shared/payments/pending-checkout.util.js';
 
 // ─────────────────────────────────────────
 //  THE SUBSCRIPTION'S STATE, IN ONE PLACE (STEERING "Payments", "A
@@ -74,17 +74,20 @@ export const subscribeAvailability = (
   t: Pick<SubscriptionStateFields, 'paystackSubscriptionCode' | 'subscriptionCancelAtPeriodEnd' | 'subscriptionTier'> & {
     subscriptionPendingReference: string | null;
     subscriptionPendingStartedAt: Date | null;
+    subscriptionPendingAuthorizationUrl: string | null;
   },
   now: Date = new Date()
 ): { canSubscribe: boolean; reason: CannotSubscribeReason | null } => {
   const no = (reason: CannotSubscribeReason) => ({ canSubscribe: false, reason });
   if (hasLiveSubscription(t)) return no('SUBSCRIPTION_ACTIVE');
-  // A pending attempt older than the reuse window no longer holds anything
-  // (subscribe's claim takes over from it).
-  const pendingHolds =
-    t.subscriptionPendingReference !== null &&
-    t.subscriptionPendingStartedAt !== null &&
-    now.getTime() - t.subscriptionPendingStartedAt.getTime() < PENDING_CHECKOUT_REUSE_MS;
-  if (pendingHolds) return no(t.subscriptionPendingReference!.startsWith('upg_') ? 'PLAN_CHANGE_PENDING' : 'CHECKOUT_PENDING');
+  // A pending attempt older than the reuse window no longer holds anything,
+  // nor does one whose start died (subscribe's claim takes over from it, by
+  // the same rule).
+  if (t.subscriptionPendingReference !== null && t.subscriptionPendingStartedAt !== null) {
+    const age = now.getTime() - t.subscriptionPendingStartedAt.getTime();
+    const isPlanChange = t.subscriptionPendingReference.startsWith('upg_');
+    const startDied = !isPlanChange && t.subscriptionPendingAuthorizationUrl === null && age > START_TAKES_AT_MOST_MS;
+    if (age < PENDING_CHECKOUT_REUSE_MS && !startDied) return no(isPlanChange ? 'PLAN_CHANGE_PENDING' : 'CHECKOUT_PENDING');
+  }
   return { canSubscribe: true, reason: null };
 };

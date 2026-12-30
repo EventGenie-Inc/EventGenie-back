@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { restBetweenBatches } from '../../shared/utils/send-as-written.util.js';
 import prisma from '../../shared/prisma/prisma.client.js';
 import { type UpdateGuestDto } from './guest.types.js';
 import { GUEST_TICKET_ORDERS_INCLUDE } from './guest-export.util.js';
@@ -41,6 +42,29 @@ const inTransaction = <T>(
   options?: { maxWait: number; timeout: number }
 ): Promise<T> => (tx ? fn(tx) : prisma.$transaction(fn, options));
 
+const EXPORT_BATCH = 100;
+const LIST_BATCH = 250;
+const exportGuests = (where: Prisma.GuestWhereInput, take?: number) =>
+  prisma.guest.findMany({
+    where,
+    include: {
+      hostGuest: { select: { firstName: true, surname: true } },
+      invites: {
+        where: { isArchived: false },
+        orderBy: { createdAt: 'desc' },
+        include: {
+          inviteEventDay: { include: { eventDay: true } },
+          attendances: true,
+          rsvpResponses: true,
+        },
+      },
+      // A buyer-guest's tickets, for their labels (Ticket 9, Round B, D12).
+      ticketOrders: GUEST_TICKET_ORDERS_INCLUDE,
+    },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    ...(take !== undefined && { take }),
+  });
+
 export const guestRepository = {
   findById: (id: string, includeArchived = false, tenantId?: string, eventIds?: string[]) =>
     prisma.guest.findFirst({
@@ -60,17 +84,30 @@ export const guestRepository = {
       orderBy: { createdAt: 'desc' },
     }),
 
-  findAllForEvent: (eventId: string, includeArchived = false) =>
-    prisma.guest.findMany({
-      where: {
-        eventId,
-        ...(includeArchived ? {} : { isArchived: false }),
-      },
-      // A buyer-guest's tickets, for their labels (Ticket 9, Round C; the
-      // admin console and the export have had them since Round B, D12).
-      include: { ticketOrders: GUEST_TICKET_ORDERS_INCLUDE },
-      orderBy: { createdAt: 'desc' },
-    }),
+  // Newest first, LIST_BATCH at a time (EG-80, Round 3).
+  findAllForEvent: async function* (eventId: string, includeArchived = false) {
+    const batch = (after: { createdAt: Date; id: string } | null) =>
+      prisma.guest.findMany({
+        where: {
+          eventId,
+          ...(includeArchived ? {} : { isArchived: false }),
+          ...(after && { OR: [{ createdAt: { lt: after.createdAt } }, { createdAt: after.createdAt, id: { lt: after.id } }] }),
+        },
+        // A buyer-guest's tickets, for their labels (Ticket 9, Round C; the
+        // admin console and the export have had them since Round B, D12).
+        include: { ticketOrders: GUEST_TICKET_ORDERS_INCLUDE },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: LIST_BATCH,
+      });
+    let last: { createdAt: Date; id: string } | null = null;
+    for (;;) {
+      const rows: Awaited<ReturnType<typeof batch>> = await batch(last);
+      if (rows.length > 0) yield rows;
+      if (rows.length < LIST_BATCH) return;
+      last = rows[rows.length - 1]!;
+      await restBetweenBatches();
+    }
+  },
 
   // Feeds both the dedup check (Task 4) and the tier-limit count — one
   // query, non-archived guests currently on this event, contacts only.
@@ -142,26 +179,30 @@ export const guestRepository = {
   // could in principle carry more than one non-archived invite (nothing
   // stops an organiser creating an extra one); most recent first so the
   // export util's "take the first" is the most-recently-created invite.
-  findAllForExport: (eventId: string) =>
-    prisma.guest.findMany({
-      where: { eventId, isArchived: false },
-      include: {
-        hostGuest: { select: { firstName: true, surname: true } },
-        invites: {
-          where: { isArchived: false },
-          orderBy: { createdAt: 'desc' },
-          include: {
-            inviteEventDay: { include: { eventDay: true } },
-            attendances: true,
-            rsvpResponses: true,
-          },
-        },
-        // A buyer-guest's tickets, for their labels (Ticket 9, Round B, D12).
-        ticketOrders: GUEST_TICKET_ORDERS_INCLUDE,
-      },
-      orderBy: { createdAt: 'asc' },
-    }),
+  //
+  // In batches (EG-80, Round 3): EXPORT_BATCH primaries, oldest first, each
+  // batch with their plus-ones.
+  findForExport: async function* (eventId: string) {
+    let after: { createdAt: Date; id: string } | null = null;
+    for (;;) {
+      const primaries: Awaited<ReturnType<typeof exportGuests>> = await exportGuests({
+        eventId,
+        isArchived: false,
+        hostGuestId: null,
+        ...(after && { OR: [{ createdAt: { gt: after.createdAt } }, { createdAt: after.createdAt, id: { gt: after.id } }] }),
+      }, EXPORT_BATCH);
+      const last = primaries[primaries.length - 1];
+      if (!last) return;
+      const plusOnes = await exportGuests({ eventId, isArchived: false, hostGuestId: { in: primaries.map((g) => g.id) } });
+      yield [...primaries, ...plusOnes];
+      if (primaries.length < EXPORT_BATCH) return;
+      after = last;
+      await restBetweenBatches();
+    }
+  },
 
+  hasTicketBuyers: async (eventId: string): Promise<boolean> =>
+    (await prisma.ticketOrder.findFirst({ where: { eventId, guest: { isArchived: false }, tickets: { some: {} } }, select: { id: true } })) !== null,
   // Manual single-guest create: Guest + Invite + InviteEventDay together,
   // in one transaction. Invite.deliveredAt stays null — nothing is sent
   // here, that's Part 2. deliveryMethod is inferred from which contact

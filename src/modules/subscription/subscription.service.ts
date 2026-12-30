@@ -457,6 +457,9 @@ export const subscriptionService = {
     const currentRank = TIER_RANK[tenant.subscriptionTier] * 10 + (tenant.subscriptionPeriod ? PERIOD_RANK[tenant.subscriptionPeriod] : 0);
     const targetRank = TIER_RANK[dto.tier] * 10 + PERIOD_RANK[dto.period];
     const isUpgrade = targetRank > currentRank;
+    // The plan they are on: a change sent twice, whose first one is through.
+    // Taken as a downgrade, it would end the plan just paid for.
+    if (targetRank === currentRank) return { outcome: 'accepted' };
 
     if (isUpgrade) {
       // The card to charge, read from Paystack now (fix/payments-go-live):

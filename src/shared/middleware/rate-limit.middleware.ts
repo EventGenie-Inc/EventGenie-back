@@ -1187,7 +1187,9 @@ export const payoutCancelLinkLimiter = rateLimit({
 //
 //  Checkout: per IP (a box office's queue on one Wi-Fi: generous, counting
 //  every request) and per buyer email (the SHA-256 of the normalised
-//  address, never the address: one person can't start a flood of holds).
+//  address, never the address: one person can't start a flood of holds):
+//  that one counts orders, so a browser may send the same checkout again
+//  (EG-80, Round 3).
 //  The order status, retry: per order token (its SHA-256), with an IP
 //  backstop counting failures only (a script trying made-up tokens).
 // ─────────────────────────────────────────
@@ -1215,6 +1217,11 @@ export const ticketCheckoutEmailLimiter = rateLimit({
   max: TICKET_CHECKOUTS_PER_EMAIL_PER_HOUR,
   standardHeaders: true,
   legacyHeaders: false,
+  // A 201 is a new order. Any other answer (the same order again, a refusal)
+  // is taken off the count once it is sent; a request nobody waited for stays
+  // on it, since it may have made an order.
+  skipSuccessfulRequests: true,
+  requestWasSuccessful: (_req, res) => res.statusCode !== 201,
   keyGenerator: (req) => {
     const email = buyerEmailOf(req.body);
     return email ? `ticket-checkout-email:${hashToken(email)}` : `ticket-checkout-email-ip:${ipKeyGenerator(req.ip ?? 'unknown')}`;
@@ -1236,7 +1243,7 @@ export const ticketOrderTokenLimiter = rateLimit({
   message: { status: 'error', message: 'Too many requests for this order. Please wait a few minutes and try again.', code: 'TICKET_ORDER_RATE_LIMITED' },
 });
 
-// A tickets PDF is built for each download (some 35 ms of work a ticket), so
+// A tickets PDF is built for each download (some 10 ms of work a ticket, after the first), so
 // far fewer than views: per order link, or per guest page (EG-80).
 export const TICKETS_PDF_PER_TOKEN_PER_5_MIN = 10;
 export const ticketsPdfLimiter = rateLimit({

@@ -6,6 +6,7 @@ import { authenticate } from '../../shared/middleware/auth.middleware.js';
 import { requireEventAdmin } from '../../shared/middleware/role.middleware.js';
 import { type AuthenticatedRequest } from '../../shared/types/common.types.js';
 import { HttpError } from '../../shared/errors/http-error.js';
+import { sendAsWritten } from '../../shared/utils/send-as-written.util.js';
 
 const MAX_IMPORT_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5MB
 export const GUEST_IMPORT_FILE_TOO_LARGE = 'GUEST_IMPORT_FILE_TOO_LARGE';
@@ -22,8 +23,9 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;
     const includeArchived = req.query['includeArchived'] === 'true';
-    const guests = await guestService.getAllForEvent(req.params['eventId'] as string, auth.user.role, auth.user.tenantId, includeArchived);
-    res.status(200).json({ status: 'ok', data: guests });
+    const write = await guestService.getAllForEvent(req.params['eventId'] as string, auth.user.role, auth.user.tenantId, includeArchived);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    await sendAsWritten(res, write);
   } catch (err) { next(err); }
 });
 
@@ -48,10 +50,10 @@ router.get('/import-template', async (req: Request, res: Response, next: NextFun
 router.get('/export', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;
-    const { buffer, filename } = await guestService.exportGuests(req.params['eventId'] as string, auth.user.role, auth.user.tenantId);
+    const { write, filename } = await guestService.exportGuests(req.params['eventId'] as string, auth.user.role, auth.user.tenantId);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    res.status(200).send(buffer);
+    await sendAsWritten(res, write);
   } catch (err) { next(err); }
 });
 

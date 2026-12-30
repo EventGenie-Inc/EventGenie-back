@@ -101,6 +101,11 @@ const takeBack = async (
 ): Promise<TakeBackResult> => {
   const { tx } = ctx;
 
+  if (original.relatedType === 'TicketOrderPayment') {
+    const { alreadyTakenBack } = await ticketOrderConfirmService.takeBackDuplicateWithinTransaction(ctx, original.relatedId, status);
+    return { effect: alreadyTakenBack ? 'ALREADY_TAKEN_BACK' : 'NOTHING_WAS_GRANTED', details: {} };
+  }
+
   if (original.relatedType === 'TicketOrder') {
     const result = await ticketOrderConfirmService.takeBackWithinTransaction(ctx, original.relatedId, status);
     if (result.alreadyTakenBack) return { effect: 'ALREADY_TAKEN_BACK', details: {} };

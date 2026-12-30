@@ -1,7 +1,7 @@
 import jwt from 'jsonwebtoken';
-import { getAuth } from 'firebase-admin/auth';
 import { type Request, type Response, type NextFunction } from 'express';
-import { firebaseAdmin } from '../firebase/firebase.admin.js';
+import { verifyFirebaseIdToken } from '../firebase/firebase-token.js';
+import { tokensCheckedAtTheDoor } from './database-busy.middleware.js';
 import { prisma } from '../prisma/prisma.client.js';
 import { type SessionTokenPayload } from '../../modules/auth/auth.types.js';
 import { runAsRequestViewer } from '../context/request-viewer.context.js';
@@ -91,10 +91,12 @@ const authenticateWith = (opts: { requireTerms: boolean }) => async (
       return;
     }
 
-    // Verify Firebase token — checkRevoked (2nd arg) rejects tokens
-    // immediately after revokeRefreshTokens() rather than letting
-    // them remain valid until natural expiry.
-    const decoded = await getAuth(firebaseAdmin).verifyIdToken(firebaseToken, true);
+    // Verified on this server; a revoked token or a disabled account is
+    // refused by what Google last said, at most 5 minutes old, and at once
+    // for what we did ourselves (firebase-token.ts, EG-80). Both signatures
+    // are known already if the request came while others were waiting.
+    const atTheDoor = tokensCheckedAtTheDoor(req);
+    const decoded = await verifyFirebaseIdToken(firebaseToken, 'cached', atTheDoor?.google);
 
     // ── Layer 2: Session JWT ──────────────
     const sessionToken = req.headers['x-session-token'] as string | undefined;
@@ -112,7 +114,7 @@ const authenticateWith = (opts: { requireTerms: boolean }) => async (
 
     let sessionPayload: SessionTokenPayload;
     try {
-      sessionPayload = jwt.verify(sessionToken, jwtSecret) as SessionTokenPayload;
+      sessionPayload = atTheDoor?.session ?? (jwt.verify(sessionToken, jwtSecret) as SessionTokenPayload);
     } catch (jwtError) {
       const err = jwtError as Error;
 
@@ -223,7 +225,7 @@ const authenticateWith = (opts: { requireTerms: boolean }) => async (
       return;
     }
 
-    // checkRevoked (line 83) is what makes verifyIdToken also look at the
+    // The revocation check is what makes verification also look at the
     // account's disabled flag, which suspendFirebaseAccount sets — so a
     // suspended user hitting ANY authenticated route can surface this
     // before ever reaching the isActive/isArchived check below (line

@@ -5,16 +5,17 @@ import { HttpError } from '../../shared/errors/http-error.js';
 import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
 import * as paystackClient from '../../shared/payments/paystack.client.js';
 import { describePaystackFailure, PaystackApiError } from '../../shared/payments/paystack.client.js';
-import { lockPaymentScope } from '../../shared/payments/pending-checkout.util.js';
+import { lockPaymentScope, START_TAKES_AT_MOST_MS } from '../../shared/payments/pending-checkout.util.js';
 import { checkoutCancelUrl } from '../../shared/payments/checkout-cancel.util.js';
 import { PAYMENT_PROVIDER_UNAVAILABLE, PAYMENT_PROVIDER_UNAVAILABLE_MESSAGE } from '../../shared/payments/payment-errors.util.js';
 import { normalizeEmail, isValidEmail } from '../../shared/utils/email.util.js';
 import { frontendUrl } from '../../shared/utils/frontend-url.util.js';
 import { normalizePhoneToE164, resolvePhoneCountry } from '../guest/guest-validation.util.js';
-import { eventRepository } from '../event/event.repository.js';
+import { createShortCache } from '../../shared/utils/short-cache.util.js';
+import { publicEventCacheMs } from '../ticket-sales/ticket-public-view.js';
 import { resolveEffectiveStatus } from '../event/event-status.util.js';
 import { lastDayEndsAt } from '../ticket/ticket-validation.util.js';
-import { assertStock, cappedDaysOf } from '../ticket/ticket-day-capacity.util.js';
+import { assertStock, cappedDaysOf, looksInStock } from '../ticket/ticket-day-capacity.util.js';
 import { paymentAccountRepository } from '../payment-account/payment-account.repository.js';
 import { paymentLedgerService } from '../payment-ledger/payment-ledger.service.js';
 import { coversFees, priceTicketOrder } from '../ticket-sales/ticket-fee-calculator.js';
@@ -58,9 +59,12 @@ import {
 //      after a downgrade.
 //   2. Under an advisory lock per event and buyer: the same idempotency key,
 //      or the same buyer, event and items while still pending and held,
-//      gets the same checkout back, never a second hold or charge.
+//      gets the same order back, never a second one: its checkout if that
+//      stands, else another attempt on it (payAgain). So a browser may send
+//      a checkout again whenever it doesn't know what became of it.
 //   3. The stock is read, to refuse in words the buyer can use, without
-//      locking anything (assertStock): each type's own quantity, then each
+//      locking anything (assertStock; skipped when a look just before found
+//      room, since 4 decides): each type's own quantity, then each
 //      day the order's tickets admit, if it has a capacity (sold + held +
 //      attending guests + this order; 409 TICKET_ORDER_DAY_FULL).
 //   4. The order is written PENDING with everything snapshotted: items and
@@ -96,10 +100,10 @@ class StockTakenError extends Error {}
 const STOCK_ATTEMPTS = 5;
 
 // Runs a transaction that ends by holding stock, again if it was beaten to it.
-const holdingStock = async <T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> => {
+const holdingStock = async <T>(work: (tx: Prisma.TransactionClient, attempt: number) => Promise<T>): Promise<T> => {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await prisma.$transaction(work, PAYMENT_TRANSACTION_OPTIONS);
+      return await prisma.$transaction((tx) => work(tx, attempt), PAYMENT_TRANSACTION_OPTIONS);
     } catch (err) {
       if (!(err instanceof StockTakenError)) throw err;
       if (attempt === STOCK_ATTEMPTS) throw new HttpError(409, "There aren't enough tickets left for this order.", CODES.NOT_ENOUGH_LEFT, { remaining: 0 });
@@ -107,8 +111,8 @@ const holdingStock = async <T>(work: (tx: Prisma.TransactionClient) => Promise<T
   }
 };
 
-const holdStock = async (tx: Prisma.TransactionClient, eventId: string, lines: StockLine[], guestsByDay: Map<string, number>): Promise<void> => {
-  if ((await ticketStockRepository.hold(tx, eventId, lines, guestsByDay)) !== null) throw new StockTakenError();
+const holdStock = async (tx: Prisma.TransactionClient, eventId: string, lines: StockLine[]): Promise<void> => {
+  if ((await ticketStockRepository.hold(tx, eventId, lines)) !== null) throw new StockTakenError();
 };
 const MAX_NAME_LENGTH = 100;
 
@@ -205,11 +209,18 @@ const fingerprintOf = (eventId: string, email: string, items: { ticketTypeId: st
     .update(JSON.stringify([eventId, email, [...items].sort((a, b) => a.ticketTypeId.localeCompare(b.ticketTypeId)).map((i) => [i.ticketTypeId, i.quantity])]))
     .digest('hex');
 
-// The event a share link names, for selling: refused unless paid, public,
-// published, live and not paused.
-const findSellingEvent = async (shareToken: string, now: Date) => {
-  const event = await eventRepository.findByShareToken(shareToken);
-  if (!event || event.visibility !== 'PUBLIC' || event.isArchived) {
+// The event a share link names, and whether its organisation may sell.
+const loadSelling = async (shareToken: string) => {
+  const event = await prisma.event.findFirst({
+    where: { shareToken, isArchived: false },
+    include: { eventDays: { where: { isArchived: false }, orderBy: { date: 'asc' } }, eventPass: true },
+  });
+  return { event, suspended: !!event && (await ticketingControlsFor(event.tenantId)).effective.salesPaused };
+};
+
+// Refused unless paid, public, published, live and not paused.
+const sellingEventOf = ({ event, suspended }: Awaited<ReturnType<typeof loadSelling>>, now: Date) => {
+  if (!event || event.visibility !== 'PUBLIC') {
     throw new HttpError(404, "This event link isn't valid. Check the link, or ask the organiser for a new one.", CODES.EVENT_NOT_FOUND);
   }
   const status = resolveEffectiveStatus(event);
@@ -226,18 +237,20 @@ const findSellingEvent = async (shareToken: string, now: Date) => {
   }
   // The super admin's pause on the organisation (Ticket 9, Round B): the
   // same words, its own code.
-  if ((await ticketingControlsFor(event.tenantId)).effective.salesPaused) {
+  if (suspended) {
     throw new HttpError(409, "Ticket sales for this event are paused. Please try again later.", CODES.SALES_SUSPENDED);
   }
   return event;
 };
 
-type SellingEvent = Awaited<ReturnType<typeof findSellingEvent>>;
+const findSellingEvent = async (shareToken: string, now: Date) => sellingEventOf(await loadSelling(shareToken), now);
+
+type SellingEvent = ReturnType<typeof sellingEventOf>;
 type TypeRow = Awaited<ReturnType<typeof loadTypes>>[number];
 
-const loadTypes = (eventId: string, ids: string[]) =>
+const loadTypes = (eventId: string, ids?: string[]) =>
   prisma.ticket.findMany({
-    where: { id: { in: ids }, eventId, isArchived: false },
+    where: { ...(ids && { id: { in: ids } }), eventId, isArchived: false },
     include: { admittedDays: { select: { eventDayId: true } } },
   });
 
@@ -270,15 +283,69 @@ const paymentsUnavailable = (): HttpError =>
 // The whole cart through the one calculator, at the event's rate and with
 // the event's choice of who pays the fees now: what checkout will charge
 // (and what /quote shows).
-const priceCart = async (event: SellingEvent, tenant: NonNullable<Awaited<ReturnType<typeof paymentAccountRepository.findStatusByTenantId>>>, subtotal: number, now: Date) => {
-  const plan = await resolveEventPlan(tenant, event, now);
-  const fees = priceTicketOrder({ unitPriceCents: subtotal, quantity: 1, feePayer: event.ticketFeePayer }, getTicketFeeConfig(plan.ticketCommissionBps));
+const priceCart = (event: SellingEvent, commissionBps: number, subtotal: number) => {
+  const fees = priceTicketOrder({ unitPriceCents: subtotal, quantity: 1, feePayer: event.ticketFeePayer }, getTicketFeeConfig(commissionBps));
   // The organiser pays the fees and they would use up the price (a rate or
   // fee raised since the type was put on sale): Paystack would refuse it.
   if (!coversFees(fees)) throw paymentsUnavailable();
   return fees;
 };
 
+
+// Everything a quote needs, kept as long as the event page it is asked from
+// (PUBLIC_EVENT_CACHE_MS, 5 seconds; EG-80, Round 3): the page's own prices
+// are as old. Checkout reads it all afresh.
+const loadQuoteData = async (shareToken: string) => {
+  const selling = await loadSelling(shareToken);
+  const [types, tenant] = selling.event
+    ? await Promise.all([loadTypes(selling.event.id), paymentAccountRepository.findStatusByTenantId(selling.event.tenantId)])
+    : [[], null];
+  return { selling, types, tenant, commissionBps: selling.event && tenant ? (await resolveEventPlan(tenant, selling.event)).ticketCommissionBps : 0 };
+};
+const quoteData = createShortCache<Awaited<ReturnType<typeof loadQuoteData>>>(publicEventCacheMs);
+
+// How many of each type are left, one read a second for everyone checking
+// out: what a sell-out's losing checkouts are answered from. Only ever to
+// say no, so at worst a ticket given back is missed for that second.
+const LEFT_KEPT_MS = 1000;
+const leftNow = createShortCache<Map<string, number>>(() => Math.min(publicEventCacheMs(), LEFT_KEPT_MS));
+const loadLeft = async (shareToken: string): Promise<Map<string, number>> => {
+  const rows = await prisma.ticket.findMany({
+    where: { event: { shareToken }, isArchived: false, totalQuantity: { not: null } },
+    select: { id: true, totalQuantity: true, soldCount: true, heldCount: true },
+  });
+  return new Map(rows.map((t) => [t.id, Math.max(0, t.totalQuantity! - t.soldCount - t.heldCount)]));
+};
+
+const notEnoughLeft = (type: { id: string; name: string }, remaining: number): HttpError =>
+  new HttpError(
+    409,
+    remaining === 0 ? `'${type.name}' tickets are sold out.` : `Only ${remaining} '${type.name}' ${remaining === 1 ? 'ticket is' : 'tickets are'} left.`,
+    CODES.NOT_ENOUGH_LEFT,
+    { ticketTypeId: type.id, remaining }
+  );
+
+// The refusal most of a sell-out's checkouts end in, for one statement
+// instead of reading everything afresh (EG-80, Round 3). Anything else that
+// is wrong with the event or the types is left to checkout's own fresh look,
+// and so is a buyer who already has the order they ask for: it was committed
+// with the stock it holds, so it is found here if that stock is gone.
+const refuseIfSoldOut = async (req: ReturnType<typeof parseCheckout>, now: Date): Promise<void> => {
+  const left = await leftNow.get(req.shareToken, () => loadLeft(req.shareToken));
+  const short = req.items.find((i) => (left.get(i.ticketTypeId) ?? Infinity) < i.quantity);
+  if (!short) return;
+  const { selling, types } = await quoteData.get(req.shareToken, () => loadQuoteData(req.shareToken));
+  let eventId: string;
+  try {
+    eventId = sellingEventOf(selling, now).id;
+    checkTypes(req.items, types, now);
+  } catch {
+    return;
+  }
+  const fingerprint = fingerprintOf(eventId, req.buyer.email, req.items);
+  if (await ticketOrderRepository.findSameCheckout({ eventId, idempotencyKey: req.idempotencyKey, fingerprint }, now)) return;
+  throw notEnoughLeft(types.find((t) => t.id === short.ticketTypeId)!, left.get(short.ticketTypeId)!);
+};
 
 const viewOf = (
   order: OrderRow,
@@ -321,8 +388,9 @@ const startFailed = async (order: OrderRow, reference: string, error: unknown): 
   await prisma.$transaction(async (tx) => {
     await ticketOrderRepository.lock(tx, order.id);
     await tx.ticketOrderPayment.updateMany({ where: { reference, status: 'INITIATED' }, data: { status: 'FAILED' } });
-    const fresh = await tx.ticketOrder.findUnique({ where: { id: order.id } });
-    if (fresh?.status === 'PENDING') {
+    const fresh = (await ticketOrderRepository.findById(order.id, tx))!;
+    // Not if a repeat has started another attempt since.
+    if (fresh.status === 'PENDING' && fresh.payments.at(-1)!.reference === reference) {
       await tx.ticketOrder.update({ where: { id: order.id }, data: { status: 'FAILED' } });
       await ticketOrderConfirmService.releaseHoldWithinTransaction(tx, order.id);
     }
@@ -346,13 +414,116 @@ const startFailed = async (order: OrderRow, reference: string, error: unknown): 
     : new HttpError(503, PAYMENT_PROVIDER_UNAVAILABLE_MESSAGE, PAYMENT_PROVIDER_UNAVAILABLE);
 };
 
+// Paystack for the attempt just written, and the checkout the buyer gets.
+// The link is kept for whoever asks again; the buyer has it in this answer,
+// so a database too busy to keep it doesn't cost them their order.
+const startAttempt = async (order: OrderRow, event: SellingEvent): Promise<CheckoutResult> => {
+  const attempt = order.payments.at(-1)!;
+  const { reference } = attempt;
+  const started = await initialise(order, reference);
+  if (!started.ok) return startFailed(order, reference, started.error);
+  await prisma.ticketOrderPayment.update({ where: { reference }, data: { authorizationUrl: started.url } }).catch((err: unknown) => {
+    console.error(`[ticket-order] the payment link of ${reference} was not kept:`, err instanceof Error ? err.message : err);
+  });
+  const payments = [...order.payments.slice(0, -1), { ...attempt, authorizationUrl: started.url }];
+  return { ...viewOf({ ...order, payments }, event), orderToken: buildOrderToken(order.id), reused: false };
+};
+
+// What an order needs to be paid: 'pay', its checkout stands; 'wait', one is
+// being started, or the last is being settled with Paystack; 'start', another
+// attempt (it failed or expired, or its start died before the link was kept:
+// nobody can pay that one). null: it is paid, or over.
+const nextStepOf = (order: OrderRow, now: Date): 'pay' | 'wait' | 'start' | null => {
+  if (order.status === 'FAILED' || order.status === 'EXPIRED') return 'start';
+  if (order.status !== 'PENDING') return null;
+  const latest = order.payments.at(-1);
+  if (latest?.authorizationUrl) return order.holdReleasedAt === null && order.holdExpiresAt > now ? 'pay' : 'wait';
+  return latest && now.getTime() - latest.createdAt.getTime() < START_TAKES_AT_MOST_MS ? 'wait' : 'start';
+};
+
+// An order's checkout again, or a new attempt at it. For a new attempt its
+// stock is held again if that was given back (refused if it's gone), a new
+// reference is added and every earlier one is kept, so a late success on any
+// of them is still honoured.
+const payAgain = async (order: OrderRow, event: SellingEvent, now: Date): Promise<CheckoutResult> => {
+  const reference = newReference();
+  const liveDayIds = event.eventDays.map((d) => d.id);
+  const cappedDays = cappedDaysOf(order.items, event.eventDays);
+  await ticketStockRepository.ensureDayCounts(cappedDays.map((d) => d.id));
+  const ready = await holdingStock(async (tx) => {
+    await ticketOrderRepository.lock(tx, order.id);
+    const fresh = (await ticketOrderRepository.findById(order.id, tx))!;
+    const step = nextStepOf(fresh, now);
+    if (step === null) throw new HttpError(409, "This order can't be paid again.", CODES.RETRY_NOT_ALLOWED);
+    if (step === 'wait') throw new HttpError(409, 'This order is still being set up. Please wait a moment and try again.', CODES.IN_PROGRESS);
+    if (step === 'pay') return { kind: 'pending' as const, order: fresh };
+    // As at checkout, by the order's own snapshot of its items; nothing if
+    // its hold still stands.
+    const holdAgain = fresh.holdReleasedAt !== null;
+    if (holdAgain) {
+      await assertStock(tx, fresh.items, cappedDays, liveDayIds, (ticketTypeId, remaining) => {
+        const { typeName } = fresh.items.find((i) => i.ticketTypeId === ticketTypeId)!;
+        return new HttpError(409, `There aren't enough '${typeName}' tickets left for this order any more.`, CODES.NOT_ENOUGH_LEFT, { ticketTypeId, remaining });
+      });
+    }
+    await tx.ticketOrder.update({
+      where: { id: fresh.id },
+      data: { status: 'PENDING', holdExpiresAt: new Date(now.getTime() + HOLD_MS), holdReleasedAt: null, paymentCheckDueAt: firstPaymentCheckAt(now), paymentCheckCount: 0 },
+    });
+    await tx.ticketOrderPayment.create({ data: { orderId: fresh.id, reference } });
+    await paymentLedgerService.record(
+      {
+        type: 'TICKET_PAYMENT_INITIATED',
+        amountCents: fresh.totalCents,
+        currency: fresh.currency,
+        tenantId: fresh.tenantId,
+        eventId: fresh.eventId,
+        paystackReference: reference,
+        relatedType: 'TicketOrder',
+        relatedId: fresh.id,
+        payload: { retry: true, earlierReferences: fresh.payments.map((p) => p.reference) } as unknown as Prisma.InputJsonValue,
+      },
+      tx
+    );
+    const updated = (await ticketOrderRepository.findById(fresh.id, tx))!;
+    if (holdAgain) await holdStock(tx, fresh.eventId, fresh.items);
+    return { kind: 'new' as const, order: updated };
+  });
+
+  if (ready.kind === 'pending') return { ...viewOf(ready.order, event), orderToken: buildOrderToken(order.id), reused: true };
+  return startAttempt(ready.order, event);
+};
+
 export const ticketOrderService = {
   checkout: async (input: CheckoutInput, now: Date = new Date()): Promise<CheckoutResult> => {
     const req = parseCheckout(input);
+    await refuseIfSoldOut(req, now);
     const event = await findSellingEvent(req.shareToken, now);
 
     const types = await loadTypes(event.id, req.items.map((i) => i.ticketTypeId));
     checkTypes(req.items, types, now);
+    const lines = req.items.map((item) => {
+      const type = types.find((t) => t.id === item.ticketTypeId)!;
+      return { item, type };
+    });
+    const fingerprint = fingerprintOf(event.id, req.buyer.email, req.items);
+    const liveDayIds = event.eventDays.map((d) => d.id);
+    const stock: StockLine[] = lines.map(({ item, type }) => ({
+      ticketTypeId: type.id,
+      admitsAllDays: type.admitsAllDays,
+      admittedDayIds: type.admittedDays.map((d) => d.eventDayId),
+      quantity: item.quantity,
+    }));
+
+    const cappedDays = cappedDaysOf(stock, event.eventDays);
+    const inStock = looksInStock(stock, types, cappedDays, await ticketStockRepository.countsOf(cappedDays.map((d) => d.id)), liveDayIds);
+
+    const refuseType = (ticketTypeId: string, remaining: number): HttpError => notEnoughLeft(types.find((t) => t.id === ticketTypeId)!, remaining);
+    // Said now, before anything is locked, unless this buyer already has the
+    // order they ask for (as above; this look is fresh and knows the days).
+    if (!inStock && !(await ticketOrderRepository.findSameCheckout({ eventId: event.id, idempotencyKey: req.idempotencyKey, fingerprint }, now))) {
+      await assertStock(prisma, stock, cappedDays, liveDayIds, refuseType);
+    }
 
     // Somewhere for the money to land: the live payout account, never the
     // plan (a paid event keeps selling after a downgrade).
@@ -362,47 +533,21 @@ export const ticketOrderService = {
     }
     const subaccountCode = tenant.paystackSubaccountCode;
 
-    const lines = req.items.map((item) => {
-      const type = types.find((t) => t.id === item.ticketTypeId)!;
-      return { item, type };
-    });
     // The whole order through the one calculator: a weighted unit price
     // isn't needed, the subtotal is what the order costs.
     const subtotal = lines.reduce((sum, l) => sum + l.type.priceCents * l.item.quantity, 0);
     // The commission: the event's plan's rate as checkout starts (only the
     // rate: the plan's switches are never re-checked here, see above).
-    const fees = await priceCart(event, tenant, subtotal, now);
-    const fingerprint = fingerprintOf(event.id, req.buyer.email, req.items);
+    const fees = priceCart(event, (await resolveEventPlan(tenant, event, now)).ticketCommissionBps, subtotal);
     const reference = newReference();
-    const liveDayIds = event.eventDays.map((d) => d.id);
-    const stock: StockLine[] = lines.map(({ item, type }) => ({
-      ticketTypeId: type.id,
-      admitsAllDays: type.admitsAllDays,
-      admittedDayIds: type.admittedDays.map((d) => d.eventDayId),
-      quantity: item.quantity,
-    }));
-
-    const cappedDays = await cappedDaysOf(stock, liveDayIds);
-    await ticketStockRepository.ensureDayCounts(cappedDays.map((d) => d.id));
-
-    const claim = await holdingStock(async (tx) => {
+    const claim = await holdingStock(async (tx, attempt) => {
       await lockPaymentScope(tx, `ticket-checkout:${event.id}:${crypto.createHash('sha256').update(req.buyer.email).digest('hex')}`);
-      const byKey = await ticketOrderRepository.findByIdempotencyKey(event.id, req.idempotencyKey, tx);
-      if (byKey) return { kind: 'existing' as const, order: byKey, viaKey: true };
-      const byFingerprint = await ticketOrderRepository.findPendingByFingerprint(fingerprint, now, tx);
-      if (byFingerprint) return { kind: 'existing' as const, order: byFingerprint, viaKey: false };
+      const same = await ticketOrderRepository.findSameCheckout({ eventId: event.id, idempotencyKey: req.idempotencyKey, fingerprint }, now, tx);
+      if (same) return { kind: 'existing' as const, ...same };
 
-      const guestsByDay = await assertStock(tx, stock, cappedDays, liveDayIds, (ticketTypeId, remaining) => {
-        const { name } = types.find((t) => t.id === ticketTypeId)!;
-        return new HttpError(
-          409,
-          remaining === 0 ? `'${name}' tickets are sold out.` : `Only ${remaining} '${name}' ${remaining === 1 ? 'ticket is' : 'tickets are'} left.`,
-          CODES.NOT_ENOUGH_LEFT,
-          { ticketTypeId, remaining }
-        );
-      });
+      if (!inStock || attempt > 1) await assertStock(tx, stock, cappedDays, liveDayIds, refuseType);
 
-      const order = await tx.ticketOrder.create({
+      const row = await tx.ticketOrder.create({
         data: {
           eventId: event.id,
           tenantId: event.tenantId,
@@ -429,20 +574,23 @@ export const ticketOrderService = {
           policyRef: newPolicyRef(),
           holdExpiresAt: new Date(now.getTime() + HOLD_MS),
           paymentCheckDueAt: firstPaymentCheckAt(now),
-          items: {
-            create: lines.map(({ item, type }) => ({
-              ticketTypeId: type.id,
-              typeName: type.name,
-              quantity: item.quantity,
-              unitPriceCents: type.priceCents,
-              admitsAllDays: type.admitsAllDays,
-              admittedDayIds: type.admittedDays.map((d) => d.eventDayId),
-            })),
-          },
-          payments: { create: { reference } },
         },
-        include: { items: true, payments: true, tickets: { include: { checkIns: true } } },
       });
+      // Written one by one, each returned as written: a nested create reads
+      // the whole order back, twice the statements.
+      const items = await tx.ticketOrderItem.createManyAndReturn({
+        data: lines.map(({ item, type }) => ({
+          orderId: row.id,
+          ticketTypeId: type.id,
+          typeName: type.name,
+          quantity: item.quantity,
+          unitPriceCents: type.priceCents,
+          admitsAllDays: type.admitsAllDays,
+          admittedDayIds: type.admittedDays.map((d) => d.eventDayId),
+        })),
+      });
+      const payment = await tx.ticketOrderPayment.create({ data: { orderId: row.id, reference } });
+      const order: OrderRow = { ...row, items, payments: [payment], tickets: [] };
       await paymentLedgerService.record(
         {
           type: 'TICKET_PAYMENT_INITIATED',
@@ -457,27 +605,20 @@ export const ticketOrderService = {
         },
         tx
       );
-      await holdStock(tx, event.id, stock, guestsByDay);
-      return { kind: 'new' as const, order: order as OrderRow };
+      await holdStock(tx, event.id, stock);
+      return { kind: 'new' as const, order };
     });
 
     if (claim.kind === 'existing') {
       const { order, viaKey } = claim;
-      const latest = order.payments[order.payments.length - 1];
-      if (order.status === 'PENDING' && !latest?.authorizationUrl) {
-        throw new HttpError(409, 'This order is still being set up. Please wait a moment and try again.', CODES.IN_PROGRESS);
-      }
+      const step = nextStepOf(order, now);
+      const result = step === 'wait' || step === 'start' ? await payAgain(order, event, now) : { ...viewOf(order, event), reused: true };
       // The client's own key: its token too. The same buyer and items by
       // another request: the checkout, but not the token (the tickets are
       // emailed to the buyer either way).
-      return { ...viewOf(order, event), orderToken: viaKey ? buildOrderToken(order.id) : null, reused: true };
+      return { ...result, orderToken: viaKey ? buildOrderToken(order.id) : null };
     }
-
-    const started = await initialise(claim.order, reference);
-    if (!started.ok) return startFailed(claim.order, reference, started.error);
-    await prisma.ticketOrderPayment.update({ where: { reference }, data: { authorizationUrl: started.url } });
-    const order = (await ticketOrderRepository.findById(claim.order.id))!;
-    return { ...viewOf(order, event), orderToken: buildOrderToken(order.id), reused: false };
+    return startAttempt(claim.order, event);
   },
 
   // POST /api/ticket-orders/quote { shareToken, items }: the exact all-in
@@ -486,15 +627,15 @@ export const ticketOrderService = {
   quote: async (input: QuoteInput, now: Date = new Date()): Promise<QuoteView> => {
     if (!input || typeof input !== 'object' || typeof input.shareToken !== 'string' || !input.shareToken.trim()) throw invalid();
     const items = parseItems(input.items);
-    const event = await findSellingEvent(input.shareToken.trim(), now);
-    const types = await loadTypes(event.id, items.map((i) => i.ticketTypeId));
+    const shareToken = input.shareToken.trim();
+    const { selling, types, tenant, commissionBps } = await quoteData.get(shareToken, () => loadQuoteData(shareToken));
+    const event = sellingEventOf(selling, now);
     checkTypes(items, types, now);
-    const tenant = await paymentAccountRepository.findStatusByTenantId(event.tenantId);
     if (!tenant?.paystackSubaccountCode || tenant.paystackSubaccountStatus !== 'ACTIVE') {
       throw paymentsUnavailable();
     }
     const lines = items.map((item) => ({ item, type: types.find((t) => t.id === item.ticketTypeId)! }));
-    const fees = await priceCart(event, tenant, lines.reduce((sum, l) => sum + l.type.priceCents * l.item.quantity, 0), now);
+    const fees = priceCart(event, commissionBps, lines.reduce((sum, l) => sum + l.type.priceCents * l.item.quantity, 0));
     return {
       items: lines.map(({ item, type }) => ({
         ticketTypeId: type.id,
@@ -543,9 +684,11 @@ export const ticketOrderService = {
   // was charged).
   status: async (token: unknown, refresh: unknown): Promise<OrderView> => {
     const order = await findByToken(token);
+    let asked = false;
     if (refresh === true && (order.status === 'PENDING' || order.status === 'FAILED' || order.status === 'EXPIRED')) {
       for (const payment of [...order.payments].reverse()) {
         if (payment.status !== 'INITIATED' && payment.status !== 'FAILED') continue;
+        asked = true;
         let verified: Awaited<ReturnType<typeof paystackClient.verifyTransaction>>;
         try {
           verified = await paystackClient.verifyTransaction(payment.reference);
@@ -571,8 +714,7 @@ export const ticketOrderService = {
         }
       }
     }
-    const fresh = (await ticketOrderRepository.findById(order.id))!;
-    return viewForOrder(fresh);
+    return viewForOrder(asked ? (await ticketOrderRepository.findById(order.id))! : order);
   },
 
   // POST /api/ticket-orders/tickets-pdf { token }: the order's valid tickets
@@ -591,65 +733,12 @@ export const ticketOrderService = {
     return pdfOf(order);
   },
 
-  // POST /api/ticket-orders/retry { token }: a new attempt for an order that
-  // failed or expired unpaid. Its stock is held again (refused if it's gone),
-  // a new reference is added and every earlier one is kept, so a late
-  // success on any of them is still honoured.
+  // POST /api/ticket-orders/retry { token }: an order that failed or expired
+  // unpaid, to be paid after all (payAgain). Sent twice, it is one attempt.
   retry: async (token: unknown, now: Date = new Date()): Promise<CheckoutResult> => {
     const order = await findByToken(token);
     const event = await findSellingEvent((await eventShareToken(order.eventId)) ?? '', now);
-    const reference = newReference();
-    const liveDayIds = event.eventDays.map((d) => d.id);
-    const cappedDays = await cappedDaysOf(order.items, liveDayIds);
-    await ticketStockRepository.ensureDayCounts(cappedDays.map((d) => d.id));
-    const ready = await holdingStock(async (tx) => {
-      await ticketOrderRepository.lock(tx, order.id);
-      const fresh = (await ticketOrderRepository.findById(order.id, tx))!;
-      if (fresh.status === 'PENDING' && fresh.holdReleasedAt === null && fresh.holdExpiresAt > now) {
-        return { kind: 'pending' as const, order: fresh };
-      }
-      if (fresh.status !== 'FAILED' && fresh.status !== 'EXPIRED') {
-        throw new HttpError(409, "This order can't be paid again.", CODES.RETRY_NOT_ALLOWED);
-      }
-      // As at checkout, by the order's own snapshot of its items; nothing if
-      // its hold still stands.
-      const holdAgain = fresh.holdReleasedAt !== null;
-      const guestsByDay = holdAgain
-        ? await assertStock(tx, fresh.items, cappedDays, liveDayIds, (ticketTypeId) => {
-            const { typeName } = fresh.items.find((i) => i.ticketTypeId === ticketTypeId)!;
-            return new HttpError(409, `There aren't enough '${typeName}' tickets left for this order any more.`, CODES.NOT_ENOUGH_LEFT);
-          })
-        : null;
-      await tx.ticketOrder.update({
-        where: { id: fresh.id },
-        data: { status: 'PENDING', holdExpiresAt: new Date(now.getTime() + HOLD_MS), holdReleasedAt: null, paymentCheckDueAt: firstPaymentCheckAt(now), paymentCheckCount: 0 },
-      });
-      await tx.ticketOrderPayment.create({ data: { orderId: fresh.id, reference } });
-      await paymentLedgerService.record(
-        {
-          type: 'TICKET_PAYMENT_INITIATED',
-          amountCents: fresh.totalCents,
-          currency: fresh.currency,
-          tenantId: fresh.tenantId,
-          eventId: fresh.eventId,
-          paystackReference: reference,
-          relatedType: 'TicketOrder',
-          relatedId: fresh.id,
-          payload: { retry: true, earlierReferences: fresh.payments.map((p) => p.reference) } as unknown as Prisma.InputJsonValue,
-        },
-        tx
-      );
-      const updated = (await ticketOrderRepository.findById(fresh.id, tx))!;
-      if (guestsByDay) await holdStock(tx, fresh.eventId, fresh.items, guestsByDay);
-      return { kind: 'new' as const, order: updated };
-    });
-
-    if (ready.kind === 'pending') return { ...viewOf(ready.order, event), orderToken: buildOrderToken(order.id), reused: true };
-    const started = await initialise(ready.order, reference);
-    if (!started.ok) return startFailed(ready.order, reference, started.error);
-    await prisma.ticketOrderPayment.update({ where: { reference }, data: { authorizationUrl: started.url } });
-    const fresh = (await ticketOrderRepository.findById(order.id))!;
-    return { ...viewOf(fresh, event), orderToken: buildOrderToken(order.id), reused: false };
+    return payAgain(order, event, now);
   },
 };
 
@@ -672,10 +761,9 @@ const findByToken = async (token: unknown): Promise<OrderRow> => {
 const eventShareToken = async (eventId: string): Promise<string | null> =>
   (await prisma.event.findUnique({ where: { id: eventId }, select: { shareToken: true } }))?.shareToken ?? null;
 
-// A buyer's view of their order, whatever the event's state now.
-export const viewForOrder = async (order: OrderRow): Promise<OrderView> => {
-  const event = await prisma.event.findUniqueOrThrow({
-    where: { id: order.eventId },
+const loadEventForView = (eventId: string) =>
+  prisma.event.findUniqueOrThrow({
+    where: { id: eventId },
     select: {
       tenant: { select: { name: true } },
       name: true,
@@ -686,6 +774,13 @@ export const viewForOrder = async (order: OrderRow): Promise<OrderView> => {
       eventDays: { where: { isArchived: false }, orderBy: { date: 'asc' } },
     },
   });
+// Every buyer waiting for their tickets asks every few seconds, about the
+// same event: kept as long as the event page (EG-80, Round 3).
+const eventsForView = createShortCache<Awaited<ReturnType<typeof loadEventForView>>>(publicEventCacheMs);
+
+// A buyer's view of their order, whatever the event's state now.
+export const viewForOrder = async (order: OrderRow): Promise<OrderView> => {
+  const event = await eventsForView.get(order.eventId, () => loadEventForView(order.eventId));
   return toOrderView(order, {
     name: event.name,
     hostName: event.hostName,

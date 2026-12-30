@@ -18,6 +18,7 @@ import { nextDocumentNumber, sastYearOf } from '../../src/shared/utils/document-
 import { resolvePlanIdentity, resolveTenantPlan } from '../../src/modules/subscription-tier-config/effective-plan.util.js';
 import { addCalendarMonths, resolveCreditPeriod } from '../../src/modules/subscription-tier-config/credit-period.util.js';
 import { paymentMaintenanceService } from '../../src/modules/payment-reconciliation/payment-maintenance.service.js';
+import { expectSafeToRepeat } from '../payments/safe-to-repeat.js';
 
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 //  Ticket 22, Round 1: CUSTOM PLAN QUOTES
@@ -562,6 +563,17 @@ describe('accept and pay', () => {
     // Nothing applied before payment.
     expect((await prisma.tenant.findUniqueOrThrow({ where: { id: o.tenantId } })).customTierId).toBeNull();
     expect(await historyOf(q.id)).toEqual(['SENT:->SENT', 'ACCEPTED:SENT>ACCEPTED', 'PAYMENT_STARTED:->-']);
+  });
+
+  it('is safe to repeat (EG-80)', async () => {
+    const o = await org();
+    const q = await sendFor(o);
+    await expectSafeToRepeat({
+      start: () => accept(o.admin, q.id),
+      idOf: (data) => data['paymentId']!,
+      count: () => prisma.customPlanQuotePayment.count({ where: { quoteId: q.id } }),
+      change: (id, data) => prisma.customPlanQuotePayment.update({ where: { id }, data }),
+    });
   });
 
   it('is refused while a Paystack subscription will renew', async () => {

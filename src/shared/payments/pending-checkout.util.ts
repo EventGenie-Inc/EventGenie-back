@@ -16,6 +16,12 @@ import { type Prisma } from '@prisma/client';
 //  by its own reference (and an Event Pass can only ever raise the event's
 //  tier).
 //
+//  A START THAT DIED: one with no payment link after a minute (the server
+//  restarted, or had no database connection to keep it). Nobody is still
+//  starting it, since Paystack has 20 seconds to answer, and without its link
+//  nobody can pay it: the same purchase again starts afresh, instead of being
+//  told to wait for the rest of the window (EG-80, Round 3).
+//
 //  STALE: a pending attempt older than 24 hours is checked with Paystack by
 //  the hourly sweep (payment-maintenance.service.ts): paid is confirmed,
 //  anything else is FAILED (or, for a subscribe attempt, cleared). A FAILED
@@ -23,6 +29,7 @@ import { type Prisma } from '@prisma/client';
 // ─────────────────────────────────────────
 export const PENDING_CHECKOUT_REUSE_MS = 30 * 60 * 1000;
 export const STALE_PENDING_MS = 24 * 60 * 60 * 1000;
+export const START_TAKES_AT_MOST_MS = 60 * 1000;
 
 // One purchase decision at a time per scope (an event's pass, an event's
 // SMS bundles, a tenant's subscription): the check for a pending attempt and
@@ -34,6 +41,14 @@ export const lockPaymentScope = async (tx: Prisma.TransactionClient, scope: stri
 };
 
 export const reuseCutoff = (now: Date = new Date()): Date => new Date(now.getTime() - PENDING_CHECKOUT_REUSE_MS);
+export const startDiedCutoff = (now: Date = new Date()): Date => new Date(now.getTime() - START_TAKES_AT_MOST_MS);
+// The pending purchase that stands in the way of another: its checkout is
+// given back, or (no link yet) waited for.
+export const standingPending = (now: Date = new Date()) => ({
+  status: 'PENDING' as const,
+  purchasedAt: { gte: reuseCutoff(now) },
+  OR: [{ authorizationUrl: { not: null } }, { purchasedAt: { gte: startDiedCutoff(now) } }],
+});
 // When a different choice may be started, for a pending attempt started at
 // `startedAt` (409 PAYMENT_ALREADY_PENDING's details).
 export const reuseEndsAt = (startedAt: Date | null): Date | null =>

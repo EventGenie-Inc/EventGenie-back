@@ -248,7 +248,7 @@ describe('the payout statement', () => {
     await sendWebhook('refund.processed', { id: Date.now() + Math.floor(Math.random() * 1e6), transaction_reference: reference, amount: totalCents, currency: 'ZAR', status: 'processed' });
     const { items, totals } = await statementOf(s);
     expect((items as { orderId: string }[]).find((r) => r.orderId === orderId)).toMatchObject({ status: 'REFUNDED', statusLabel: 'Refunded through Paystack', refundDue: false, refundedOn: null, netCents: null });
-    expect(totals).toMatchObject({ orders: 1, netCents: 15_000, takenBackOrders: 1, paidAfterSellOut: { orders: 0 }, includes: 'Includes 1 sale. Leaves out 1 order refunded through Paystack or lost to a chargeback.' });
+    expect(totals).toMatchObject({ orders: 1, netCents: 15_000, takenBackOrders: 1, paidAfterSellOut: { orders: 0 }, includes: 'Includes 1 sale. Leaves out 1 payment refunded through Paystack or lost to a chargeback.' });
     expect((await orderStatus(token)).body.data.organiserRefund).toBeNull();
     expect((await refunded(s, orderId)).body.code).toBe('TICKET_REFUND_NOT_DUE');
   });

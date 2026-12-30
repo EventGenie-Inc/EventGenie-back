@@ -50,6 +50,7 @@ separate clean-up.)
 
 Newest first:
 
+- 2026-12-30 · `2026-12-30-1500-eg-80-speed.md` · EG-80, scale and load testing, Round 3 (backend, `feat/eg-80-speed`): the event page and checkout read maintained counters instead of counting; a short line at the door, then a quick 503 `SERVER_BUSY`, instead of a 30-second hang; the door list paged and exports streamed, nothing holding the server over about 100 ms; Firebase tokens checked here, never per request at Google; an order paid twice refunded and shown like one paid after sell-out; purchases safe to send again, for the frontend's retry (round 3b); browsers remember for ten minutes that they may send a request, so a scan is 2 requests, not 4. One server: about 1,800 buyers a minute (Round 2: about 1,000), 2,000 buyers after 100 tickets with none failed, 10,000 scans a minute (600 with the list today's scanner reads after every green: open item 8) · Merged into dev 2026-12-30
 - 2026-12-30 · `2026-12-30-1322-eg-80-ticket-states.md` · EG-80, scale and load testing, Round 2b (frontend, `feat/eg-80-ticket-states`): buyers see "Preparing your tickets…" until the PDF can be downloaded (order page and guest portal), "We're confirming your payment with Paystack" while a payment is checked, and what happens to a payment that came after sell-out, before and after its refund; organisers see those orders as "Due a refund", with a notice and "Mark as refunded", and their rows in the payout statement · Merged into dev 2026-12-30
 - 2026-12-30 · `2026-12-30-1230-eg-80-sold-out-refunds.md` · EG-80, scale and load testing, Round 2c (backend, `feat/eg-80-sold-out-refunds`): organisers can mark a payment that came after sell-out as refunded (the date and a note, audited), the buyer's order page says so, and the payout statement and its CSV list these payments, with totals that match the payout · Merged into dev 2026-12-30
 - 2026-12-29 · `2026-12-29-2128-eg-80-sales-correctness.md` · EG-80, scale and load testing, Round 2 (backend, `feat/eg-80-sales-correctness`): ticket sales correct under load: a hold is given back only once Paystack says unpaid, and a sweep finds every payment a webhook missed; paid after selling out is the organiser's to refund (`SOLD_OUT`; buyer, Tenant Admins and `ADMIN_EMAIL` emailed), never oversold; stock by atomic updates in one lock order (`EventDayTicketCount`), so no deadlocks and checkouts side by side; PDFs and emails in a queue shown in system health; keep-alive 120 s. A warm goes from 100 to about 1,000 buyers a minute with no failures, B from checkout from 32% failed to none · Merged into dev 2026-12-30
@@ -155,7 +156,12 @@ Newest first:
 One line each, newest first. Where an older section below disagrees, the
 rule here wins; its changelog has the detail.
 
-- The HTTP server keeps unused connections 120 seconds (`src/http-server.ts`), longer than the 75 seconds Render's proxy keeps them; `headersTimeout` is 125. Lower than the proxy's and visitors get rare 502s. Start the server with `createHttpServer`, never `app.listen`, and with `LISTEN_BACKLOG`: Node's 511 waiting connections overflow in a rush. (`2026-12-29-2128-eg-80-sales-correctness.md`)
+- Database connections (`src/shared/prisma/database-pool.ts`): at most 20 a server and 5 seconds' wait for one. While others queue for one, a new request waits at the door in turn (`database-busy.middleware.ts`), signed-in people first (both tokens checked with the keys in memory, never a call to Google, and not again by `authenticate`), for at most 5 seconds: then 503 `SERVER_BUSY` with `Retry-After`. A write that was let in and then got no connection is 503 `SERVER_BUSY_UNCERTAIN`: it may have been done. `/health`, Paystack's webhook and the feature flags never wait (`NEVER_HELD`: only what must be answered at once and needs no database, or has its own answer). Settings: `DATABASE_POOL_MAX` (20), `DATABASE_POOL_WAIT_MS` (5000), `DATABASE_BUSY_AFTER_MS` (5000). (`2026-12-30-1500-eg-80-speed.md`)
+- The browser sends a request again by itself after a 503 "busy" or a lost answer, so a new POST, PUT or DELETE is safe to repeat (the second changes nothing and answers like the first), or is left out of "Safe to send again" in the changelog. A purchase with no payment link after a minute is one whose start died: the same purchase starts afresh (`standingPending`, `src/shared/payments/pending-checkout.util.ts`). Test with `tests/payments/safe-to-repeat.ts`. (`2026-12-30-1500-eg-80-speed.md`)
+- Nothing holds the event loop for more than about 100 ms. A list that grows with an event is paged or read in batches; a download is sent as it is made (`sendAsWritten`, with `restBetweenBatches` between batches). Check with `node load-test/run.mjs roster`. (`2026-12-30-1500-eg-80-speed.md`)
+- A Firebase token is checked with `verifyFirebaseIdToken` (`src/shared/firebase/firebase-token.ts`), never the Admin SDK's `verifyIdToken`: no request waits for Google. (`2026-12-30-1500-eg-80-speed.md`)
+- Whatever changes who attends a day (a reply, an attendance, an approval, a guest removed or restored) runs between `attendingCount.begin` and `finish` (`event-day/attending-count.ts`), or the event page and checkout go by a wrong number. (`2026-12-30-1500-eg-80-speed.md`)
+- The HTTP server keeps unused connections 120 seconds (`src/http-server.ts`), longer than the 75 seconds Render's proxy keeps them; `headersTimeout` is 125. Lower than the proxy's and visitors get rare 502s. Start the server with `startHttpServers`, never `app.listen`: it sets `LISTEN_BACKLOG` (Node's 511 waiting connections overflow in a rush) and, on Linux, opens 16 sockets on the port, since Node lets in one new connection per socket on each turn of its event loop. (`2026-12-29-2128-eg-80-sales-correctness.md`)
 - A webhook is a duplicate only if its own dedupe key is already stored (`markDelivery`); any other unique clash is a failure Paystack must send again. (`2026-12-29-2128-eg-80-sales-correctness.md`)
 - Load tests run only on the local Docker stack in `load-test/`, never against dev, staging or production. A variable that points the backend at a fake (Paystack, Firebase, Resend, the database) is added to `LOAD_TEST_SWITCHES` in `src/shared/load-test/load-test.config.ts`, which stops the server starting with one in production, on staging or on Render. (`2026-12-29-1911-eg-80-load-testing.md`)
 - The organisation's dashboard reads one endpoint, `GET /api/dashboard/summary` (`src/modules/dashboard/`). A section the caller may not see is absent, never empty or zero. Who sees what is asked on every request from `resolveCalendarScope` and `moneyService`, never decided there or cached; only the numbers are kept, 60 seconds per user. A new number is an aggregate query, never one per event. (`2026-12-29-1010-eg-87-dashboard-summary.md`)
@@ -2454,11 +2460,21 @@ alone cost real users' devices — and, once SMS delivery is live, real
 money — for no security gain: a **completed** reset already ends every
 existing sign-in on its own. Firebase invalidates the account's
 existing tokens the moment the password changes, and both
-`exchangeSession` and `refreshSession` verify with `checkRevoked` (see
-`verifyFirebaseTokenStrict` in `auth.service.ts`), so a device token
+`exchangeSession` and `refreshSession` ask Google whether the token was
+revoked (`verifyFirebaseIdToken`, `'required'` and `'fresh'`), so a device token
 paired with the OLD password's Firebase session simply stops working
 the instant the reset completes — nothing in this backend has to notice
 or act.
+
+**Every other request** (EG-80) checks the token here, with Google's public
+keys kept in memory, and uses the account's status (disabled, sign-ins
+ended) as last heard, asked again in the background once it is 5 minutes
+old. A suspension or a sign-out made here counts at once on that server; a
+password reset or another server's suspension within 5 minutes (our own
+`User.isActive`, read from the database on every request, stops a suspended
+user at once on all of them). **Google slow or unreachable**: open sessions go on
+and are refreshed, by what was last heard; only a sign-in on a remembered
+device, which must ask, is 503 `SIGN_IN_CHECK_UNAVAILABLE` after 3 seconds.
 
 **Idle logout** signs out of Firebase (and drops the session) but
 **keeps the device token**. With no Firebase identity the next load
@@ -2561,7 +2577,7 @@ that had no verdict never touches a sign-in the user started in that
 tab meanwhile.
 
 **A refresh after a completed password reset ends the session the
-same way.** `refresh-session` verifies with `checkRevoked`, so once a
+same way.** `refresh-session` asks Google whether the token was revoked, so once a
 reset completes elsewhere, an open session's next refresh is refused
 with a **401 that carries no code** ("Your sign-in has expired or is not
 valid. Please sign in again."). That endpoint's only coded 401s are `SESSION_EXPIRED` and
@@ -3360,7 +3376,7 @@ organiser approves is refused because of it, and no guest ever sees it.
   held + attending guests + this order's tickets admitting the day must not
   exceed the capacity, else 409 `TICKET_ORDER_DAY_FULL` (wording in "Ticket
   sales"). Atomic without a lock on the day: `EventDayTicketCount` keeps each
-  capped day's tickets sold and held, and a place is taken by one conditional
+  capped day's tickets sold and held and guests attending, and a place is taken by one conditional
   `UPDATE` ("Ticket sales", Stock); two buyers racing for a day's last place,
   even on different types, get one hold. The type's own quantity is checked
   first (`TICKET_ORDER_NOT_ENOUGH_LEFT`). Freeing a place (cancelling, a
@@ -3968,7 +3984,10 @@ and `authorizationUrl` (null while still being set up, and for a plan
 change, which is charged to the saved card). `HttpError` takes an optional
 `details` object for this; the error handler sends it as the body's
 `details`, never a provider's text. A second request while
-the first is still being set up is 409 `PAYMENT_IN_PROGRESS`. Per event (a
+the first is still being set up is 409 `PAYMENT_IN_PROGRESS`, for a minute at
+most (EG-80): after that, one still without its link is a start that died, and
+the purchase starts afresh (never a plan change, which may have charged the
+card). Per event (a
 pass, a bundle) the check and the insert run under one advisory lock;
 a subscribe attempt is claimed with one conditional update
 (`claimPendingAttempt`). **An Event Pass only rises**: a cheaper purchase
@@ -4777,7 +4796,8 @@ the door list and a scan's `detail`.
   `TICKET_ORDER_PAYMENTS_UNAVAILABLE` (409: no active payout account),
   `TICKET_ORDER_REQUEST_INVALID` (400), `TICKET_ORDER_IN_PROGRESS` (409).
   **Never the plan**: a paid event keeps selling after a downgrade.
-- **Stock is held for 30 minutes**, by one conditional `UPDATE` per type (sold +
+- **Stock is held for 30 minutes**, in one database call (the function
+  `holdTicketStock`): one conditional `UPDATE` per type (sold +
   held + quantity ≤ quantity), then one per capped day it admits (sold + held +
   guests + quantity ≤ capacity). Two buyers racing for the last ticket or the
   day's last place get one hold and one refusal; a refusal holds nothing.
@@ -4787,12 +4807,25 @@ the door list and a scan's `detail`.
   in one order, by every path: the buyer's advisory lock, the order, the event
   (shared only: **never `Event … FOR UPDATE` in a ticket path**), the guest and
   invite, the types by id, the days by id. Types and days come last, just before
-  the commit, so checkouts for one event run side by side. A path that breaks
+  the commit, and in one call (`holdTicketStock`, `moveTicketStock`: SQL
+  functions, changed only by a migration), so a type everyone wants is locked
+  for one round trip, so checkouts for one event run side by side. A path that breaks
   the order brings the deadlocks back: `eg-80-stock-concurrency.test.ts`.
-- **The day counters** are made at the first checkout that needs one, from the
+- **The day counters** (`EventDayTicketCount`: `soldCount`, `heldCount`,
+  `attendingCount`) are made at the first checkout that needs one, from the
   real count, and recounted every ten minutes if they differ.
+- **What is kept and what is fresh**: the event page and the quote keep
+  everything but the stock for 5 seconds (`PUBLIC_EVENT_CACHE_MS`), so an
+  organiser's change shows within that. The stock is read from the counters on
+  every view, and kept 5 seconds only when everything is sold out or more than
+  5,000 are left. Checkout reads everything afresh, except to refuse a type
+  that is sold out: that comes from one look a second shared by everyone, so a
+  ticket given back is on sale again within a second.
 - **The same checkout, never a second hold or charge**: the same
-  `idempotencyKey` (unique per event) returns the order with its token; the
+  `idempotencyKey` (unique per event) returns the order with its token, and
+  goes on with it whatever became of it (EG-80): its payment page if it has
+  one, 409 `TICKET_ORDER_IN_PROGRESS` for the first minute of being set up, and
+  after that, or once it failed or expired, a new attempt like Retry's; the
   same buyer (normalised email), event and items while it is still pending
   and held returns the checkout **without** the token (`orderToken: null`:
   anyone knowing someone's email and choices must not get their tickets; the
@@ -4828,15 +4861,23 @@ the door list and a scan's `detail`.
   abandoned). Nothing is ever "paid" otherwise. No answer from Paystack is a
   200 with the order as it stands, never "nothing was charged": the buyer may
   have paid, and the sweep asks again within a minute.
-- **Limits**: checkout 300 / 15 minutes per IP and 10 an hour per buyer email
-  (its SHA-256); status and retry 60 / 5 minutes per order token, behind 100
+- **Limits**: checkout 300 / 15 minutes per IP and 10 new orders an hour per
+  buyer email (its SHA-256; the same one sent again isn't counted); status and retry 60 / 5 minutes per order token, behind 100
   failed / 5 minutes per IP.
 
 **Confirmation** (`ticket-order-confirm.service.ts`): `charge.success` and the
 status verify, in one transaction with the order's row locked, by reference:
 - A reference already handled: nothing. **The order already paid through
-  another reference**: `PAYMENT_DUPLICATE` (and a `DUPLICATE_PAYMENT`
-  mismatch) for the super admin, who refunds from the dashboard; no tickets.
+  another reference** (paid twice): `PAYMENT_DUPLICATE` and a
+  `DUPLICATE_PAYMENT` mismatch, no tickets, and a payment of its own that the
+  organiser owes back (`TicketOrderPayment.duplicatePaidAt`,
+  `duplicate-payment.util.ts`), handled like one paid after sell-out: the
+  buyer, each active Tenant Admin and `ADMIN_EMAIL` with the CC emailed once
+  each by the queue, a `PAID_TWICE` row in the payout statement, and "Mark as
+  refunded" by the same route with its `paymentId`. The order view lists them:
+  `duplicatePayments`. The order and its tickets stay as they are, also when
+  Paystack takes the second payment back. The sweep asks about a paid order's
+  other references too.
 - **The amount, currency, subaccount or split not the snapshot's** (`fees_split`
   read defensively: the subaccount's share must be the subtotal, the
   transaction charge e-velope's): `UNDER_REVIEW` (`reviewReason
@@ -5017,8 +5058,10 @@ GET …/ticket-sales/statement/export → <event>-ticket-statement.csv
   them and the net, with Paystack's real fee once known. An order refunded or
   charged back through Paystack has no net and is in no total. A payment that
   came after sell-out is a row of its own (`kind: 'PAID_AFTER_SELL_OUT'`, no
-  tickets), in the totals before and after the organiser refunds it, because
-  Paystack did pay it out; `totals.includes` says so. It is worked
+  tickets), and so is a second payment for an order already paid (`kind:
+  'PAID_TWICE'`, with its `paymentId`), in the totals before and after the
+  organiser refunds it, because Paystack did pay it out; `totals.includes`
+  says so. It is worked
   out from the orders; it isn't Paystack's settlement report.
 
 **The Ticketing Terms and the buyers' notices** (`ticketing-terms.config.ts`,
@@ -5724,12 +5767,17 @@ and the list's undo removes either.
   scan and by the guest list alike (`check-in/ticket-check-in.ts`'s
   `recordTicketArrival`), and undone by `DELETE
   /api/events/:eventId/check-in/days/:dayId/tickets/:ticketId`. The day's
-  door list (`GET …/check-in/days/:dayId`) carries `tickets: [{ ticketId,
+  door list (`GET …/check-in/days/:dayId`, EG-80: a page at a time,
+  `?search=&status=all|in|out&list=guests|tickets&limit=&guestsAfter=&ticketsAfter=`,
+  at most and by default 5,000 of each, `paging: { limit, guestsNext,
+  ticketsNext }` null on the last page; 400 `CHECK_IN_PAGE_INVALID`) carries
+  `tickets: [{ ticketId,
   ticketNumber, buyerName, typeName, label, checkedIn, checkedInAt }]`,
   sorted by buyer name, then order (oldest first), then each ticket's
   position in its order (`indexInOrder`), so a buyer's tickets read 1, 2, 3
   (never by the random ticket number), and
-  `ticketCounts: { valid, arrived }` beside the guests; `POST
+  `ticketCounts: { valid, arrived }` beside the guests (always the whole
+  day's, whatever the page); `POST
   …/check-in/days/:dayId { ticketId }` checks one in (`CheckInResult` then
   has `ticket`, and `guest` null; 422 `TICKET_CANCELLED` or
   `TICKET_WRONG_DAY`). A scan's `person` for a ticket: `guestId` null, the

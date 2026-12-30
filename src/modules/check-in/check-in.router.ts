@@ -16,12 +16,12 @@ import { type ScanInput } from '../check-in-pass/check-in-pass.types.js';
 const router = Router({ mergeParams: true });
 router.use(authenticate, requireEventAdmin);
 
-// The door list + counts for one day.
+// The door list + counts for one day, a page at a time (DayRosterQuery).
 router.get('/days/:dayId', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth = req as AuthenticatedRequest;
     const roster = await checkInService.getDayRoster(
-      req.params['eventId'] as string, req.params['dayId'] as string, auth.user.role, auth.user.tenantId
+      req.params['eventId'] as string, req.params['dayId'] as string, auth.user.role, auth.user.tenantId, req.query
     );
     res.status(200).json({ status: 'ok', data: roster });
   } catch (err) { next(err); }

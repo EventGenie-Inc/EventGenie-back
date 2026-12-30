@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { type Prisma } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
+import { attendingCount } from '../event-day/attending-count.js';
 import { answerRows, type RsvpAnswer } from '../rsvp/rsvp-answers.util.js';
 
 type Tx = Prisma.TransactionClient;
@@ -129,6 +130,7 @@ export const eventPublicRepository = {
     const plusOneGuestIds = data.plusOneNames.map(() => crypto.randomUUID());
     const plusOneInviteIds = data.plusOneNames.map(() => crypto.randomUUID());
 
+    const attending = await attendingCount.begin(tx, eventId, [], [guestId]);
     await tx.guest.create({
       data: {
         id: guestId,
@@ -203,6 +205,7 @@ export const eventPublicRepository = {
       await tx.rsvpResponse.createMany({ data: answerRows(inviteId, data.answers) });
     }
 
+    await attending.finish();
     return { guestId, invite: { id: inviteId, token, deliveredAt: null, guestId } };
   },
 

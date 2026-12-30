@@ -5,7 +5,7 @@
 // of scans fail or p95 passes 5 seconds: the breaking point.
 import exec from 'k6/execution';
 import { Rate } from 'k6/metrics';
-import { STATS, call, outcome, qrCode, scannerId, signIn, summary } from './lib.js';
+import { STATS, call, outcome, qrCode, summary } from './lib.js';
 
 const RATE = Number(__ENV.SCANS_PER_MINUTE || 1000);
 const MINUTES = Number(__ENV.MINUTES || 20);
@@ -33,12 +33,12 @@ export const options = {
   },
 };
 
-const tokens = {};
+// Signed in by run.mjs: k6 has no RSA signing of its own.
+const scanners = JSON.parse(open(__ENV.SCANNERS));
 export default function () {
   const n = exec.scenario.iterationInTest;
   // Past 100 VUs a phone has a second scan in flight: still 100 accounts.
   const scanner = ((exec.vu.idInTest - 1) % 100) + 1;
-  tokens[scanner] = tokens[scanner] || signIn(scannerId(scanner), `scanner${scanner}@loadtest.invalid`, 'EVENT_ADMIN');
 
   // In every 100 scans: 2 repeats of a ticket scanned 1,000 to 2,000 scans
   // ago, 1 wrong event, 97 new tickets.
@@ -46,7 +46,7 @@ export default function () {
   const kind = slot === 99 ? 'wrong event' : slot >= 97 && n >= 2000 ? 'repeat' : 'new';
   const code = kind === 'wrong event' ? qrCode('othr', 1 + (n % 1000)) : qrCode('door', 1 + (kind === 'repeat' ? n - 1000 - slot : n) % 95000);
   const res = call('POST', `/api/events/${EVENT}/check-in/scan`, { eventDayId: DAY, payload: code }, {
-    name: 'scan', since: exec.scenario.startTime, ok: [200], headers: Object.assign({ 'X-Forwarded-For': `10.200.0.${scanner}` }, tokens[scanner]),
+    name: 'scan', since: exec.scenario.startTime, ok: [200], headers: Object.assign({ 'X-Forwarded-For': `10.200.0.${scanner}` }, scanners[scanner - 1]),
   });
   if (res.status !== 200) return;
   const result = res.json('data.result');

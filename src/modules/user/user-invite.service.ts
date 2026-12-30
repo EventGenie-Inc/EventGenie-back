@@ -1,4 +1,4 @@
-import { getAuth } from 'firebase-admin/auth';
+import { verifyFirebaseIdToken } from '../../shared/firebase/firebase-token.js';
 import { type PlatformRole } from '@prisma/client';
 import { firebaseAdmin } from '../../shared/firebase/firebase.admin.js';
 import { verifyOr401 } from '../../shared/firebase/firebase-token-error.util.js';
@@ -326,7 +326,7 @@ export const userInviteService = {
   accept: async (firebaseToken: string, data: AcceptTeamInviteDto) => {
     // A rejected token is a 401; Firebase itself failing stays a 500.
     const decoded = await verifyOr401(
-      () => getAuth(firebaseAdmin).verifyIdToken(firebaseToken),
+      () => verifyFirebaseIdToken(firebaseToken, 'none'),
       'Your sign-in has expired or is not valid. Please sign in again.'
     );
 

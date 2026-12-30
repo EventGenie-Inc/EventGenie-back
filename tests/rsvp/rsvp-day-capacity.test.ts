@@ -64,6 +64,19 @@ describe('RSVP acceptance on a day at or over its capacity', () => {
   });
 });
 
+describe('the same reply sent again (EG-80, Round 3)', () => {
+  it('twice at once, then once more: one party, counted once', async () => {
+    const ev = await createCapacityEvent([{ label: 'Gala', capacity: 10 }]);
+    const { invite } = await inviteGuest(ev, [ev.days['Gala']!], 2);
+    const reply = () => rsvpService.submit({ token: invite.token, attending: true, plusOneNames: ['Ayanda', 'Bongi'] });
+    const both = await Promise.all([reply(), reply()]);
+    const again = await reply();
+    expect([...both, again].map((r) => r.invite.status)).toEqual(['ACCEPTED', 'ACCEPTED', 'ACCEPTED']);
+    expect(await attendingCounts(ev)).toEqual({ Gala: 3 });
+    expect((await prisma.guest.findMany({ where: { eventId: ev.eventId, isArchived: false, hostGuestId: { not: null } }, orderBy: { firstName: 'asc' } })).map((g) => g.firstName)).toEqual(['Ayanda', 'Bongi']);
+  });
+});
+
 describe('a single-day invitation counts towards its day', () => {
   it('a "yes" with no day ids (left out, or empty) attends the one day, plus-ones too', async () => {
     const ev = await createCapacityEvent([{ label: 'Gala', capacity: 2 }]);

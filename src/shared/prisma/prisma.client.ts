@@ -6,6 +6,7 @@ import type { Pool as PgPoolType } from 'pg';
 import dotenv from 'dotenv';
 import { resolveDatabaseUrl } from './resolve-database-url.util.js';
 import { isLoadTest } from '../load-test/load-test.config.js';
+import { databasePoolConfig, watchAdapter } from './database-pool.js';
 
 dotenv.config();
 
@@ -128,14 +129,15 @@ const globalForPrisma = globalThis as unknown as {
 //
 // A load test (EG-80; LOAD_TEST=1, refused on a deployed server) talks to a
 // plain local Postgres, which has no Neon WebSocket proxy, so it takes the pg
-// adapter too, given only the URL, as PrismaNeon is: both then use pg's own
-// pool defaults (10 connections, no limit on waiting for one).
+// adapter too, with the same pool as PrismaNeon's (database-pool.ts: how many
+// connections, and how long a request may wait for one).
 const adapter =
   useTestAdapter && testPgPool
     ? new (require('@prisma/adapter-pg').PrismaPg as typeof PrismaPgType)(testPgPool, { disposeExternalPool: true })
     : isLoadTest()
-      ? new (require('@prisma/adapter-pg').PrismaPg as typeof PrismaPgType)({ connectionString: getDatabaseUrl() })
-      : new PrismaNeon({ connectionString: getDatabaseUrl() });
+      ? new (require('@prisma/adapter-pg').PrismaPg as typeof PrismaPgType)({ connectionString: getDatabaseUrl(), ...databasePoolConfig() })
+      : new PrismaNeon({ connectionString: getDatabaseUrl(), ...databasePoolConfig() });
+watchAdapter(adapter);
 
 export const prisma: PrismaClient =
   globalForPrisma.prisma ??

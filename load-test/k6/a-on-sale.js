@@ -5,7 +5,7 @@
 // see what breaks after the first thing does.
 import { sleep } from 'k6';
 import exec from 'k6/execution';
-import { STATS, buy, outcome, summary } from './lib.js';
+import { BROWSER, STATS, buy, outcome, summary } from './lib.js';
 
 const MINUTES = Number(__ENV.MINUTES || 10);
 const EXTRA = Number(__ENV.EXTRA_MINUTES || 0); // keep raising past 20,000, to find the limit
@@ -17,7 +17,7 @@ const minutes = Array.from({ length: MINUTES + EXTRA }, (_, i) => i + 1);
 
 const PAST = __ENV.PAST_FIRST_BREAK === '1';
 const thresholds = { 'took{name:checkout}': ['p(95)<2000'], failed: ['rate<0.01'] };
-for (const name of ['event page', 'quote', 'order status']) thresholds[`took{name:${name}}`] = ['p(95)<1000'];
+for (const name of ['event page', 'quote', 'order status', ...(BROWSER ? ['feature flags'] : [])]) thresholds[`took{name:${name}}`] = ['p(95)<1000'];
 for (const m of [...minutes, minutes.length + 1, minutes.length + 2]) {
   thresholds[`failed{minute:${m}}`] = [{ threshold: PAST ? 'rate<0.5' : 'rate<0.05', abortOnFail: true, delayAbortEval: '10s' }];
   thresholds[`took{name:checkout,minute:${m}}`] = [{ threshold: PAST ? 'p(95)<25000' : 'p(95)<10000', abortOnFail: true, delayAbortEval: '10s' }];

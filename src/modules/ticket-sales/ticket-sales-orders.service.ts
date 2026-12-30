@@ -11,6 +11,7 @@ import { orderMoney } from '../ticket-order/ticket-order-money.util.js';
 import { ticketOrderEmails } from '../ticket-order/ticket-order-emails.js';
 import { formatSaLocal } from '../reminder-schedule/reminder-schedule-time.util.js';
 import { isRefundDue, namedTicket, ticketLabel } from '../ticket-order/ticket-order-view.js';
+import { isDuplicateRefundDue } from '../ticket-order/duplicate-payment.util.js';
 import { ticketSalesCounts } from '../ticket/ticket-sales-count.util.js';
 import { countDayBreakdown, dayPlacesLeft } from '../event-day/day-capacity.util.js';
 import { PAYMENT_TRANSACTION_OPTIONS } from '../payment-webhook/payment-context.util.js';
@@ -40,7 +41,9 @@ import { PAYMENT_TRANSACTION_OPTIONS } from '../payment-webhook/payment-context.
 //  EG-80, Round 2c: an order paid after its tickets had sold out has no
 //  tickets to cancel, so its refund is recorded on the order itself
 //  (orders/:orderId/refunded): the day and a note, both required. The same
-//  TicketRefundRecord, for the whole amount, with no tickets on it.
+//  TicketRefundRecord, for the whole amount, with no tickets on it. Round 3:
+//  the same route and rules for the second payment of an order paid twice,
+//  recorded on that payment; the order and its tickets don't change.
 // ─────────────────────────────────────────
 
 export const TICKET_CANCEL_CODES = {
@@ -52,6 +55,7 @@ export const TICKET_CANCEL_CODES = {
   REFUND_NOTE_REQUIRED: 'TICKET_REFUND_NOTE_REQUIRED',
   REFUND_DATE_REQUIRED: 'TICKET_REFUND_DATE_REQUIRED',
   REFUND_NOT_DUE: 'TICKET_REFUND_NOT_DUE',
+  REFUND_PAYMENT_REQUIRED: 'TICKET_REFUND_PAYMENT_REQUIRED',
 } as const;
 
 // In exports.
@@ -140,7 +144,6 @@ const MAX_REASON = 500;
 const PAGE_SIZE_MAX = 100;
 const ORDER_STATUSES: TicketOrderStatus[] = ['PENDING', 'PAID', 'FAILED', 'EXPIRED', 'UNDER_REVIEW', 'REFUNDED', 'REVERSED'];
 
-const confirmedWhere: Prisma.TicketOrderWhereInput = { OR: [{ status: 'PAID' }, { status: 'UNDER_REVIEW', reviewReason: 'DISPUTE' }] };
 
 export const ticketSalesOrdersService = {
   // Per type: sold, remaining, and the organiser's revenue (the ticket
@@ -152,17 +155,17 @@ export const ticketSalesOrdersService = {
     const event = await eventService.getScoped(eventId, role, tenantId);
     const types = await prisma.ticket.findMany({ where: { eventId, isArchived: false }, orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }] });
     const counts = await ticketSalesCounts(types.map((t) => t.id));
-    const valid = await prisma.issuedTicket.findMany({
-      where: { eventId, status: 'VALID', order: confirmedWhere },
-      select: { ticketTypeId: true, orderItemId: true },
-    });
-    const items = await prisma.ticketOrderItem.findMany({
-      where: { id: { in: [...new Set(valid.map((v) => v.orderItemId))] } },
-      select: { id: true, unitPriceCents: true },
-    });
-    const priceOf = new Map(items.map((i) => [i.id, i.unitPriceCents]));
+    // Counted by the database, by CONFIRMED_ORDER's rule (EG-80, Round 3).
+    const sales = await prisma.$queryRaw<{ ticketTypeId: string; sold: number; revenueCents: number }[]>`
+      SELECT it."ticketTypeId", COUNT(*)::int AS "sold", SUM(oi."unitPriceCents")::float8 AS "revenueCents"
+      FROM "IssuedTicket" it
+      JOIN "TicketOrder" o ON o."id" = it."orderId"
+      JOIN "TicketOrderItem" oi ON oi."id" = it."orderItemId"
+      WHERE it."eventId" = ${eventId} AND it."status" = 'VALID'
+        AND (o."status" = 'PAID' OR (o."status" = 'UNDER_REVIEW' AND o."reviewReason" = 'DISPUTE'))
+      GROUP BY it."ticketTypeId"`;
     const rows = types.map((t) => {
-      const mine = valid.filter((v) => v.ticketTypeId === t.id);
+      const mine = sales.find((s) => s.ticketTypeId === t.id);
       const count = counts.get(t.id) ?? { sold: 0, held: 0 };
       return {
         ticketTypeId: t.id,
@@ -170,10 +173,10 @@ export const ticketSalesOrdersService = {
         status: t.status,
         priceCents: t.priceCents,
         quantity: t.totalQuantity,
-        sold: mine.length,
+        sold: mine?.sold ?? 0,
         held: count.held,
         remaining: t.totalQuantity === null ? null : Math.max(0, t.totalQuantity - count.sold - count.held),
-        revenueCents: mine.reduce((sum, v) => sum + (priceOf.get(v.orderItemId) ?? 0), 0),
+        revenueCents: mine?.revenueCents ?? 0,
       };
     });
     const liveDays = [...event.eventDays].filter((d) => !d.isArchived).sort((a, b) => a.date.getTime() - b.date.getTime());
@@ -224,7 +227,11 @@ export const ticketSalesOrdersService = {
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip: (page - 1) * pageSize,
         take: pageSize,
-        include: { items: true, tickets: { orderBy: { indexInOrder: 'asc' }, include: { checkIns: true } } },
+        include: {
+          items: true,
+          tickets: { orderBy: { indexInOrder: 'asc' }, include: { checkIns: true } },
+          payments: { where: { duplicatePaidAt: { not: null } }, orderBy: { duplicatePaidAt: 'asc' } },
+        },
       }),
     ]);
     return {
@@ -249,6 +256,17 @@ export const ticketSalesOrdersService = {
         soldOutPaidAt: o.soldOutPaidAt,
         refundDue: isRefundDue(o),
         organiserRefundedOn: o.organiserRefundedOn ? isoDay(o.organiserRefundedOn) : null,
+        // Paid twice: each further payment, refunded on its own
+        // (orders/:orderId/refunded with its paymentId).
+        duplicatePayments: o.payments.map((p) => ({
+          paymentId: p.id,
+          reference: p.reference,
+          amountCents: o.totalCents,
+          paidAt: p.duplicatePaidAt,
+          refundDue: isDuplicateRefundDue(p),
+          organiserRefundedOn: p.organiserRefundedOn ? isoDay(p.organiserRefundedOn) : null,
+          returnedByPaystack: p.takenBackAs !== null,
+        })),
         tickets: o.tickets.map((t) => ({
           id: t.id,
           number: t.number,
@@ -348,13 +366,17 @@ export const ticketSalesOrdersService = {
     return { orderId, cancelled, reasonCode, refundRecordId: outcome.record?.id ?? null, emailSent };
   },
 
-  // { refundedOn: 'YYYY-MM-DD', note }: the organiser refunded a payment that
-  // came after its tickets had sold out. Asked again (a double click, a
-  // colleague): the first record stands and is returned, nothing is written.
+  // { refundedOn: 'YYYY-MM-DD', note, paymentId? }: the organiser refunded a
+  // payment that sold nothing: the order's own, that came after its tickets
+  // had sold out, or a second one (paymentId). Without paymentId: the
+  // order's own when it is one, else its only second payment. Asked again (a
+  // double click, a colleague): the first record stands and is returned,
+  // nothing is written.
   markRefunded: async (eventId: string, orderId: string, userId: string, role: PlatformRole, tenantId: string | null, body: unknown) => {
     const event = await eventService.getScoped(eventId, role, tenantId);
     if (!body || typeof body !== 'object') throw new HttpError(400, 'The request body must be an object.', TICKET_CANCEL_CODES.INVALID);
-    const { refundedOn: rawOn, note: rawNote } = body as { refundedOn?: unknown; note?: unknown };
+    const { refundedOn: rawOn, note: rawNote, paymentId: rawPaymentId } = body as { refundedOn?: unknown; note?: unknown; paymentId?: unknown };
+    if (rawPaymentId !== undefined && rawPaymentId !== null && typeof rawPaymentId !== 'string') throw new HttpError(400, 'paymentId must be text.', TICKET_CANCEL_CODES.INVALID);
     const { refundedOn, methodNote } = parseRefund({ refundedOn: rawOn, methodNote: rawNote }, new Date());
     if (!methodNote) throw new HttpError(422, 'Add a note about the refund, such as the EFT reference.', TICKET_CANCEL_CODES.REFUND_NOTE_REQUIRED);
     if (!refundedOn) throw new HttpError(422, 'Give the date you refunded the buyer.', TICKET_CANCEL_CODES.REFUND_DATE_REQUIRED);
@@ -363,10 +385,22 @@ export const ticketSalesOrdersService = {
       const found = await tx.ticketOrder.findFirst({ where: { id: orderId, eventId }, select: { id: true } });
       if (!found) throw new HttpError(404, 'Order not found', TICKET_CANCEL_CODES.ORDER_NOT_FOUND);
       await ticketOrderRepository.lock(tx, orderId);
-      const order = await tx.ticketOrder.findUniqueOrThrow({ where: { id: orderId } });
+      const order = await tx.ticketOrder.findUniqueOrThrow({ where: { id: orderId }, include: { payments: { where: { duplicatePaidAt: { not: null } } } } });
+      const ownPayment = isRefundDue(order) || (order.status === 'REFUNDED' && order.organiserRefundedOn !== null);
+      if (!rawPaymentId && !ownPayment && order.payments.length > 1) {
+        throw new HttpError(422, 'This order was paid more than twice. Choose which payment you refunded.', TICKET_CANCEL_CODES.REFUND_PAYMENT_REQUIRED);
+      }
+      const second = rawPaymentId ? order.payments.find((p) => p.id === rawPaymentId) : ownPayment ? undefined : order.payments[0];
+      if (rawPaymentId && !second) throw new HttpError(409, 'No refund is due on this payment.', TICKET_CANCEL_CODES.REFUND_NOT_DUE);
+      const paymentId = second?.id ?? null;
+      const recorded = second ? second.organiserRefundedOn !== null : order.status === 'REFUNDED' && order.organiserRefundedOn !== null;
+      const due = second ? isDuplicateRefundDue(second) : isRefundDue(order);
+      const paidAt = second ? second.duplicatePaidAt : order.soldOutPaidAt;
       const answer = (r: { id: string; amountCents: number | null; refundedOn: Date | null; methodNote: string | null; recordedByUserId: string; createdAt: Date }, alreadyRecorded: boolean) => ({
         orderId,
-        status: 'REFUNDED' as const,
+        paymentId,
+        // The order's, which a second payment's refund leaves as it was.
+        status: second ? order.status : ('REFUNDED' as const),
         refundDue: false,
         refundRecordId: r.id,
         amountCents: r.amountCents,
@@ -376,25 +410,26 @@ export const ticketSalesOrdersService = {
         recordedAt: r.createdAt,
         alreadyRecorded,
       });
-      if (order.status === 'REFUNDED' && order.organiserRefundedOn) {
-        return answer(await tx.ticketRefundRecord.findFirstOrThrow({ where: { orderId }, orderBy: { createdAt: 'desc' } }), true);
+      if (recorded) {
+        return answer(await tx.ticketRefundRecord.findFirstOrThrow({ where: { orderId, paymentId }, orderBy: { createdAt: 'desc' } }), true);
       }
-      if (!isRefundDue(order)) throw new HttpError(409, 'No refund is due on this order.', TICKET_CANCEL_CODES.REFUND_NOT_DUE);
+      if (!due) throw new HttpError(409, 'No refund is due on this order.', TICKET_CANCEL_CODES.REFUND_NOT_DUE);
       if (isoDay(refundedOn) > saDay(new Date())) throw new HttpError(422, "The refund date can't be in the future.", TICKET_CANCEL_CODES.REFUND_INVALID);
-      if (order.soldOutPaidAt && isoDay(refundedOn) < saDay(order.soldOutPaidAt)) {
+      if (paidAt && isoDay(refundedOn) < saDay(paidAt)) {
         throw new HttpError(422, "The refund date can't be before the buyer paid.", TICKET_CANCEL_CODES.REFUND_INVALID);
       }
       const record = await tx.ticketRefundRecord.create({
-        data: { orderId, eventId, amountCents: order.totalCents, refundedOn, methodNote, reason: DEFAULT_REFUND_REASON, recordedByUserId: userId },
+        data: { orderId, eventId, paymentId, amountCents: order.totalCents, refundedOn, methodNote, reason: DEFAULT_REFUND_REASON, recordedByUserId: userId },
       });
+      if (second) await tx.ticketOrderPayment.update({ where: { id: second.id }, data: { organiserRefundedOn: refundedOn } });
       // reviewReason goes with UNDER_REVIEW; soldOutPaidAt still says why.
-      await tx.ticketOrder.update({ where: { id: orderId }, data: { status: 'REFUNDED', reviewReason: null, organiserRefundedOn: refundedOn } });
+      else await tx.ticketOrder.update({ where: { id: orderId }, data: { status: 'REFUNDED', reviewReason: null, organiserRefundedOn: refundedOn } });
       await adminAuditService.record(
         {
           actorUserId: userId,
           tenantId: event.tenantId,
           action: ADMIN_AUDIT_ACTIONS.TICKET_ORDER_REFUND_RECORDED,
-          details: { eventId, orderId, refundRecordId: record.id, amountCents: order.totalCents, refundedOn: isoDay(refundedOn), note: methodNote },
+          details: { eventId, orderId, ...(paymentId && { paymentId }), refundRecordId: record.id, amountCents: order.totalCents, refundedOn: isoDay(refundedOn), note: methodNote },
         },
         tx
       );

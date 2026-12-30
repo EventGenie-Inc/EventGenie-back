@@ -158,6 +158,11 @@ export interface OrderView {
   // Round 2c. Once the organiser has recorded that refund (status REFUNDED,
   // refundDue false): its amount, day (YYYY-MM-DD) and the words to show.
   organiserRefund: { amountCents: number; refundedOn: string; message: string } | null;
+  // Round 3. Further payments for this order after it was paid (usually []):
+  // they bought nothing, and the organiser refunds them. The order's own
+  // status, tickets and refundDue say nothing of these. message: the words
+  // to show, whether it is still due or has been refunded.
+  duplicatePayments: { paymentId: string; amountCents: number; paidAt: Date; refundDue: boolean; refundedOn: string | null; message: string }[];
 }
 
 export type TicketsPdfState = 'PREPARING' | 'READY' | null;

@@ -1,3 +1,5 @@
+import { Readable, type Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { guestRepository } from './guest.repository.js';
 import { checkInPassService } from '../check-in-pass/check-in-pass.service.js';
 import { type CreateGuestDto, type UpdateGuestDto } from './guest.types.js';
@@ -22,12 +24,13 @@ import {
 } from './guest-validation.util.js';
 import { parseImportFile, validateImportRows } from './guest-import.engine.js';
 import { buildImportTemplateWorkbook } from './guest-template.util.js';
-import { buildGuestExportWorkbook, guestTicketLabels } from './guest-export.util.js';
+import { guestExportFilename, guestTicketLabels, writeGuestExport } from './guest-export.util.js';
 import { assertGuestExportEnabled } from '../subscription-tier-config/guest-export-tier-enforcement.util.js';
 import { resolveTenantScope, isTenantScopeEmptyForList } from '../../shared/utils/tenant-scope.util.js';
 import { isFeatureEnabled } from '../../shared/features/feature-flags.js';
 import { guestDocumentRepository } from '../guest-document/guest-document.repository.js';
 import { eventPublicRepository } from '../event-public/event-public.repository.js';
+import { attendingCount } from '../event-day/attending-count.js';
 import { HOLDS_VALID_TICKET } from '../ticket-order/buyer-guest-where.util.js';
 
 // Ticket 9, Round B (D10): a guest holding a valid ticket can't be removed.
@@ -98,12 +101,21 @@ export const guestService = {
     return { ...guest, documentCount: await guestDocumentRepository.countLiveForGuest(id) };
   },
 
-  getAllForEvent: async (eventId: string, requestingRole: PlatformRole, tenantId: string | null, includeArchived = false) => {
+  // Written as it is read (EG-80, Round 3): the whole list as one object
+  // kept everyone else waiting while it was made.
+  getAllForEvent: async (eventId: string, requestingRole: PlatformRole, tenantId: string | null, includeArchived = false): Promise<(out: Writable) => Promise<void>> => {
     await eventService.getById(eventId, requestingRole, tenantId); // throws 404 if wrong tenant
     // Each guest's tickets, named as everywhere else ([] for a guest with
     // none; Ticket 9, Round C). The orders themselves are not returned.
-    const rows = await guestRepository.findAllForEvent(eventId, includeArchived);
-    return rows.map(({ ticketOrders, ...guest }) => ({ ...guest, tickets: guestTicketLabels(ticketOrders) }));
+    const json = async function* () {
+      let before = '{"status":"ok","data":[';
+      for await (const rows of guestRepository.findAllForEvent(eventId, includeArchived)) {
+        yield before + rows.map(({ ticketOrders, ...guest }) => JSON.stringify({ ...guest, tickets: guestTicketLabels(ticketOrders) })).join(',');
+        before = ',';
+      }
+      yield (before === ',' ? '' : before) + ']}';
+    };
+    return (out) => pipeline(Readable.from(json()), out);
   },
 
   create: async (eventId: string, userId: string, requestingRole: PlatformRole, tenantId: string | null, data: CreateGuestDto) => {
@@ -227,11 +239,13 @@ export const guestService = {
           GUEST_HOLDS_TICKETS
         );
       }
+      const attending = await attendingCount.begin(tx, guest.eventId, [id]);
       const invites = await tx.invite.findMany({ where: { guestId: id, isArchived: false } });
       await tx.guest.update({ where: { id }, data: { isArchived: true } });
       for (const invite of invites) {
         await tx.invite.update({ where: { id: invite.id }, data: { isArchived: true } });
       }
+      await attending.finish();
     });
 
     // A removed guest's door codes stop scanning (a removed plus-one's too:
@@ -294,6 +308,7 @@ export const guestService = {
       // awaiting approval, so the organiser approves it (which sends the
       // invitation) or declines it once more (registration-approval.service.ts).
       // Its token stays shut until then (registration-approval-gate.util.ts).
+      const attending = await attendingCount.begin(tx, guest.eventId, [id]);
       const undecline = { pendingApproval: true, registrationDeclinedAt: null, registrationDecidedBy: null };
       await tx.guest.update({ where: { id }, data: { isArchived: false, ...(guest.registrationDeclinedAt ? undecline : {}) } });
       if (party.length > 0) {
@@ -302,6 +317,7 @@ export const guestService = {
       for (const invite of invites) {
         await tx.invite.update({ where: { id: invite.id }, data: { isArchived: false } });
       }
+      await attending.finish();
       // The cap counts registrants who haven't declined and their plus-ones
       // (registration-rules.util.ts). Counted after the write, exactly as
       // registration counts it; a restore that adds seats past the cap is
@@ -378,14 +394,19 @@ export const guestService = {
   // findAllForEvent/findById elsewhere, but export additionally names the
   // host by display name via guest-export.util.ts's groupByHost/hostGuest
   // lookup, since a caterer works from names, not ids).
-  exportGuests: async (eventId: string, requestingRole: PlatformRole, tenantId: string | null) => {
+  // The file's name, and what writes it (EG-80, Round 3: as it is read, never
+  // all in memory). Every refusal is thrown before either is returned.
+  exportGuests: async (eventId: string, requestingRole: PlatformRole, tenantId: string | null): Promise<{ filename: string; write: (out: Writable) => Promise<void> }> => {
     const event = await eventService.getById(eventId, requestingRole, tenantId);
     await assertGuestExportEnabled(event);
 
-    const guests = await guestRepository.findAllForExport(eventId);
+    const withTickets = await guestRepository.hasTicketBuyers(eventId);
     // A DOCUMENT answer is exported as "Received" while its file is kept,
     // never as a link or an id.
     const receivedDocumentIds = await guestDocumentRepository.findLiveAttachedIdsForEvent(eventId);
-    return buildGuestExportWorkbook(event, event.eventDays, event.rsvpFields, guests, receivedDocumentIds);
+    return {
+      filename: guestExportFilename(event),
+      write: (out) => writeGuestExport(out, { eventDays: event.eventDays, rsvpFields: event.rsvpFields, withTickets, receivedDocumentIds }, guestRepository.findForExport(eventId)),
+    };
   },
 };

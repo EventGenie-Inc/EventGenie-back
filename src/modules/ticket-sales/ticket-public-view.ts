@@ -1,6 +1,6 @@
 import { type TicketFeePayer } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
-import { ticketSalesCounts } from '../ticket/ticket-sales-count.util.js';
+import { createShortCache } from '../../shared/utils/short-cache.util.js';
 import { effectiveRemaining, placesLeftByDay } from '../ticket/ticket-day-capacity.util.js';
 import { lastDayEndsAt } from '../ticket/ticket-validation.util.js';
 import { formatSaLocal } from '../reminder-schedule/reminder-schedule-time.util.js';
@@ -104,34 +104,88 @@ const guestFeesOf = (fees: TicketPrice): PublicTicketType['fees'] => {
   };
 };
 
-export const buildPublicTicketSales = async (
-  event: Omit<EntitlementDerivableEvent, 'eventDays'> & {
-    id: string;
-    salesPaused: boolean;
-    ticketRefundPolicy: string | null;
-    ticketFeePayer: TicketFeePayer;
-    eventDays: { id: string; label: string; date: Date; endTime: Date | null }[];
-  },
-  now: Date = new Date()
-): Promise<PublicTicketSales> => {
+// ── What's kept, and for how long (EG-80, Round 3) ──
+//
+// Everything but the stock changes only when the organiser (or e-velope)
+// changes it, so it is part of the page kept PUBLIC_EVENT_CACHE_MS (5
+// seconds; event-public.service.ts). The stock is read from the counters:
+//  - kept those same 5 seconds while every type on sale is either sold out
+//    or has more than STOCK_KEPT_ABOVE left: more than can sell in 5
+//    seconds, so a kept answer never offers a ticket that is gone. A type
+//    sold out may be shown so for up to 5 seconds after one is freed;
+//  - otherwise read fresh, one read shared by whoever asks while it runs.
+//    That is every event of today's size (at most 5,000 guests and tickets,
+//    guest-ceiling.util.ts) until it sells out: a few counter rows.
+// Checkout never uses any of this: its UPDATE decides.
+
+type SalesEvent = Omit<EntitlementDerivableEvent, 'eventDays'> & {
+  id: string;
+  salesPaused: boolean;
+  ticketRefundPolicy: string | null;
+  ticketFeePayer: TicketFeePayer;
+  eventDays: { id: string; label: string; date: Date; endTime: Date | null }[];
+};
+
+// One server confirms at most about 25 orders a second, of at most 10
+// tickets each: 1,250 in 5 seconds. Three servers, 3,750.
+export const STOCK_KEPT_ABOVE = 5000;
+export const publicEventCacheMs = (): number => {
+  const ms = Number(process.env['PUBLIC_EVENT_CACHE_MS'] ?? 5000);
+  return Number.isFinite(ms) ? Math.min(Math.max(ms, 0), 30_000) : 5000;
+};
+
+const loadTypes = (eventId: string) =>
   // A type with no quantity isn't sold (checkout refuses it; Ticket 9 Round
   // A, D7), so the public page doesn't offer it.
-  const rows = await prisma.ticket.findMany({
-    where: { eventId: event.id, isArchived: false, status: 'ACTIVE', totalQuantity: { not: null } },
+  prisma.ticket.findMany({
+    where: { eventId, isArchived: false, status: 'ACTIVE', totalQuantity: { not: null } },
     include: { admittedDays: { select: { eventDayId: true } } },
     orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
   });
-  const counts = await ticketSalesCounts(rows.map((r) => r.id));
-  const liveDayIds = event.eventDays.map((d) => d.id);
-  const placesLeft = await placesLeftByDay(liveDayIds);
-  const eventEnds = lastDayEndsAt(event.eventDays);
-  const feeConfig = getTicketFeeConfig(await resolveEventTicketCommissionBps(event, now));
+type TypeRow = Awaited<ReturnType<typeof loadTypes>>[number];
 
-  const ticketTypes = rows.map((row): PublicTicketType => {
-    const fees = priceTicketOrder({ unitPriceCents: row.priceCents, quantity: 1, feePayer: event.ticketFeePayer }, feeConfig);
-    const count = counts.get(row.id) ?? { sold: 0, held: 0 };
-    const own = row.totalQuantity === null ? null : Math.max(0, row.totalQuantity - count.sold - count.held);
-    const left = effectiveRemaining(own, { admitsAllDays: row.admitsAllDays, admittedDayIds: row.admittedDays.map((d) => d.eventDayId) }, liveDayIds, placesLeft);
+// The part of the page's ticket sales that is not stock.
+export const loadPublicSales = async (event: SalesEvent) => {
+  const [types, commissionBps, controls, tenant] = await Promise.all([
+    loadTypes(event.id),
+    resolveEventTicketCommissionBps(event),
+    ticketingControlsFor(event.tenantId),
+    prisma.tenant.findUniqueOrThrow({ where: { id: event.tenantId }, select: { name: true } }),
+  ]);
+  return { types, feeConfig: getTicketFeeConfig(commissionBps), paused: event.salesPaused || controls.effective.salesPaused, sellerName: tenant.name };
+};
+export type PublicSales = Awaited<ReturnType<typeof loadPublicSales>>;
+
+// How many of each type can still be bought (a type not on this map no
+// longer can): the lower of its own number and its days' places.
+type Stock = Map<string, number | null>;
+const readStock = async (event: SalesEvent, types: TypeRow[]): Promise<Stock> => {
+  const liveDayIds = event.eventDays.map((d) => d.id);
+  const [rows, placesLeft] = await Promise.all([
+    prisma.ticket.findMany({
+      where: { id: { in: types.map((t) => t.id) }, isArchived: false, status: 'ACTIVE', totalQuantity: { not: null } },
+      select: { id: true, totalQuantity: true, soldCount: true, heldCount: true },
+    }),
+    placesLeftByDay(liveDayIds),
+  ]);
+  return new Map(
+    rows.map((row) => {
+      const type = types.find((t) => t.id === row.id)!;
+      const own = Math.max(0, row.totalQuantity! - row.soldCount - row.heldCount);
+      return [row.id, effectiveRemaining(own, { admitsAllDays: type.admitsAllDays, admittedDayIds: type.admittedDays.map((d) => d.eventDayId) }, liveDayIds, placesLeft)];
+    })
+  );
+};
+const farFromSoldOut = (stock: Stock): boolean => [...stock.values()].every((left) => left === null || left === 0 || left > STOCK_KEPT_ABOVE);
+const keptStock = createShortCache<Stock>(publicEventCacheMs, { keep: farFromSoldOut });
+
+export const buildPublicTicketSales = async (event: SalesEvent, sales: PublicSales, now: Date = new Date()): Promise<PublicTicketSales> => {
+  const stock = await keptStock.get(event.id, () => readStock(event, sales.types));
+  const eventEnds = lastDayEndsAt(event.eventDays);
+
+  const ticketTypes = sales.types.map((row): PublicTicketType => {
+    const fees = priceTicketOrder({ unitPriceCents: row.priceCents, quantity: 1, feePayer: event.ticketFeePayer }, sales.feeConfig);
+    const left = stock.has(row.id) ? stock.get(row.id)! : 0;
     const availability: PublicTicketAvailability =
       (row.salesEnd && row.salesEnd <= now) || (eventEnds && eventEnds <= now)
         ? 'SALES_ENDED'
@@ -160,13 +214,9 @@ export const buildPublicTicketSales = async (
       maxPerOrder: row.maxPerOrder,
     };
   });
-  const [controls, tenant] = await Promise.all([
-    ticketingControlsFor(event.tenantId),
-    prisma.tenant.findUniqueOrThrow({ where: { id: event.tenantId }, select: { name: true } }),
-  ]);
   return {
-    paused: event.salesPaused || controls.effective.salesPaused,
-    sellerName: tenant.name,
+    paused: sales.paused,
+    sellerName: sales.sellerName,
     refundPolicy: event.ticketRefundPolicy,
     feesRefundable: FEES_REFUNDABLE,
     ticketTypes,

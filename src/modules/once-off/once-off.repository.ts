@@ -1,5 +1,6 @@
 import { type OnceOffPurchaseKind, type PaymentAttemptStatus, type Prisma, type SubscriptionTier } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
+import { standingPending } from '../../shared/payments/pending-checkout.util.js';
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
@@ -49,10 +50,10 @@ export const onceOffRepository = {
   setTenantOnceOff: (tenantId: string, data: { onceOffTier: SubscriptionTier | null; onceOffStartsAt: Date | null; onceOffEndsAt: Date | null }, db: Db) =>
     db.tenant.update({ where: { id: tenantId }, data }),
 
-  // The organisation's checkout still pending inside the reuse window.
-  findRecentPending: (tenantId: string, since: Date, db: Db = prisma) =>
+  // The organisation's checkout still pending (pending-checkout.util.ts).
+  findRecentPending: (tenantId: string, db: Db = prisma) =>
     db.onceOffPurchase.findFirst({
-      where: { tenantId, status: 'PENDING', purchasedAt: { gte: since } },
+      where: { tenantId, ...standingPending() },
       orderBy: { purchasedAt: 'desc' },
     }),
 

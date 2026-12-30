@@ -1,4 +1,5 @@
 import prisma from '../../shared/prisma/prisma.client.js';
+import { attendingCount } from '../event-day/attending-count.js';
 
 // Prisma queries only; the rules are registration-approval.service.ts's.
 // Guest has no tenantId of its own: the service gates on
@@ -81,10 +82,12 @@ export const registrationApprovalRepository = {
   // Returns whether this call made the decision.
   approve: (eventId: string, guestId: string, userId: string, now: Date): Promise<boolean> =>
     prisma.$transaction(async (tx) => {
+      const attending = await attendingCount.begin(tx, eventId, [guestId]);
       const decided = { pendingApproval: false, registrationApprovedAt: now, registrationDecidedBy: userId };
       const { count } = await tx.guest.updateMany({ where: { id: guestId, ...pendingRegistrant(eventId) }, data: decided });
       if (count === 0) return false;
       await tx.guest.updateMany({ where: { eventId, hostGuestId: guestId, pendingApproval: true }, data: decided });
+      await attending.finish();
       return true;
     }),
 
