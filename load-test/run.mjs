@@ -114,7 +114,9 @@ const PG_SAMPLE = `SELECT json_build_object('connections', count(*), 'active', c
   'waitingOnLocks', count(*) FILTER (WHERE wait_event_type = 'Lock'),
   'oldestTransactionMs', coalesce(round(1000 * extract(epoch FROM max(clock_timestamp() - xact_start)))::int, 0),
   'waits', (SELECT json_object_agg(w, n) FROM (SELECT coalesce(wait_event_type || ':' || wait_event, 'running') w, count(*) n FROM pg_stat_activity WHERE state = 'active' AND backend_type = 'client backend' AND pid <> pg_backend_pid() GROUP BY 1) x),
-  'stock', (SELECT json_object_agg(id, json_build_array("soldCount", "heldCount", "totalQuantity")) FROM "Ticket" WHERE "eventId" LIKE 'lteventsale%'))
+  'stock', (SELECT json_object_agg(id, json_build_array("soldCount", "heldCount", "totalQuantity")) FROM "Ticket" WHERE "eventId" LIKE 'lteventsale%'),
+  'days', (SELECT json_object_agg(d.id, json_build_array(c."soldCount", c."heldCount", d.capacity)) FROM "EventDayTicketCount" c JOIN "EventDay" d ON d.id = c."eventDayId" WHERE d."eventId" LIKE 'lteventsale%'),
+  'emailsWaiting', (SELECT count(*) FROM "TicketOrderJob" WHERE status IN ('QUEUED', 'SENDING')))
   FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid();`.replace(/\n\s*/g, ' ');
 const every = (ms, fn) => { const loop = async () => { while (watching) { const s = Date.now(); await fn().catch(() => {}); await wait(Math.max(50, ms - (Date.now() - s))); } }; void loop(); };
 every(2000, async () => { psql.stdin.write(PG_SAMPLE + '\n'); });
@@ -134,7 +136,7 @@ watchStart = Date.now();
 for (const list of [...Object.values(samples.containers), samples.backend, samples.postgres, samples.laptop]) list.length = 0;
 const stamp = new Date(Date.now() + 2 * 3600e3).toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-');
 const from = k6Env.find((e) => e.startsWith('START='))?.slice(6);
-const name = `${stamp}-${scenario}-${size}${from ? `-from-${from}` : ''}${k6Env.includes('PAST_FIRST_BREAK=1') ? '-past-first-break' : ''}`;
+const name = `${stamp}-${scenario}-${size}${from ? `-from-${from}` : ''}${k6Env.includes('PAST_FIRST_BREAK=1') ? '-past-first-break' : ''}${process.env.WEBHOOK_LOST_RATE ? '-webhooks-lost' : ''}`;
 mkdirSync(path.join(here, 'results'), { recursive: true });
 const out = path.join(here, 'results', `${name}.k6.json`);
 const leadIn = scenario === 'b' ? 15 : 0; // B's buyers connecting before they start
@@ -189,8 +191,17 @@ const ranFor = at();
 if (k6Exit !== null && ![0, 99, 108].includes(k6Exit)) console.log(readFileSync(out.replace(/\.json$/, '.log'), 'utf8').slice(0, 3000));
 log(`load finished after ${ranFor}s${k6Exit === null ? '' : ` (k6 exit ${k6Exit}: 0 every threshold met, 99 or 108 one crossed)`}`);
 
-// Payments already made finish arriving before the books are checked.
+// Payments already made finish arriving before the books are checked: the
+// webhooks and their retries, then the backend's own sweep, which first asks
+// about an order three minutes after its checkout.
+const SALE = 'lteventsale'.padEnd(24, '0');
+const paidWithoutAnAnswer = async () => {
+  const answered = new Set(sql(`SELECT p.reference FROM "TicketOrderPayment" p JOIN "TicketOrder" o ON o.id = p."orderId" WHERE o."eventId" = '${SALE}' AND p.status = 'SUCCEEDED'`).split('\n'));
+  return (await get('/__lt/fakes/paid', 30_000)).filter((p) => !answered.has(p.reference));
+};
 let settledIn = null;
+let unansweredAfterWebhooks = null;
+let sweptIn = null;
 if (['a', 'b'].includes(scenario)) {
   for (let i = 0; i < 90; i++) {
     const s = await get('/__lt/fakes/stats', 30_000).catch(() => null);
@@ -198,6 +209,13 @@ if (['a', 'b'].includes(scenario)) {
     await wait(2000);
   }
   log(settledIn === null ? 'webhooks still outstanding after 3 minutes' : `every webhook settled ${settledIn}s later`);
+  unansweredAfterWebhooks = (await paidWithoutAnAnswer()).length;
+  for (let i = 0; i < 120; i++) {
+    if ((await paidWithoutAnAnswer()).length === 0) { sweptIn = Math.round(at() - ranFor); break; }
+    await wait(5000);
+  }
+  log(`${unansweredAfterWebhooks} paid orders the webhooks left unanswered; ${sweptIn === null ? 'NOT all found by the sweep in 10 minutes' : `every payment has its tickets or its refund alert ${sweptIn}s after the load`}`);
+  if (process.env.EMAILS === 'wait') for (let i = 0; i < 200 && Number(sql(`SELECT count(*) FROM "TicketOrderJob" WHERE status IN ('QUEUED', 'SENDING')`)) > 0; i++) await wait(3000);
 }
 watching = false;
 streams.forEach((s) => s.destroy());
@@ -218,16 +236,29 @@ if (['a', 'b'].includes(scenario)) {
     'ticketsIssuedTwice', (SELECT count(*) FROM (SELECT 1 FROM "IssuedTicket" WHERE "eventId" = '${E}' GROUP BY "orderId", "indexInOrder" HAVING count(*) > 1) x),
     'unpaidOrdersWithTickets', (SELECT count(*) FROM "TicketOrder" o WHERE o."eventId" = '${E}' AND o.status <> 'PAID' AND EXISTS (SELECT 1 FROM "IssuedTicket" i WHERE i."orderId" = o.id)),
     'buyersWithTwoOrders', (SELECT count(*) FROM (SELECT 1 FROM "TicketOrder" WHERE "eventId" = '${E}' AND "paidReference" NOT LIKE 'seed%' GROUP BY "buyerEmail" HAVING count(*) > 1) x),
-    'oversoldFlags', (SELECT count(*) FROM "TicketOrder" WHERE "eventId" = '${E}' AND oversold))`));
+    'dayCountsWrong', (SELECT count(*) FROM "EventDayTicketCount" c JOIN "EventDay" d ON d.id = c."eventDayId" WHERE d."eventId" = '${E}' AND (c."soldCount", c."heldCount") <> ((SELECT count(*) FROM "IssuedTicket" WHERE "eventId" = '${E}' AND status = 'VALID'),
+      (SELECT coalesce(sum(i.quantity), 0) FROM "TicketOrderItem" i JOIN "TicketOrder" o ON o.id = i."orderId" WHERE o."eventId" = '${E}' AND o."holdReleasedAt" IS NULL))),
+    'refundsDue', (SELECT count(*) FROM "TicketOrder" WHERE "eventId" = '${E}' AND "reviewReason" = 'SOLD_OUT'),
+    'refundsDueWithoutAlert', (SELECT count(*) FROM "TicketOrder" o WHERE "eventId" = '${E}' AND "reviewReason" = 'SOLD_OUT' AND NOT EXISTS (SELECT 1 FROM "TicketOrderJob" j WHERE j."orderId" = o.id AND j.kind = 'SOLD_OUT_REFUND_ALERT' AND j.status <> 'FAILED')),
+    'paidOrdersWithoutEmailJob', (SELECT count(*) FROM "TicketOrder" o WHERE "eventId" = '${E}' AND status = 'PAID' AND "idempotencyKey" NOT LIKE 'seed%' AND NOT EXISTS (SELECT 1 FROM "TicketOrderJob" j WHERE j."orderId" = o.id AND j.kind = 'CONFIRMATION_EMAIL')))`));
+  // From Paystack taking the money to the tickets existing, in seconds.
+  checks.paidToTicketsSeconds = JSON.parse(sql(`SELECT json_build_object('p50', round((percentile_cont(0.5) WITHIN GROUP (ORDER BY s))::numeric, 1), 'p95', round((percentile_cont(0.95) WITHIN GROUP (ORDER BY s))::numeric, 1), 'max', round(max(s)::numeric, 1)) FROM (SELECT extract(epoch FROM min(i."createdAt") - o."paidAt") s FROM "TicketOrder" o JOIN "IssuedTicket" i ON i."orderId" = o.id WHERE o."eventId" = '${E}' AND o."idempotencyKey" NOT LIKE 'seed%' GROUP BY o.id) x`));
+  checks.unansweredAfterWebhooks = unansweredAfterWebhooks;
+  checks.everyPaymentAnsweredIn = sweptIn;
+  checks.jobs = JSON.parse(sql(`SELECT json_object_agg(k, n) FROM (SELECT kind || ' ' || status k, count(*) n FROM "TicketOrderJob" GROUP BY 1) x`) || '{}');
   checks.orders = JSON.parse(sql(`SELECT json_object_agg(status, n) FROM (SELECT status, count(*) n FROM "TicketOrder" WHERE "eventId" = '${E}' AND "idempotencyKey" NOT LIKE 'seed%' GROUP BY 1) x`) || '{}');
   checks.ticketsSoldInRun = Number(sql(`SELECT count(*) FROM "IssuedTicket" i JOIN "TicketOrder" o ON o.id = i."orderId" WHERE i."eventId" = '${E}' AND o."idempotencyKey" NOT LIKE 'seed%'`));
   checks.emails = JSON.parse(sql(`SELECT json_build_object('sent', count(*) FILTER (WHERE "confirmationEmailSentAt" IS NOT NULL), 'waiting', count(*) FILTER (WHERE "confirmationEmailSentAt" IS NULL)) FROM "TicketOrder" WHERE "eventId" = '${E}' AND status = 'PAID' AND "idempotencyKey" NOT LIKE 'seed%'`));
   const confirmed = new Set(sql(`SELECT "paidReference" FROM "TicketOrder" WHERE "eventId" = '${E}' AND status = 'PAID'`).split('\n'));
   const paid = await get('/__lt/fakes/paid', 30_000);
   checks.paidAtPaystack = paid.length;
-  checks.paidButNotConfirmed = paid.filter((p) => !confirmed.has(p.reference)).length;
+  const toRefund = new Set(sql(`SELECT "paidReference" FROM "TicketOrder" WHERE "eventId" = '${E}' AND "reviewReason" = 'SOLD_OUT'`).split('\n'));
+  // Paid, with neither tickets nor a refund asked for: must be 0.
+  checks.paidButNotConfirmed = paid.filter((p) => !confirmed.has(p.reference) && !toRefund.has(p.reference)).length;
   // Sold plus held at every look, not only at the end.
   checks.highestSoldPlusHeldOverStock = Math.max(...samples.postgres.flatMap((s) => Object.values(s.stock ?? {}).map(([sold, held, total]) => sold + held - total)));
+  checks.highestSoldPlusHeldOverDay = Math.max(...samples.postgres.flatMap((s) => Object.values(s.days ?? {}).map(([sold, held, total]) => sold + held - total)));
+  checks.mostEmailsWaiting = Math.max(...samples.postgres.map((s) => s.emailsWaiting ?? 0));
 } else if (scenario !== 'roster') {
   checks.checkIns = Number(sql('SELECT count(*) FROM "TicketCheckIn"'));
   checks.otherEventCheckIns = Number(sql(`SELECT count(*) FROM "TicketCheckIn" c JOIN "IssuedTicket" i ON i.id = c."issuedTicketId" WHERE i."eventId" <> '${'lteventdoor'.padEnd(24, '0')}'`));

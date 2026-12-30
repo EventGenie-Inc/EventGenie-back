@@ -28,7 +28,7 @@ import { type DayVenue } from './event-day-venue.util.js';
 //  TICKETS ARE THE EXCEPTION TO "never blocks": a buyer pays for a place,
 //  so ticket sales stop when a day is full (ticket-day-capacity.util.ts,
 //  checkout and retry). Guests are still never refused. A payment arriving
-//  after its hold expired is honoured anyway and flagged oversold.
+//  after its hold was given back gets its tickets only if they still fit.
 //
 //  WARNINGS, for organisers only (capacityWarningsFor / warningsFromCounts):
 //  a day where more people attend than its capacity. On the event detail
@@ -49,11 +49,12 @@ type Db = Prisma.TransactionClient | typeof prisma;
 //  plus valid, sold tickets admitting the day. What organisers see:
 //  attendingCount and every capacity warning.
 //  CHECKOUT (countTakenForCheckout): the same, plus tickets held by
-//  checkouts in progress (a hold still standing: not released, not
-//  expired). What ticket sales stop at: checkout, retry, the public
-//  "sold out" and "only N left", the sales summary's remaining.
+//  checkouts in progress (a hold not yet given back). What ticket sales
+//  stop at: the public "sold out" and "only N left", the sales summary's
+//  remaining; checkout and retry stop at the same number, kept as a counter
+//  (ticket-stock.repository.ts).
 //  Both read the same queries (countDayBreakdown); only `held` differs.
-//  Cancelled, refunded and reversed tickets, and expired holds, never count.
+//  Cancelled, refunded and reversed tickets never count.
 
 export type DayCountMode = 'ATTENDING' | 'CHECKOUT';
 
@@ -68,14 +69,13 @@ export interface DayCountBreakdown {
 export const countDayBreakdown = async (
   eventDayIds: string[],
   mode: DayCountMode,
-  db: Db = prisma,
-  now: Date = new Date()
+  db: Db = prisma
 ): Promise<Map<string, DayCountBreakdown>> => {
   const ids = [...new Set(eventDayIds)];
   const result = new Map<string, DayCountBreakdown>();
   if (ids.length === 0) return result;
   const guests = await eventDayRepository.countAttendingByDay(ids, db);
-  const tickets = await eventDayRepository.countTicketsByDay(ids, mode === 'CHECKOUT' ? now : null, db);
+  const tickets = await eventDayRepository.countTicketsByDay(ids, mode === 'CHECKOUT', db);
   for (const id of ids) {
     const g = guests.get(id) ?? 0;
     const t = tickets.get(id) ?? { sold: 0, held: 0 };
@@ -96,8 +96,8 @@ export const countAttendingForDays = async (eventDayIds: string[], db: Db = pris
 // How many places each day has taken, for selling tickets: guests, sold
 // tickets and tickets held by checkouts in progress (CHECKOUT). Days with
 // nothing taken are left out of the map.
-export const countTakenForCheckout = async (eventDayIds: string[], db: Db = prisma, now: Date = new Date()): Promise<Map<string, number>> =>
-  totals(await countDayBreakdown(eventDayIds, 'CHECKOUT', db, now));
+export const countTakenForCheckout = async (eventDayIds: string[], db: Db = prisma): Promise<Map<string, number>> =>
+  totals(await countDayBreakdown(eventDayIds, 'CHECKOUT', db));
 
 // What's left of a day's capacity for ticket sales: never below 0.
 export const dayPlacesLeft = (capacity: number, taken: number): number => Math.max(0, capacity - taken);

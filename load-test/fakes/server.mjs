@@ -23,7 +23,10 @@ const cfg = {
   webhookTimeoutMs: num('WEBHOOK_TIMEOUT_MS', 30000),
   webhookRetryMs: num('WEBHOOK_RETRY_MS', 20000),
   webhookTries: num('WEBHOOK_TRIES', 6),
-  failureRate: num('PAYMENT_FAILURE_RATE', 0.03),
+  failureRate: num('PAYMENT_FAILURE_RATE', 0.03), // cards declined
+  // Webhooks Paystack never manages to send, and verifies it answers with a 503.
+  webhookLostRate: num('WEBHOOK_LOST_RATE', 0),
+  verifyFailureRate: num('VERIFY_FAILURE_RATE', 0),
   resendMs: num('RESEND_MS', 150),
   resendPerSecond: num('RESEND_PER_SECOND', 10),
   firebaseMs: num('FIREBASE_LOOKUP_MS', 50),
@@ -31,7 +34,7 @@ const cfg = {
 if (!cfg.secret.startsWith('sk_test_loadtest')) throw new Error('The fake Paystack only runs with the load test key.');
 
 const fresh = () => ({
-  initialized: 0, verified: 0, webhooksSent: 0, webhooksOk: 0, webhooksFailed: 0, webhooksGivenUp: 0, webhooksPending: 0,
+  initialized: 0, verified: 0, webhooksSent: 0, webhooksOk: 0, webhooksFailed: 0, webhooksGivenUp: 0, webhooksLost: 0, webhooksPending: 0, verifiesFailed: 0,
   webhookMs: [], emailsAccepted: 0, emailsLimited: 0, firebaseLookups: 0, unknown: {},
 });
 let stats = fresh();
@@ -124,7 +127,7 @@ http.createServer(async (req, res) => {
   // What buyers really paid, to compare with what the backend confirmed.
   if (path === '/__admin/paid') {
     const now = Date.now();
-    return json(res, 200, [...transactions.values()].filter((t) => !t.fails && now >= t.paidAt).map((t) => ({ reference: t.reference, delivered: !!t.delivered })));
+    return json(res, 200, [...transactions.values()].filter((t) => !t.fails && now >= t.paidAt).map((t) => ({ reference: t.reference, delivered: !!t.delivered, lost: !!t.lost })));
   }
   if (path === '/__admin/reset' && req.method === 'POST') { stats = fresh(); transactions = new Map(); return json(res, 200, { ok: true }); }
 
@@ -137,11 +140,12 @@ http.createServer(async (req, res) => {
     const t = {
       id: nextId++, reference: b.reference, amount: Number(b.amount), currency: b.currency ?? 'ZAR', email: b.email, metadata: b.metadata ?? null,
       subaccount: b.subaccount ?? null, transactionCharge: Number(b.transaction_charge ?? 0), bearer: b.bearer ?? 'account',
-      fails: Math.random() < cfg.failureRate, paidAt: Date.now() + paysIn,
+      fails: Math.random() < cfg.failureRate, lost: Math.random() < cfg.webhookLostRate, paidAt: Date.now() + paysIn,
     };
     transactions.set(t.reference, t);
     stats.initialized++;
-    setTimeout(() => void deliver(t), paysIn + cfg.webhookDelayMs);
+    if (t.lost) stats.webhooksLost++;
+    else setTimeout(() => void deliver(t), paysIn + cfg.webhookDelayMs);
     // pays_in tells the k6 buyer how long their payment takes.
     return json(res, 200, {
       status: true, message: 'Authorization URL created',
@@ -152,6 +156,7 @@ http.createServer(async (req, res) => {
   if (['/transaction', '/refund', '/dispute', '/settlement'].includes(path)) return json(res, 200, { status: true, message: 'None', data: [], meta: { total: 0, page: 1, pageCount: 1 } });
   if (path.startsWith('/transaction/verify/')) {
     await wait(cfg.verifyMs);
+    if (Math.random() < cfg.verifyFailureRate) { stats.verifiesFailed++; return json(res, 503, { status: false, message: 'Service unavailable' }); }
     stats.verified++;
     const t = transactions.get(decodeURIComponent(path.slice('/transaction/verify/'.length)));
     return t ? json(res, 200, { status: true, message: 'Verification successful', data: dataOf(t) }) : json(res, 400, { status: false, message: 'Transaction reference not found' });

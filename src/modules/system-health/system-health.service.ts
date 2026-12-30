@@ -8,12 +8,15 @@ import {
   type SentryProjectKey,
 } from '../../shared/monitoring/sentry-api.client.js';
 import { deployedCommit, errorMonitoringEnvironment } from '../../shared/monitoring/sentry.config.js';
+import { ticketOrderJobRepository } from '../ticket-order/ticket-order-job.repository.js';
+import { ticketOrderRepository } from '../ticket-order/ticket-order.repository.js';
 import { systemHealthRepository } from './system-health.repository.js';
 import type {
   SystemErrorFilters,
   SystemErrorIssue,
   SystemErrorsOutcome,
   SystemHealth,
+  TicketSalesHealth,
 } from './system-health.types.js';
 
 // ─────────────────────────────────────────
@@ -24,7 +27,7 @@ import type {
 //  is cached for 60 seconds per filter combination, so however often the
 //  screen is opened or refreshed, Sentry sees at most one request per
 //  project per filter per minute. Health (commit, environment, uptime,
-//  database) is cheap and is never cached.
+//  database, ticket sales' background work) is cheap and is never cached.
 // ─────────────────────────────────────────
 
 export const SYSTEM_ERRORS_CACHE_MS = 60_000;
@@ -104,16 +107,38 @@ const loadErrors = async (filters: SystemErrorFilters): Promise<SystemErrorsOutc
 
 const startedAt = new Date(Date.now() - process.uptime() * 1000);
 
+const secondsSince = (at: Date | null, now: Date): number | null => (at ? Math.max(0, Math.round((now.getTime() - at.getTime()) / 1000)) : null);
+
+const getTicketSalesHealth = async (now: Date = new Date()): Promise<TicketSalesHealth | null> => {
+  try {
+    const [{ oldestWaitingAt, ...emails }, checks, refundsDue] = await Promise.all([
+      ticketOrderJobRepository.summary(now),
+      ticketOrderRepository.paymentCheckBacklog(now),
+      ticketOrderRepository.countRefundsDue(),
+    ]);
+    return {
+      emails: { ...emails, oldestWaitingSeconds: secondsSince(oldestWaitingAt, now) },
+      paymentChecks: { overdue: checks.overdue, oldestOverdueSeconds: secondsSince(checks.oldestDueAt, now) },
+      refundsDue,
+    };
+  } catch (err) {
+    console.error('[system health] ticket sales could not be read:', err);
+    return null;
+  }
+};
+
 export const systemHealthService = {
   getHealth: async (): Promise<SystemHealth> => {
     const pingStart = Date.now();
     const databaseOk = await systemHealthRepository.pingDatabase();
+    const latencyMs = databaseOk ? Date.now() - pingStart : null;
     return {
       commit: deployedCommit(),
       environment: errorMonitoringEnvironment(),
       uptimeSeconds: Math.floor(process.uptime()),
       startedAt: startedAt.toISOString(),
-      database: { ok: databaseOk, latencyMs: databaseOk ? Date.now() - pingStart : null },
+      database: { ok: databaseOk, latencyMs },
+      ticketSales: databaseOk ? await getTicketSalesHealth() : null,
     };
   },
 

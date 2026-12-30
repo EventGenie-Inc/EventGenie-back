@@ -15,9 +15,12 @@ import {
   shortLinkLimiter,
   documentUploadInviteLimiter,
   documentUploadIpLimiter,
+  ticketsPdfLimiter,
 } from '../../shared/middleware/rate-limit.middleware.js';
 import { guestDocumentService } from '../guest-document/guest-document.service.js';
 import { receiveDocument } from '../guest-document/guest-document.router.js';
+import { ticketOrderService } from '../ticket-order/ticket-order.service.js';
+import { sendTicketsPdf } from '../ticket-order/ticket-order.router.js';
 import { checkInPassService } from '../check-in-pass/check-in-pass.service.js';
 
 // Fully public surface — a guest only has a bare invite token, never a
@@ -79,6 +82,15 @@ router.post('/passes', requireFeature('qrCheckIn'), rsvpPassesIpLimiter, rsvpPas
     const result = await checkInPassService.listForToken(req.body?.token);
     res.set('Cache-Control', 'no-store');
     res.status(200).json({ status: 'ok', data: result });
+  } catch (err) { next(err); }
+});
+
+// POST /api/rsvp/tickets-pdf { token, orderId } → application/pdf (EG-80):
+// the tickets of one of this guest's own orders. 409
+// TICKET_ORDER_PDF_PREPARING until that order's ticketsPdf is READY.
+router.post('/tickets-pdf', requireFeature('ticketing'), rsvpPassesIpLimiter, ticketsPdfLimiter, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    sendTicketsPdf(res, await ticketOrderService.ticketsPdfForInvite(req.body?.token, req.body?.orderId));
   } catch (err) { next(err); }
 });
 

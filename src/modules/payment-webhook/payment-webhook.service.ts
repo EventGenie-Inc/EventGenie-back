@@ -4,7 +4,7 @@ import { type Prisma } from '@prisma/client';
 import { verifyWebhookSignature } from '../../shared/payments/paystack.client.js';
 import { DEFAULT_CURRENCY } from '../../shared/payments/money.util.js';
 import { paymentWebhookRepository } from './payment-webhook.repository.js';
-import { isDuplicateWebhookEvent } from './payment-webhook-idempotency.util.js';
+import { DuplicateDeliveryError, markDelivery } from './payment-webhook-idempotency.util.js';
 import { paymentLedgerRepository } from '../payment-ledger/payment-ledger.repository.js';
 import { ticketPurchaseService } from '../ticket-purchase/ticket-purchase.service.js';
 import { ticketOrderConfirmService } from '../ticket-order/ticket-order-confirm.service.js';
@@ -209,7 +209,7 @@ export const paymentWebhookService = {
     try {
       await prisma.$transaction(async (tx) => {
         work.length = 0;
-        await paymentWebhookRepository.markProcessed(payload.event, dedupeKey, tx);
+        await markDelivery(() => paymentWebhookRepository.markProcessed(payload.event, dedupeKey, tx));
 
         const ctx: WebhookContext = { tx, event: payload.event, data, payload: jsonPayload, after: (piece) => work.push(piece) };
         const result = await dispatchToFeatureHandler(ctx);
@@ -240,7 +240,7 @@ export const paymentWebhookService = {
         }
       }, PAYMENT_TRANSACTION_OPTIONS);
     } catch (err) {
-      if (!isDuplicateWebhookEvent(err)) throw err;
+      if (!(err instanceof DuplicateDeliveryError)) throw err;
 
       // A retry of a delivery already handled — recorded, nothing else.
       await paymentLedgerRepository.create({

@@ -2,7 +2,7 @@ import { buildPassPayload } from '../check-in-pass/check-in-pass-token.util.js';
 import { type TicketFeePayer } from '@prisma/client';
 import { orderMoney } from './ticket-order-money.util.js';
 import { type OrderRow } from './ticket-order.repository.js';
-import { type OrderDayView, type OrderTicketView, type OrderView } from './ticket-order.types.js';
+import { type OrderDayView, type OrderTicketView, type OrderView, type TicketsPdfState } from './ticket-order.types.js';
 import { priceTicketOrder } from '../ticket-sales/ticket-fee-calculator.js';
 import { getTicketFeeConfig } from '../../shared/payments/payments.config.js';
 import { FEES_REFUNDABLE, checkoutNotice } from '../ticketing-terms/ticketing-terms.config.js';
@@ -98,6 +98,19 @@ export const orderHasTickets = (order: { status: string; reviewReason: string | 
   order.status === 'REVERSED' ||
   (order.status === 'UNDER_REVIEW' && order.reviewReason === 'DISPUTE');
 
+// The PDF is built by the queue, just after the payment (EG-80). Orders
+// from before it had theirs built with their email.
+export const ticketsPdfStateOf = (order: {
+  status: string;
+  reviewReason: string | null;
+  ticketsPdfReadyAt: Date | null;
+  confirmationEmailSentAt: Date | null;
+  tickets: { status: string }[];
+}): TicketsPdfState => {
+  if (!orderHasTickets(order) || !order.tickets.some((t) => t.status === 'VALID')) return null;
+  return order.ticketsPdfReadyAt || order.confirmationEmailSentAt ? 'READY' : 'PREPARING';
+};
+
 const dayView = (d: EventForView['eventDays'][number], withLink: boolean): OrderDayView => ({
   id: d.id,
   label: d.label,
@@ -158,5 +171,7 @@ export const toOrderView = (order: OrderRow, event: EventForView, now: Date = ne
     authorizationUrl: holding ? (latest?.authorizationUrl ?? null) : null,
     holdExpiresAt: holding ? order.holdExpiresAt : null,
     tickets,
+    ticketsPdf: ticketsPdfStateOf(order),
+    refundDue: order.status === 'UNDER_REVIEW' && order.reviewReason === 'SOLD_OUT',
   };
 };

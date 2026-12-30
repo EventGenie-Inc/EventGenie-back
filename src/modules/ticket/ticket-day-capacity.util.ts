@@ -3,6 +3,7 @@ import prisma from '../../shared/prisma/prisma.client.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { eventDayRepository } from '../event-day/event-day.repository.js';
 import { countTakenForCheckout, dayPlacesLeft } from '../event-day/day-capacity.util.js';
+import { ticketStockRepository, type StockLine } from '../ticket-order/ticket-stock.repository.js';
 import { TICKET_ORDER_CODES } from '../ticket-order/ticket-order.types.js';
 
 type Db = Prisma.TransactionClient | typeof prisma;
@@ -19,19 +20,15 @@ type Db = Prisma.TransactionClient | typeof prisma;
 //  fuller for ticket buyers. Tickets never count towards the plan's guest
 //  limit.
 //
-//  ATOMIC: a checkout (and a retry) locks the days its order needs
-//  (lockOrderDays, FOR UPDATE in id order) BEFORE the type holds, then
-//  holds each type (its own quantity first: TICKET_ORDER_NOT_ENOUGH_LEFT),
-//  then counts the days under the lock and refuses (assertOrderDaysHaveRoom,
-//  409 TICKET_ORDER_DAY_FULL), all in one transaction. Every hold against
-//  a day takes the same lock, so of two buyers racing for a day's last
-//  place one gets it and the other waits, then counts the first's hold.
-//  Freeing a place (cancelling, a refund, a hold expiring) needs no lock:
-//  it only makes the count smaller.
+//  ATOMIC, without a lock on the day (EG-80): each day keeps a counter of
+//  the tickets it has sold and held (ticket-stock.repository.ts), and an
+//  order takes its places with one conditional UPDATE. assertStock reads the
+//  same numbers first, without locking, only to refuse in words the buyer
+//  can use; the UPDATE is what decides.
 //
-//  A payment after its hold lapsed is honoured anyway (never refuse a paid
-//  order); daysOverIfSold names the days it takes past capacity, and the
-//  order is flagged oversold.
+//  A payment after its hold was given back gets its tickets if they still
+//  fit, by the same UPDATE; otherwise it is to be refunded
+//  (ticket-order-confirm.service.ts).
 // ─────────────────────────────────────────
 
 const TICKET_ORDER_DAY_FULL = TICKET_ORDER_CODES.DAY_FULL;
@@ -53,12 +50,11 @@ const needByDay = (lines: AdmittingLine[], liveDayIds: string[]): Map<string, nu
   return need;
 };
 
-export type LockedDay = { id: string; label: string; date: Date; capacity: number };
+export type CappedDay = Awaited<ReturnType<typeof eventDayRepository.findCappedDays>>[number];
 
-// Step 1, before any type is held: lock every day the order's tickets admit,
-// and return those with a capacity (the only ones that can refuse).
-export const lockOrderDays = (tx: Prisma.TransactionClient, lines: AdmittingLine[], liveDayIds: string[]): Promise<LockedDay[]> =>
-  eventDayRepository.lockCappedDays(tx, [...needByDay(lines, liveDayIds).keys()]);
+// The days with a capacity these tickets admit: the only ones that can refuse.
+export const cappedDaysOf = (lines: AdmittingLine[], liveDayIds: string[], db: Db = prisma): Promise<CappedDay[]> =>
+  eventDayRepository.findCappedDays([...needByDay(lines, liveDayIds).keys()], db);
 
 export interface DayShortfall {
   eventDayId: string;
@@ -71,36 +67,49 @@ export const dayFullMessage = (label: string, remaining: number): string =>
     ? `${label} is sold out.`
     : `Only ${remaining} ${remaining === 1 ? 'place is' : 'places are'} left on ${label}.`;
 
-// Step 2, after the type holds, under step 1's lock: refuse when this order
-// would take any day past its capacity. The order's own hold isn't written
-// yet (or, on a retry, was given back), so the count never includes it.
-// Several days short: the first by date is named, every one is in details.days.
-export const assertOrderDaysHaveRoom = async (
+// Refuses an order the stock can't take now: a type with too few left
+// (worded by `refuseType`), then a day with no room (409 DAY_FULL; several
+// days short, the first by date is named and every one is in details.days).
+// Returns each day's attending guests, for the UPDATE that decides. Nothing
+// of the order itself may be held yet.
+export const assertStock = async (
   tx: Prisma.TransactionClient,
-  lockedDays: LockedDay[],
-  lines: AdmittingLine[],
+  lines: StockLine[],
+  days: CappedDay[],
   liveDayIds: string[],
-  now: Date
-): Promise<void> => {
-  if (lockedDays.length === 0) return;
+  refuseType: (ticketTypeId: string, remaining: number) => HttpError
+): Promise<Map<string, number>> => {
+  const types = await tx.ticket.findMany({
+    where: { id: { in: lines.map((l) => l.ticketTypeId) } },
+    select: { id: true, soldCount: true, heldCount: true, totalQuantity: true, status: true, isArchived: true },
+  });
+  for (const line of lines) {
+    const type = types.find((t) => t.id === line.ticketTypeId);
+    const onSale = type && type.totalQuantity !== null && type.status === 'ACTIVE' && !type.isArchived;
+    const remaining = onSale ? Math.max(0, type.totalQuantity! - type.soldCount - type.heldCount) : 0;
+    if (line.quantity > remaining) throw refuseType(line.ticketTypeId, remaining);
+  }
+  const ids = days.map((d) => d.id);
+  const guests = await eventDayRepository.countAttendingByDay(ids, tx);
+  const counts = await ticketStockRepository.countsByDay(ids, tx);
   const need = needByDay(lines, liveDayIds);
-  const taken = await countTakenForCheckout(lockedDays.map((d) => d.id), tx, now);
-  const short = lockedDays
-    .filter((d) => (taken.get(d.id) ?? 0) + (need.get(d.id) ?? 0) > d.capacity)
+  const taken = (id: string): number => (counts.get(id)?.sold ?? 0) + (counts.get(id)?.held ?? 0) + (guests.get(id) ?? 0);
+  const short = days
+    .filter((d) => taken(d.id) + (need.get(d.id) ?? 0) > d.capacity!)
     .sort((a, b) => a.date.getTime() - b.date.getTime() || a.id.localeCompare(b.id))
-    .map((d): DayShortfall => ({ eventDayId: d.id, dayLabel: d.label, remaining: dayPlacesLeft(d.capacity, taken.get(d.id) ?? 0) }));
+    .map((d): DayShortfall => ({ eventDayId: d.id, dayLabel: d.label, remaining: dayPlacesLeft(d.capacity!, taken(d.id)) }));
   const first = short[0];
-  if (!first) return;
-  throw new HttpError(409, dayFullMessage(first.dayLabel, first.remaining), TICKET_ORDER_DAY_FULL, { ...first, days: short });
+  if (first) throw new HttpError(409, dayFullMessage(first.dayLabel, first.remaining), TICKET_ORDER_DAY_FULL, { ...first, days: short });
+  return guests;
 };
 
 // Places left for ticket sales on each of these days that has a capacity
 // (CHECKOUT count). Days with no capacity (and online days) are left out:
 // no limit. For the public page's effective remaining.
-export const placesLeftByDay = async (eventDayIds: string[], db: Db = prisma, now: Date = new Date()): Promise<Map<string, number>> => {
+export const placesLeftByDay = async (eventDayIds: string[], db: Db = prisma): Promise<Map<string, number>> => {
   const days = await eventDayRepository.findCappedDays([...new Set(eventDayIds)], db);
   if (days.length === 0) return new Map();
-  const taken = await countTakenForCheckout(days.map((d) => d.id), db, now);
+  const taken = await countTakenForCheckout(days.map((d) => d.id), db);
   return new Map(days.map((d) => [d.id, dayPlacesLeft(d.capacity!, taken.get(d.id) ?? 0)]));
 };
 
@@ -118,17 +127,4 @@ export const effectiveRemaining = (
     if (left !== undefined && (lowest === null || left < lowest)) lowest = left;
   }
   return lowest;
-};
-
-// A late payment (its hold lapsed): the days this order's tickets take past
-// their capacity, if sold now. Read before its tickets are issued, so the
-// count doesn't include them; no lock (it is only a flag: the order is sold
-// whatever this says).
-export const daysOverIfSold = async (tx: Prisma.TransactionClient, eventId: string, lines: AdmittingLine[], now: Date): Promise<string[]> => {
-  const liveDayIds = (await tx.eventDay.findMany({ where: { eventId, isArchived: false }, select: { id: true } })).map((d) => d.id);
-  const need = needByDay(lines, liveDayIds);
-  const days = await eventDayRepository.findCappedDays([...need.keys()], tx);
-  if (days.length === 0) return [];
-  const taken = await countTakenForCheckout(days.map((d) => d.id), tx, now);
-  return days.filter((d) => (taken.get(d.id) ?? 0) + (need.get(d.id) ?? 0) > d.capacity!).map((d) => d.label);
 };

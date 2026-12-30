@@ -222,6 +222,7 @@ export const recordUngrantedPayment = async (
     reference: string | null;
     transactionId: string | null;
     tenantId: string;
+    eventId?: string;
     relatedType: string;
     relatedId: string;
     amountCents: number;
@@ -230,7 +231,8 @@ export const recordUngrantedPayment = async (
     // Why it could not be granted, for the super admin.
     reason: string;
     // Replaces the generic alert's wording (still one alert, after commit).
-    alert?: PaymentAlertOverride;
+    // 'queued': the caller has put its alert in a queue instead.
+    alert?: PaymentAlertOverride | 'queued';
   }
 ): Promise<void> => {
   await paymentLedgerRepository.create(
@@ -239,7 +241,7 @@ export const recordUngrantedPayment = async (
       amountCents: input.amountCents,
       currency: input.currency,
       tenantId: input.tenantId,
-      eventId: null,
+      eventId: input.eventId ?? null,
       paystackReference: input.reference,
       paystackTransactionId: input.transactionId,
       relatedType: input.relatedType,
@@ -265,7 +267,7 @@ export const recordUngrantedPayment = async (
       paystackReference: input.reference,
       paystackTransactionId: input.transactionId,
       tenantId: input.tenantId,
-      eventId: null,
+      eventId: input.eventId ?? null,
       expectedAmountCents: input.amountCents,
       actualAmountCents: input.amountCents,
       currency: input.currency,
@@ -273,8 +275,10 @@ export const recordUngrantedPayment = async (
     },
     ctx.tx
   );
+  if (input.alert === 'queued') return;
+  const { alert } = input;
   ctx.after(async () => {
-    await paymentAlertService.send(input.alert ? { kind: 'REFUND', ...input.alert } : {
+    await paymentAlertService.send(alert ? { kind: 'REFUND', ...alert } : {
       kind: 'REFUND',
       subject: `A ${PRODUCT_LABEL[input.product]} was paid for but could not be granted`,
       lines: [

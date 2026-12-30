@@ -566,8 +566,8 @@ describe('admin emails: ADMIN_EMAIL, with ADMIN_CC_EMAILS in CC', () => {
         'modules/custom-plan-invoice/custom-plan-invoice-email.util.ts',
         'modules/fulfilment-request/fulfilment-request-email.util.ts',
         'modules/payment-account/payment-account-emails.ts',
+        // Ticket sales' refund alert is built here too (EG-80).
         'modules/payment-alert/payment-alert.service.ts',
-        'modules/ticket-order/ticket-order-emails.ts',
         'server.ts',
       ].sort()
     );

@@ -43,9 +43,14 @@ From the repo's root. Each run starts from a freshly seeded database.
   When the event page is what breaks, it shows what breaks next.
 - `--env PAST_FIRST_BREAK=1` (a) carries on until half the requests fail, to
   see what breaks after the first thing does.
+- `--env NEVER_RETURNS=1` (a, b): buyers pay and close the tab, so only a
+  webhook or the backend's own check with Paystack can give them their tickets.
+- `EMAILS=wait` before the command waits for the email queue to empty.
 - The fakes are changed with ordinary environment variables before the
   command: `PAY_MIN_MS`, `PAY_MAX_MS`, `WEBHOOK_DELAY_MS`, `WEBHOOK_RETRY_MS`,
-  `PAYMENT_FAILURE_RATE` (0.03), `RESEND_PER_SECOND` (10, Resend's limit for a
+  `WEBHOOK_TRIES` (6), `PAYMENT_FAILURE_RATE` (0.03, cards declined),
+  `WEBHOOK_LOST_RATE` (0, webhooks never sent), `VERIFY_FAILURE_RATE` (0,
+  verifies answered 503), `RESEND_PER_SECOND` (10, Resend's limit for a
   team), `FIREBASE_LOOKUP_MS` (50). `PG_MAJOR` changes Postgres's version
   (17; run `down` first).
 
@@ -66,7 +71,8 @@ is committed.
   small database.
 - **Checks** compare the database with itself and with what the fake Paystack
   was paid. Everything named `...Wrong`, `...Twice`, `...Over...` or
-  `paidButNotConfirmed` should be 0 (or, for `highestSoldPlusHeldOverStock`,
+  `paidButNotConfirmed` (paid, with neither tickets nor a refund asked for)
+  should be 0 (or, for `highestSoldPlusHeldOverStock`,
   not above 0).
 
 ## What is different from production

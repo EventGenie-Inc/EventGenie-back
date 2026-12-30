@@ -24,7 +24,7 @@ import {
 } from './invite-message.util.js';
 import { invitationDesignRepository } from '../invitation-design/invitation-design.repository.js';
 import { usableCardFile } from '../invitation-design/design-card-image.util.js';
-import { userRepository } from '../user/user.repository.js';
+import { organiserEmailOf } from '../user/organiser-email.util.js';
 import {
   REMINDER_COOLDOWN_HOURS,
   REMINDER_COOLDOWN_MS,
@@ -268,10 +268,8 @@ export interface DispatchContext {
 //      (EMAIL_FALLBACK_REPLY_TO);
 //   4. else no Reply-To at all (config missing), logged.
 export const resolveReplyTo = async (event: { tenantId: string; createdByUserId: string }): Promise<string | null> => {
-  const creator = await userRepository.findById(event.createdByUserId);
-  if (creator?.isActive && !creator.isArchived) return creator.email;
-  const admin = await userRepository.findFirstActiveTenantAdmin(event.tenantId);
-  if (admin) return admin.email;
+  const organiser = await organiserEmailOf(event);
+  if (organiser) return organiser;
   const fallback = process.env.EMAIL_FALLBACK_REPLY_TO?.trim();
   if (fallback) return fallback;
   console.error(`[invites] no Reply-To for event tenant ${event.tenantId}: EMAIL_FALLBACK_REPLY_TO is not set`);

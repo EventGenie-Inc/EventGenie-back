@@ -15,7 +15,8 @@ import { checkout, orderStatus, pay, latestReference, referencesOf, sellingEvent
 //  confirm an order once, in one transaction: amounts, currency, subaccount
 //  and split checked against the snapshot; tickets issued one per unit; the
 //  ledger with Paystack's actual fee. A late success after the hold ran out
-//  is still honoured (an oversell flagged); a second success is a
+//  is still honoured while there is stock (EG-80; none left:
+//  eg-80-paid-without-tickets.test.ts); a second success is a
 //  PAYMENT_DUPLICATE; a retry keeps every earlier reference.
 // ─────────────────────────────────────────
 
@@ -114,23 +115,16 @@ describe('a payment that doesn\'t match its order', () => {
 });
 
 describe('late, twice, and retried', () => {
-  it('a success after the hold expired still issues tickets, and flags an oversell to the organisation and the super admin', async () => {
+  it('a success after the hold was given back still issues tickets while there is stock', async () => {
     const s = await sellingEvent({ saturdayQuantity: 1 });
     const late = await checkout(s, [{ ticketTypeId: s.saturday, quantity: 1 }]);
     await ticketOrderWorker.runOnce({ now: new Date(Date.now() + 31 * 60_000), eventIds: [s.ev.eventId] });
     expect((await orderOf(late.body.data.orderId)).status).toBe('EXPIRED');
-    // Someone else buys the last one meanwhile.
-    await buyAndPay(s, [{ ticketTypeId: s.saturday, quantity: 1 }]);
-    clearSentEmails();
-
     await pay(await latestReference(late.body.data.orderId));
     const order = await orderOf(late.body.data.orderId);
-    expect(order).toMatchObject({ status: 'PAID', oversold: true });
+    expect(order).toMatchObject({ status: 'PAID', oversold: false });
     expect(order.tickets).toHaveLength(1);
-    expect((await prisma.ticket.findUniqueOrThrow({ where: { id: s.saturday } })).soldCount).toBe(2);
-    const subjects = sentEmails().map((e) => [e.to, e.subject]);
-    expect(subjects).toContainEqual([s.org.admin.email, expect.stringMatching(/More tickets sold than available/)]);
-    expect(subjects).toContainEqual(['admin@e-velope.co.za', expect.stringMatching(/More tickets sold than available/)]);
+    expect(await prisma.ticket.findUniqueOrThrow({ where: { id: s.saturday } })).toMatchObject({ soldCount: 1, heldCount: 0 });
   }, 60000);
 
   it('a second success on the order: PAYMENT_DUPLICATE for the super admin, no extra tickets', async () => {
@@ -306,7 +300,8 @@ describe("the buyer's email and PDF", () => {
     mockResendSend.mockResolvedValueOnce({ data: null, error: { message: 'down', name: 'application_error', statusCode: 500 } });
     const { orderId } = await buyAndPay(s, [{ ticketTypeId: s.general, quantity: 1 }]);
     expect((await orderOf(orderId)).confirmationEmailSentAt).toBeNull();
-    expect(await ticketOrderWorker.runOnce({ eventIds: [s.ev.eventId] })).toMatchObject({ emailed: 1 });
+    const later = new Date(Date.now() + 60_000);
+    expect(await ticketOrderWorker.runOnce({ now: later, eventIds: [s.ev.eventId] })).toMatchObject({ emailed: 1 });
     expect((await orderOf(orderId)).confirmationEmailSentAt).not.toBeNull();
     expect(await ticketOrderWorker.runOnce({ eventIds: [s.ev.eventId] })).toMatchObject({ emailed: 0 });
   }, 60000);

@@ -7,7 +7,7 @@ import { view } from '../public-events/helpers.js';
 import { acceptedGuest } from '../event-day/day-capacity-fixtures.js';
 import { rsvpService } from '../../src/modules/rsvp/rsvp.service.js';
 import { ticketOrderWorker } from '../../src/modules/ticket-order/ticket-order.worker.js';
-import { ticketOrderRepository } from '../../src/modules/ticket-order/ticket-order.repository.js';
+import { ticketStockRepository } from '../../src/modules/ticket-order/ticket-stock.repository.js';
 import { dayFullMessage } from '../../src/modules/ticket/ticket-day-capacity.util.js';
 import { cleanupTicketSalesFixtures, createType, ticketsUrl } from './helpers.js';
 import { buyAndPay, checkout, latestReference, pay, sellingEvent, sendWebhook, prisma, type Selling } from './orders-helpers.js';
@@ -17,9 +17,10 @@ import { buyAndPay, checkout, latestReference, pay, sellingEvent, sendWebhook, p
 //
 //  Ticket sales stop when a day is full: sold + held + attending guests +
 //  this order's tickets admitting the day must fit its capacity (409
-//  TICKET_ORDER_DAY_FULL), checked under a lock on the days. Guests are
-//  never refused, only warned about. A late payment is honoured and flagged
-//  oversold. Organisers see sold tickets in attendingCount and the
+//  TICKET_ORDER_DAY_FULL), kept by one conditional update per day (EG-80).
+//  Guests are never refused, only warned about. A payment arriving after its
+//  hold was given back takes a place only if one is left, else it is flagged
+//  for a refund. Organisers see sold tickets in attendingCount and the
 //  warnings (never holds); the public sees only each type's availability.
 //
 //  The fixture (sellingEvent): Day 1 (2027-03-01) and Day 2 (2027-03-02),
@@ -108,14 +109,14 @@ describe('checkout counts every ticket admitting the day', () => {
   it('buyers racing for a day’s last place, on different types: exactly one hold', async () => {
     const s = await sellingEvent();
     await setCapacity(s, DAY2, 1);
-    // Widen the race: each type hold (after the days are locked, before they
-    // are counted) takes a second, so the two checkouts' transactions
-    // overlap. Of different types, nothing but the day lock orders them.
-    const realHold = ticketOrderRepository.hold;
-    vi.spyOn(ticketOrderRepository, 'hold').mockImplementation(async (tx, id, quantity) => {
-      const held = await realHold(tx, id, quantity);
+    // Widen the race: each checkout sits on its hold for a second before it
+    // commits, so the two transactions overlap. Of different types, nothing
+    // but the day's own row decides between them.
+    const realHold = ticketStockRepository.hold;
+    vi.spyOn(ticketStockRepository, 'hold').mockImplementation(async (...args) => {
+      const short = await realHold(...args);
       await new Promise((resolve) => setTimeout(resolve, 1000));
-      return held;
+      return short;
     });
     const results = await Promise.all([s.general, s.saturday].map((t) => checkout(s, [{ ticketTypeId: t, quantity: 1 }])));
     expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
@@ -191,31 +192,30 @@ describe('guests and late payments', () => {
     ]);
   });
 
-  it('a payment after its hold was given back is honoured past the day’s capacity, and flagged oversold', async () => {
+  it('a payment after its hold was given back, the day full meanwhile: no ticket past the capacity, a refund due (EG-80)', async () => {
     const s = await sellingEvent();
     await setCapacity(s, DAY2, 1);
     const late = await buy(s, s.general, 1);
     await ticketOrderWorker.runOnce({ now: new Date(Date.now() + 31 * 60_000), eventIds: [s.ev.eventId] });
     await buyAndPay(s, [{ ticketTypeId: s.saturday, quantity: 1 }]); // the day's place, meanwhile
-    clearSentEmails();
 
     await pay(await latestReference(late.orderId!));
     const order = await prisma.ticketOrder.findUniqueOrThrow({ where: { id: late.orderId! }, include: { tickets: true } });
-    expect(order).toMatchObject({ status: 'PAID', oversold: true });
-    expect(order.tickets).toHaveLength(1);
-    expect(await attendingCounts(s)).toEqual({ 'Day 1': 1, 'Day 2': 2 });
-    const email = sentEmails().find((e) => e.to === s.org.admin.email && /More tickets sold than available/.test(e.subject));
-    expect(email?.text).toContain('More people now have places on Day 2 than the venue holds.');
+    expect(order).toMatchObject({ status: 'UNDER_REVIEW', reviewReason: 'SOLD_OUT' });
+    expect(order.tickets).toHaveLength(0);
+    expect(await attendingCounts(s)).toEqual({ 'Day 1': 0, 'Day 2': 1 });
+    // What the type and the other day had taken for it is put back.
+    expect(await prisma.ticket.findUniqueOrThrow({ where: { id: s.general } })).toMatchObject({ soldCount: 0, heldCount: 0 });
   });
 
-  it('a payment after its hold expired (not yet given back) is flagged too: the expired hold never counted', async () => {
+  it('a hold past its 30 minutes keeps its place until Paystack has said it was not paid (EG-80)', async () => {
     const s = await sellingEvent();
     await setCapacity(s, DAY2, 1);
     const late = await buy(s, s.general, 1);
     await prisma.ticketOrder.update({ where: { id: late.orderId! }, data: { holdExpiresAt: new Date(Date.now() - 60_000) } });
-    await buyAndPay(s, [{ ticketTypeId: s.saturday, quantity: 1 }]); // the expired hold doesn't count
+    expect(await buy(s, s.saturday, 1)).toMatchObject({ status: 409, code: 'TICKET_ORDER_DAY_FULL' });
     await pay(await latestReference(late.orderId!));
-    expect(await prisma.ticketOrder.findUniqueOrThrow({ where: { id: late.orderId! } })).toMatchObject({ status: 'PAID', oversold: true });
+    expect(await prisma.ticketOrder.findUniqueOrThrow({ where: { id: late.orderId! } })).toMatchObject({ status: 'PAID', oversold: false });
   });
 
   it('a payment from a standing hold is never flagged for the day', async () => {

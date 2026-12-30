@@ -968,6 +968,7 @@ model EventDay {
   event          Event            @relation(fields: [eventId], references: [id])
   inviteEventDay InviteEventDay[]
   attendances    Attendance[]
+  ticketCount    EventDayTicketCount?
   checkIns       CheckIn[]
   checkInPasses  CheckInPass[]
   programItems   ProgramItem[]
@@ -1116,6 +1117,8 @@ model Invite {
   documents       GuestDocument[]
 
   @@index([eventId])
+  // A guest's invites: read by every ticket payment and guest page (EG-80).
+  @@index([guestId])
 }
 
 // ─────────────────────────────────────────
@@ -4157,7 +4160,9 @@ model TicketOrder {
   eventId               String
   tenantId              String
   status                TicketOrderStatus @default(PENDING)
-  // Why it is UNDER_REVIEW: PAYMENT_MISMATCH or DISPUTE.
+  // Why it is UNDER_REVIEW: PAYMENT_MISMATCH, DISPUTE, or SOLD_OUT (EG-80:
+  // paid after its hold was given back, its tickets gone meanwhile: no
+  // tickets, to be refunded).
   reviewReason          String?
   buyerName             String
   buyerEmail            String
@@ -4200,19 +4205,30 @@ model TicketOrder {
   termsVersion          String
   // The stock this order holds lapses at holdExpiresAt; holdReleasedAt is
   // set once it has been given back (expired, failed, or turned into sales).
+  // Until then the stock stays held, past holdExpiresAt too: a hold is only
+  // given back once Paystack has said the order wasn't paid (EG-80).
   holdExpiresAt         DateTime
   holdReleasedAt        DateTime?
+  // When this unpaid order is next checked with Paystack (EG-80,
+  // ticket-payment-sweep.service.ts): null once it is settled, or a few
+  // days after its last attempt. A claim moves it forward as a lease.
+  paymentCheckDueAt     DateTime?
+  paymentCheckCount     Int               @default(0)
   paidAt                DateTime?
   paidReference         String?
   paystackTransactionId String?
   // Paystack's actual fee for the paid payment, when the event gives it.
   actualFeeCents        Int?
-  // Paid after its hold lapsed, when the type had sold out meanwhile.
+  // Paid after its hold lapsed, when the type had sold out meanwhile, and
+  // sold anyway. Only on orders from before EG-80: such an order is now
+  // refunded instead (reviewReason SOLD_OUT), so nothing sets this.
   oversold              Boolean           @default(false)
   // Chargeback: OPEN, WON or LOST.
   disputeStatus         String?
   confirmationEmailClaimedAt DateTime?
   confirmationEmailSentAt    DateTime?
+  // The tickets' PDF has been built once and can be downloaded (EG-80).
+  ticketsPdfReadyAt          DateTime?
   // The buyer as a guest of the event (Ticket 9, Round A): set when the
   // payment is confirmed, never before. The live guest with the buyer's
   // email, or one created for them (Guest.source TICKET_PURCHASE). Null on
@@ -4236,12 +4252,66 @@ model TicketOrder {
   payments      TicketOrderPayment[]
   tickets       IssuedTicket[]
   refundRecords TicketRefundRecord[]
+  jobs          TicketOrderJob[]
 
   @@unique([eventId, idempotencyKey])
   @@index([guestId])
   @@index([eventId, status])
   @@index([requestFingerprint, status])
   @@index([status, holdExpiresAt])
+  @@index([paymentCheckDueAt])
+}
+
+enum TicketOrderJobKind {
+  // The buyer's tickets: the PDF built, then the confirmation email.
+  CONFIRMATION_EMAIL
+  // Paid, but its tickets were gone. To e-velope's admins; to the buyer; and
+  // to each Tenant Admin, whose refund it is to pay.
+  SOLD_OUT_REFUND_ALERT
+  SOLD_OUT_BUYER
+  SOLD_OUT_ORGANISER
+}
+
+// What a confirmed payment leaves for the background (EG-80,
+// ticket-order-job.worker.ts), written in the confirmation's own
+// transaction: one of each kind per order (and per recipient), however often
+// a payment is confirmed.
+model TicketOrderJob {
+  id            String              @id @default(cuid())
+  orderId       String
+  eventId       String
+  kind          TicketOrderJobKind
+  // SOLD_OUT_ORGANISER: the Tenant Admin it goes to, by id, so one failing
+  // is retried without the others hearing twice. "" on the other kinds.
+  recipientUserId String            @default("")
+  status        EmailSendItemStatus @default(QUEUED)
+  attempts      Int                 @default(0)
+  nextAttemptAt DateTime            @default(now())
+  // While SENDING: a worker holds it until then.
+  leaseUntil    DateTime?
+  lastError     String?
+  createdAt     DateTime            @default(now())
+  finishedAt    DateTime?
+
+  order TicketOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@unique([orderId, kind, recipientUserId])
+  @@index([status, nextAttemptAt])
+}
+
+// How many tickets each day with a capacity has sold and held (EG-80,
+// ticket-stock.repository.ts): what a checkout's one conditional UPDATE
+// checks, instead of counting under a lock on the day. A row is made the
+// first time a checkout needs one, from the real count; a day with no row
+// is simply not counted yet. Its own table, so no event or day response
+// can carry it, and so an update never touches the EventDay row.
+model EventDayTicketCount {
+  eventDayId String   @id
+  soldCount  Int      @default(0)
+  heldCount  Int      @default(0)
+  countedAt  DateTime @default(now())
+
+  eventDay EventDay @relation(fields: [eventDayId], references: [id], onDelete: Cascade)
 }
 
 // One ticket type in an order, as it was at checkout.

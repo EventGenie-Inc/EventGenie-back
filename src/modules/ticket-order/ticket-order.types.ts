@@ -44,6 +44,10 @@ export const TICKET_ORDER_CODES = {
   ORDER_NOT_FOUND: 'TICKET_ORDER_NOT_FOUND',
   RETRY_NOT_ALLOWED: 'TICKET_ORDER_RETRY_NOT_ALLOWED',
   IN_PROGRESS: 'TICKET_ORDER_IN_PROGRESS',
+  // EG-80: the PDF isn't built yet (try again in a few seconds), or the
+  // order has no valid ticket to put in one.
+  PDF_PREPARING: 'TICKET_ORDER_PDF_PREPARING',
+  NO_VALID_TICKETS: 'TICKET_ORDER_NO_VALID_TICKETS',
   // Ticket 9, Round B: the super admin paused the organisation's sales
   // (ticketing-control.service.ts). The buyer's words are the pause's.
   SALES_SUSPENDED: 'TICKET_ORDER_SALES_SUSPENDED',
@@ -145,7 +149,15 @@ export interface OrderView {
   holdExpiresAt: Date | null;
   // PAID (and a chargeback still open): the tickets. Otherwise [].
   tickets: OrderTicketView[];
+  // EG-80. PREPARING ("Preparing your tickets…"): ask again in a few
+  // seconds. READY: POST /tickets-pdf downloads them. Null: no valid ticket.
+  ticketsPdf: TicketsPdfState;
+  // EG-80. Paid after its hold had run out, its tickets sold out meanwhile:
+  // no tickets, a refund due (e-velope's team has been told).
+  refundDue: boolean;
 }
+
+export type TicketsPdfState = 'PREPARING' | 'READY' | null;
 
 export interface CheckoutResult extends OrderView {
   // Keep it: it opens this order (POST /status), in the body or a fragment,

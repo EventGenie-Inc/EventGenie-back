@@ -123,7 +123,7 @@ export const buildPublicTicketSales = async (
   });
   const counts = await ticketSalesCounts(rows.map((r) => r.id));
   const liveDayIds = event.eventDays.map((d) => d.id);
-  const placesLeft = await placesLeftByDay(liveDayIds, prisma, now);
+  const placesLeft = await placesLeftByDay(liveDayIds);
   const eventEnds = lastDayEndsAt(event.eventDays);
   const feeConfig = getTicketFeeConfig(await resolveEventTicketCommissionBps(event, now));
 

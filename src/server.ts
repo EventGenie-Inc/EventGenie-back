@@ -22,6 +22,7 @@ import { logAdminEmailConfig } from './shared/messaging/admin-recipients.util.js
 import { startPaymentMaintenance } from './modules/payment-reconciliation/payment-maintenance.service.js';
 import { startPayoutAccountWorker } from './modules/payment-account/payment-account.worker.js';
 import { startAnalytics } from './modules/analytics/analytics-buffer.js';
+import { createHttpServer, LISTEN_BACKLOG } from './http-server.js';
 import { closeDown } from './shutdown.js';
 import { startTicketOrderWorker } from './modules/ticket-order/ticket-order.worker.js';
 
@@ -69,7 +70,7 @@ const start = async (): Promise<void> => {
     await prisma.$connect();
     console.log('✔  Database connected');
 
-    app.listen(PORT, () => {
+    createHttpServer(app).listen({ port: PORT, backlog: LISTEN_BACKLOG }, () => {
       console.log(`✔  Server running on port ${PORT}`);
       console.log(`✔  Environment: ${process.env.NODE_ENV ?? 'development'}`);
       console.log(`✔  Health check: http://localhost:${PORT}/health`);
