@@ -1236,6 +1236,21 @@ export const ticketOrderTokenLimiter = rateLimit({
   message: { status: 'error', message: 'Too many requests for this order. Please wait a few minutes and try again.', code: 'TICKET_ORDER_RATE_LIMITED' },
 });
 
+// A tickets PDF is built for each download (some 35 ms of work a ticket), so
+// far fewer than views: per order link, or per guest page (EG-80).
+export const TICKETS_PDF_PER_TOKEN_PER_5_MIN = 10;
+export const ticketsPdfLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: TICKETS_PDF_PER_TOKEN_PER_5_MIN,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const token = typeof req.body === 'object' && req.body !== null ? (req.body as Record<string, unknown>)['token'] : undefined;
+    return typeof token === 'string' && token ? `tickets-pdf:${hashToken(token)}` : `tickets-pdf-ip:${ipKeyGenerator(req.ip ?? 'unknown')}`;
+  },
+  message: { status: 'error', message: 'Too many downloads of these tickets. Please wait a few minutes and try again.', code: 'TICKET_ORDER_RATE_LIMITED' },
+});
+
 export const ticketOrderIpLimiter = rateLimit({
   windowMs: 5 * 60 * 1000,
   max: 100,

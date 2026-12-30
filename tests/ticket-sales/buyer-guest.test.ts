@@ -9,7 +9,7 @@ import { pdfPagesOf } from '../helpers/pdf.js';
 import { buildPassPayload } from '../../src/modules/check-in-pass/check-in-pass-token.util.js';
 import { guestRepository } from '../../src/modules/guest/guest.repository.js';
 import { rsvpService } from '../../src/modules/rsvp/rsvp.service.js';
-import { ticketOrderRepository } from '../../src/modules/ticket-order/ticket-order.repository.js';
+import { ticketStockRepository } from '../../src/modules/ticket-order/ticket-stock.repository.js';
 import { ticketOrderWorker } from '../../src/modules/ticket-order/ticket-order.worker.js';
 import { MAX_GUESTS_PER_EVENT } from '../../src/modules/guest/guest-ceiling.util.js';
 import { cleanupTicketSalesFixtures, createOrg, createTicketedEvent, createType, givePayoutAccount, setSales, updateType, VALID_TYPE } from './helpers.js';
@@ -440,7 +440,8 @@ describe('a ticket type on sale with no quantity is never sold (D7)', () => {
     expect(bought.body.code).toBe('TICKET_ORDER_TYPE_UNAVAILABLE');
     expect((await prisma.ticket.findUniqueOrThrow({ where: { id: second.body.data.id } })).heldCount).toBe(0);
     // The hold itself refuses it too (a retry holds again without the type checks).
-    expect(await prisma.$transaction((tx) => ticketOrderRepository.hold(tx, second.body.data.id, 1))).toBe(false);
+    const line = { ticketTypeId: second.body.data.id as string, quantity: 1, admitsAllDays: true, admittedDayIds: [] };
+    expect(await prisma.$transaction((tx) => ticketStockRepository.hold(tx, ev.eventId, [line]))).toEqual({ ticketTypeId: line.ticketTypeId });
 
     // Paused, it can't resume while that type is on sale; hidden, it can.
     expect((await setSales(org.admin, ev.eventId, { paused: true })).status).toBe(200);

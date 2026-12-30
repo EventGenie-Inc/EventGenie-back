@@ -3,11 +3,12 @@ import { type GuestSource, type Prisma, type TicketOrderStatus } from '@prisma/c
 import prisma from '../../shared/prisma/prisma.client.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { normalizeEmail } from '../../shared/utils/email.util.js';
+import { lockPaymentScope } from '../../shared/payments/pending-checkout.util.js';
 import { eventPublicRepository } from '../event-public/event-public.repository.js';
 import { CONFIRMED_ORDER, HOLDS_VALID_TICKET } from './buyer-guest-where.util.js';
 import { orderInclude } from './ticket-order.repository.js';
-import { orderHasTickets, toTicketViews, type EventForView } from './ticket-order-view.js';
-import { type OrderTicketView } from './ticket-order.types.js';
+import { orderHasTickets, ticketsPdfStateOf, toTicketViews, type EventForView } from './ticket-order-view.js';
+import { type OrderTicketView, type TicketsPdfState } from './ticket-order.types.js';
 
 // ─────────────────────────────────────────
 //  THE TICKET BUYER AS A GUEST (Ticket 9, Round A;
@@ -61,11 +62,13 @@ export const splitBuyerName = (name: string): { firstName: string; surname: stri
 export const ticketDaysByGuest = async (eventId: string, guestIds: string[] | null, db: Db = prisma): Promise<Map<string, string[]>> => {
   const result = new Map<string, string[]>();
   if (guestIds !== null && guestIds.length === 0) return result;
+  // Named guests: their orders first, then those orders' tickets. In one query
+  // Postgres could read every ticket of the event instead, for each payment.
+  const theirs = guestIds && (await db.ticketOrder.findMany({ where: { AND: [CONFIRMED_ORDER, { eventId, guestId: { in: guestIds } }] }, select: { id: true } })).map((o) => o.id);
   const tickets = await db.issuedTicket.findMany({
     where: {
-      eventId,
       status: 'VALID',
-      order: { AND: [CONFIRMED_ORDER, guestIds === null ? { guestId: { not: null } } : { guestId: { in: guestIds } }] },
+      ...(theirs ? { orderId: { in: theirs } } : { eventId, order: { AND: [CONFIRMED_ORDER, { guestId: { not: null } }] } }),
     },
     select: { orderItemId: true, order: { select: { guestId: true } } },
   });
@@ -193,31 +196,52 @@ export interface GuestTicketsPortal {
     // cancelled, refunded or charged back, and `message` says so.
     status: 'VALID' | 'CANCELLED';
     message: string | null;
-    orders: { orderId: string; status: TicketOrderStatus; paidAt: Date | null; tickets: OrderTicketView[] }[];
+    orders: { orderId: string; status: TicketOrderStatus; paidAt: Date | null; ticketsPdf: TicketsPdfState; tickets: OrderTicketView[] }[];
   } | null;
 }
 
+// The buyer's guest found by lockBuyer, if they have one already.
+export type LockedBuyer = Awaited<ReturnType<typeof eventPublicRepository.findGuestByEmail>>;
+
+// The guest's row for the rest of the transaction, before their invite or
+// any stock (the lock order in ticket-stock.repository.ts).
+const lockGuest = async (tx: Tx, guestId: string): Promise<void> => {
+  await tx.$queryRaw`SELECT "id" FROM "Guest" WHERE "id" = ${guestId} FOR NO KEY UPDATE`;
+};
+
 export const buyerGuestService = {
   syncWithinTransaction,
+  lockGuest,
+
+  // One confirmation at a time per event and email, so two orders by the
+  // same buyer find or create one guest between them; other buyers' go on
+  // side by side (EG-80; they used to queue for the event's row, and
+  // deadlock over it). The event's row is only shared: that still keeps out
+  // an organiser adding guests or a registration, which take it whole.
+  lockBuyer: async (tx: Tx, order: { eventId: string; buyerEmail: string; guestId: string | null }): Promise<LockedBuyer> => {
+    await tx.$queryRaw`SELECT "id" FROM "Event" WHERE "id" = ${order.eventId} FOR KEY SHARE`;
+    const email = normalizeEmail(order.buyerEmail);
+    await lockPaymentScope(tx, `ticket-buyer:${order.eventId}:${email}`);
+    const existing = await eventPublicRepository.findGuestByEmail(order.eventId, email, tx);
+    const guestId = order.guestId ?? existing?.id;
+    if (guestId) await lockGuest(tx, guestId);
+    return existing;
+  },
 
   // The buyer of an order just confirmed (PAID), as a guest: found by email
   // or created, the order linked to them, and their invite brought in step.
-  // Under the event's row lock, the one organiser adds and registrations
-  // take (guestRepository, event-public.repository.ts), so two orders by the
-  // same buyer confirming together find or create one guest between them.
+  // `existing`: what lockBuyer found, earlier in the same transaction.
   // Returns the guest's id.
   linkWithinTransaction: async (
     tx: Tx,
     order: { id: string; eventId: string; buyerName: string; buyerEmail: string; buyerPhone: string | null; guestId: string | null },
+    existing: LockedBuyer,
     now: Date = new Date()
   ): Promise<string> => {
     if (order.guestId) {
       await syncWithinTransaction(tx, order.guestId);
       return order.guestId;
     }
-    await eventPublicRepository.lockEvent(tx, order.eventId);
-    const email = normalizeEmail(order.buyerEmail);
-    const existing = await eventPublicRepository.findGuestByEmail(order.eventId, email, tx);
     let guestId: string;
     if (existing) {
       guestId = existing.id;
@@ -247,7 +271,7 @@ export const buyerGuestService = {
         });
       }
     } else {
-      guestId = await createBuyerGuest(tx, order, email, now);
+      guestId = await createBuyerGuest(tx, order, normalizeEmail(order.buyerEmail), now);
     }
     await tx.ticketOrder.update({ where: { id: order.id }, data: { guestId } });
     await syncWithinTransaction(tx, guestId);
@@ -287,7 +311,7 @@ export const buyerGuestService = {
       tickets: {
         status: holds ? 'VALID' : 'CANCELLED',
         message: holds ? null : TICKETS_CANCELLED_MESSAGE,
-        orders: orders.map((o) => ({ orderId: o.id, status: o.status, paidAt: o.paidAt, tickets: toTicketViews(o, { eventDays }) })),
+        orders: orders.map((o) => ({ orderId: o.id, status: o.status, paidAt: o.paidAt, ticketsPdf: ticketsPdfStateOf(o), tickets: toTicketViews(o, { eventDays }) })),
       },
     };
   },

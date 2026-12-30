@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import request from 'supertest';
 import app from '../../src/app.js';
+import { ticketOrderJobWorker } from '../../src/modules/ticket-order/ticket-order-job.worker.js';
 import { fakePaystack } from '../helpers/fake-paystack.js';
 import { sendWebhook } from '../helpers/paystack-webhook.js';
 import { createOrg, createTicketedEvent, createType, givePayoutAccount, setSales, prisma, type Org, type TicketedEvent } from './helpers.js';
@@ -65,10 +66,22 @@ export const referencesOf = async (orderId: string): Promise<string[]> =>
 export const latestReference = async (orderId: string): Promise<string> => (await referencesOf(orderId)).at(-1)!;
 
 // The payer completes Paystack's checkout; the signed webhook arrives.
-export const pay = async (reference: string, overrides: Parameters<typeof fakePaystack.pay>[1] = {}) => {
+export const payOnly = async (reference: string, overrides: Parameters<typeof fakePaystack.pay>[1] = {}) => {
   const data = fakePaystack.pay(reference, overrides);
   const res = await sendWebhook('charge.success', data);
   if (res.status !== 200) throw new Error(`webhook answered ${res.status}`);
+  return data;
+};
+
+// What the background queue does next (EG-80): the PDF, the email.
+export const runQueue = async (reference: string) => {
+  const { order } = await prisma.ticketOrderPayment.findUniqueOrThrow({ where: { reference }, select: { order: { select: { eventId: true } } } });
+  return ticketOrderJobWorker.runOnce({ eventIds: [order.eventId] });
+};
+
+export const pay = async (reference: string, overrides: Parameters<typeof fakePaystack.pay>[1] = {}) => {
+  const data = await payOnly(reference, overrides);
+  await runQueue(reference);
   return data;
 };
 

@@ -175,7 +175,7 @@ describe('the error list', () => {
       link: 'https://test-org.sentry.io/issues/2/',
     });
     expect(res.body.data.issues[1].project).toBe('frontend');
-    expect(Object.keys(res.body.data.health).sort()).toEqual(['commit', 'database', 'environment', 'startedAt', 'uptimeSeconds']);
+    expect(Object.keys(res.body.data.health).sort()).toEqual(['commit', 'database', 'environment', 'startedAt', 'ticketSales', 'uptimeSeconds']);
 
     // Asked Sentry once per project, with the token, for unresolved issues.
     expect(fetchMock).toHaveBeenCalledTimes(2);

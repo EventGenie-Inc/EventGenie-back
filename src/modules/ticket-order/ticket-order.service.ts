@@ -14,7 +14,7 @@ import { normalizePhoneToE164, resolvePhoneCountry } from '../guest/guest-valida
 import { eventRepository } from '../event/event.repository.js';
 import { resolveEffectiveStatus } from '../event/event-status.util.js';
 import { lastDayEndsAt } from '../ticket/ticket-validation.util.js';
-import { assertOrderDaysHaveRoom, lockOrderDays, type AdmittingLine } from '../ticket/ticket-day-capacity.util.js';
+import { assertStock, cappedDaysOf } from '../ticket/ticket-day-capacity.util.js';
 import { paymentAccountRepository } from '../payment-account/payment-account.repository.js';
 import { paymentLedgerService } from '../payment-ledger/payment-ledger.service.js';
 import { coversFees, priceTicketOrder } from '../ticket-sales/ticket-fee-calculator.js';
@@ -24,7 +24,10 @@ import { TERMS_VERSION } from '../terms/terms.service.js';
 import { buildOrderToken, verifyOrderToken } from '../check-in-pass/check-in-pass-token.util.js';
 import { PAYMENT_TRANSACTION_OPTIONS, withPaymentContext } from '../payment-webhook/payment-context.util.js';
 import { ticketOrderRepository, type OrderRow } from './ticket-order.repository.js';
-import { toOrderView, publicShareTokenOf, type EventForView } from './ticket-order-view.js';
+import { ticketStockRepository, type StockLine } from './ticket-stock.repository.js';
+import { firstPaymentCheckAt } from './ticket-payment-sweep.service.js';
+import { ticketsPdfFor } from './ticket-order-emails.js';
+import { ticketsPdfStateOf, toOrderView, publicShareTokenOf, type EventForView } from './ticket-order-view.js';
 import { ticketOrderConfirmService } from './ticket-order-confirm.service.js';
 import { ticketingControlsFor } from '../ticketing-control/ticketing-control.service.js';
 import { FEES_REFUNDABLE, checkoutNotice } from '../ticketing-terms/ticketing-terms.config.js';
@@ -56,19 +59,21 @@ import {
 //   2. Under an advisory lock per event and buyer: the same idempotency key,
 //      or the same buyer, event and items while still pending and held,
 //      gets the same checkout back, never a second hold or charge.
-//   3. Stock is held for 30 minutes, one conditional UPDATE per type
-//      (sold + held + quantity ≤ quantity): of two buyers racing for the
-//      last ticket, one gets it and one is refused. Then each day the
-//      order's tickets admit, if it has a capacity: sold + held + attending
-//      guests + this order's tickets admitting it must fit
-//      (ticket-day-capacity.util.ts: the days are locked before the holds
-//      and counted under that lock; 409 TICKET_ORDER_DAY_FULL).
+//   3. The stock is read, to refuse in words the buyer can use, without
+//      locking anything (assertStock): each type's own quantity, then each
+//      day the order's tickets admit, if it has a capacity (sold + held +
+//      attending guests + this order; 409 TICKET_ORDER_DAY_FULL).
 //   4. The order is written PENDING with everything snapshotted: items and
 //      unit prices, the commission rate of the event's plan now (Round A2:
 //      resolveEventPlan; stored as commissionBps and never re-read, so a
 //      later rate change never touches this order, its retries or a late
 //      confirmation), the fee calculator's breakdown for the whole order, the
-//      live payout subaccount, the Terms version.
+//      live payout subaccount, the Terms version. Then, last thing before
+//      the commit, its stock is held for 30 minutes by one conditional
+//      UPDATE per type and per day (ticket-stock.repository.ts): of two
+//      buyers racing for the last ticket, one gets it, and the other's
+//      transaction is rolled back and starts again at 2, to be refused by 3.
+//      So checkouts for one event run side by side (EG-80).
 //   5. Paystack is initialised: our reference, metadata { orderId, kind },
 //      split at source (subaccount, transaction_charge = e-velope's charge;
 //      bearer account, or subaccount when the organiser pays the fees:
@@ -85,6 +90,26 @@ import {
 // ─────────────────────────────────────────
 
 const HOLD_MS = ORDER_HOLD_MINUTES * 60_000;
+
+// The stock went to someone else between the look and the UPDATE.
+class StockTakenError extends Error {}
+const STOCK_ATTEMPTS = 5;
+
+// Runs a transaction that ends by holding stock, again if it was beaten to it.
+const holdingStock = async <T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> => {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await prisma.$transaction(work, PAYMENT_TRANSACTION_OPTIONS);
+    } catch (err) {
+      if (!(err instanceof StockTakenError)) throw err;
+      if (attempt === STOCK_ATTEMPTS) throw new HttpError(409, "There aren't enough tickets left for this order.", CODES.NOT_ENOUGH_LEFT, { remaining: 0 });
+    }
+  }
+};
+
+const holdStock = async (tx: Prisma.TransactionClient, eventId: string, lines: StockLine[], guestsByDay: Map<string, number>): Promise<void> => {
+  if ((await ticketStockRepository.hold(tx, eventId, lines, guestsByDay)) !== null) throw new StockTakenError();
+};
 const MAX_NAME_LENGTH = 100;
 
 // Channels whose Paystack fee is never above the local card fee the price
@@ -350,37 +375,32 @@ export const ticketOrderService = {
     const fingerprint = fingerprintOf(event.id, req.buyer.email, req.items);
     const reference = newReference();
     const liveDayIds = event.eventDays.map((d) => d.id);
-    const admitting: AdmittingLine[] = lines.map(({ item, type }) => ({
+    const stock: StockLine[] = lines.map(({ item, type }) => ({
+      ticketTypeId: type.id,
       admitsAllDays: type.admitsAllDays,
       admittedDayIds: type.admittedDays.map((d) => d.eventDayId),
       quantity: item.quantity,
     }));
 
-    const claim = await prisma.$transaction(async (tx) => {
+    const cappedDays = await cappedDaysOf(stock, liveDayIds);
+    await ticketStockRepository.ensureDayCounts(cappedDays.map((d) => d.id));
+
+    const claim = await holdingStock(async (tx) => {
       await lockPaymentScope(tx, `ticket-checkout:${event.id}:${crypto.createHash('sha256').update(req.buyer.email).digest('hex')}`);
       const byKey = await ticketOrderRepository.findByIdempotencyKey(event.id, req.idempotencyKey, tx);
       if (byKey) return { kind: 'existing' as const, order: byKey, viaKey: true };
       const byFingerprint = await ticketOrderRepository.findPendingByFingerprint(fingerprint, now, tx);
       if (byFingerprint) return { kind: 'existing' as const, order: byFingerprint, viaKey: false };
 
-      // The days first (every hold against a day takes this lock), then each
-      // type's own quantity, then the days' capacity under the lock.
-      const lockedDays = await lockOrderDays(tx, admitting, liveDayIds);
-      for (const { item, type } of lines) {
-        if (!(await ticketOrderRepository.hold(tx, type.id, item.quantity))) {
-          const left = await tx.ticket.findUnique({ where: { id: type.id }, select: { soldCount: true, heldCount: true, totalQuantity: true } });
-          const remaining = left?.totalQuantity === null || !left ? 0 : Math.max(0, left.totalQuantity - left.soldCount - left.heldCount);
-          throw new HttpError(
-            409,
-            remaining === 0
-              ? `'${type.name}' tickets are sold out.`
-              : `Only ${remaining} '${type.name}' ${remaining === 1 ? 'ticket is' : 'tickets are'} left.`,
-            CODES.NOT_ENOUGH_LEFT,
-            { ticketTypeId: type.id, remaining }
-          );
-        }
-      }
-      await assertOrderDaysHaveRoom(tx, lockedDays, admitting, liveDayIds, now);
+      const guestsByDay = await assertStock(tx, stock, cappedDays, liveDayIds, (ticketTypeId, remaining) => {
+        const { name } = types.find((t) => t.id === ticketTypeId)!;
+        return new HttpError(
+          409,
+          remaining === 0 ? `'${name}' tickets are sold out.` : `Only ${remaining} '${name}' ${remaining === 1 ? 'ticket is' : 'tickets are'} left.`,
+          CODES.NOT_ENOUGH_LEFT,
+          { ticketTypeId, remaining }
+        );
+      });
 
       const order = await tx.ticketOrder.create({
         data: {
@@ -408,6 +428,7 @@ export const ticketOrderService = {
           refundPolicyText: event.ticketRefundPolicy,
           policyRef: newPolicyRef(),
           holdExpiresAt: new Date(now.getTime() + HOLD_MS),
+          paymentCheckDueAt: firstPaymentCheckAt(now),
           items: {
             create: lines.map(({ item, type }) => ({
               ticketTypeId: type.id,
@@ -436,8 +457,9 @@ export const ticketOrderService = {
         },
         tx
       );
+      await holdStock(tx, event.id, stock, guestsByDay);
       return { kind: 'new' as const, order: order as OrderRow };
-    }, PAYMENT_TRANSACTION_OPTIONS);
+    });
 
     if (claim.kind === 'existing') {
       const { order, viaKey } = claim;
@@ -517,6 +539,8 @@ export const ticketOrderService = {
   // callback page, once the payer is back), a PENDING or FAILED order is
   // verified with Paystack: success confirms it (the same path as the
   // webhook), failed or abandoned records the failure. Never "paid" otherwise.
+  // No answer from Paystack changes nothing (until EG-80, a 503 saying nothing
+  // was charged).
   status: async (token: unknown, refresh: unknown): Promise<OrderView> => {
     const order = await findByToken(token);
     if (refresh === true && (order.status === 'PENDING' || order.status === 'FAILED' || order.status === 'EXPIRED')) {
@@ -527,7 +551,12 @@ export const ticketOrderService = {
           verified = await paystackClient.verifyTransaction(payment.reference);
         } catch (err) {
           if (err instanceof PaystackApiError && err.kind === 'rejected') continue; // never reached Paystack's books
-          throw new HttpError(503, PAYMENT_PROVIDER_UNAVAILABLE_MESSAGE, PAYMENT_PROVIDER_UNAVAILABLE);
+          // No answer. The order as it stands (the page looks again), never
+          // "nothing was charged": this buyer may well have paid. The sweep
+          // asks again within a minute.
+          console.warn(`[ticket-order] order ${order.id} could not be verified: ${describePaystackFailure(err).kind}`);
+          await ticketOrderRepository.checkPaymentSoon(order.id, new Date());
+          break;
         }
         if (verified.status === 'success') {
           await withPaymentContext('verify', verified.raw as unknown as Record<string, unknown>, (ctx) =>
@@ -546,6 +575,22 @@ export const ticketOrderService = {
     return viewForOrder(fresh);
   },
 
+  // POST /api/ticket-orders/tickets-pdf { token }: the order's valid tickets
+  // as a PDF, once the queue has built it (OrderView.ticketsPdf READY).
+  ticketsPdf: async (token: unknown): Promise<Buffer> => pdfOf(await findByToken(token)),
+
+  // POST /api/rsvp/tickets-pdf { token, orderId }: the same, from the guest's
+  // page: the invite's token, and one of that guest's own orders.
+  ticketsPdfForInvite: async (token: unknown, orderId: unknown): Promise<Buffer> => {
+    const notFound = new HttpError(404, "We couldn't find those tickets. Check the link in your email.", CODES.ORDER_NOT_FOUND);
+    if (typeof token !== 'string' || !token || typeof orderId !== 'string' || !orderId) throw notFound;
+    const invite = await prisma.invite.findUnique({ where: { token }, select: { guestId: true, isArchived: true, guest: { select: { isArchived: true } } } });
+    if (!invite || invite.isArchived || invite.guest.isArchived) throw notFound;
+    const order = await ticketOrderRepository.findById(orderId);
+    if (!order || order.guestId !== invite.guestId) throw notFound;
+    return pdfOf(order);
+  },
+
   // POST /api/ticket-orders/retry { token }: a new attempt for an order that
   // failed or expired unpaid. Its stock is held again (refused if it's gone),
   // a new reference is added and every earlier one is kept, so a late
@@ -554,7 +599,10 @@ export const ticketOrderService = {
     const order = await findByToken(token);
     const event = await findSellingEvent((await eventShareToken(order.eventId)) ?? '', now);
     const reference = newReference();
-    const ready = await prisma.$transaction(async (tx) => {
+    const liveDayIds = event.eventDays.map((d) => d.id);
+    const cappedDays = await cappedDaysOf(order.items, liveDayIds);
+    await ticketStockRepository.ensureDayCounts(cappedDays.map((d) => d.id));
+    const ready = await holdingStock(async (tx) => {
       await ticketOrderRepository.lock(tx, order.id);
       const fresh = (await ticketOrderRepository.findById(order.id, tx))!;
       if (fresh.status === 'PENDING' && fresh.holdReleasedAt === null && fresh.holdExpiresAt > now) {
@@ -563,21 +611,18 @@ export const ticketOrderService = {
       if (fresh.status !== 'FAILED' && fresh.status !== 'EXPIRED') {
         throw new HttpError(409, "This order can't be paid again.", CODES.RETRY_NOT_ALLOWED);
       }
-      if (fresh.holdReleasedAt !== null) {
-        // As at checkout: the days its tickets admit (the order's snapshot)
-        // locked, each type's own quantity, then the days' capacity.
-        const liveDayIds = event.eventDays.map((d) => d.id);
-        const lockedDays = await lockOrderDays(tx, fresh.items, liveDayIds);
-        for (const item of fresh.items) {
-          if (!(await ticketOrderRepository.hold(tx, item.ticketTypeId, item.quantity))) {
-            throw new HttpError(409, `There aren't enough '${item.typeName}' tickets left for this order any more.`, CODES.NOT_ENOUGH_LEFT);
-          }
-        }
-        await assertOrderDaysHaveRoom(tx, lockedDays, fresh.items, liveDayIds, now);
-      }
+      // As at checkout, by the order's own snapshot of its items; nothing if
+      // its hold still stands.
+      const holdAgain = fresh.holdReleasedAt !== null;
+      const guestsByDay = holdAgain
+        ? await assertStock(tx, fresh.items, cappedDays, liveDayIds, (ticketTypeId) => {
+            const { typeName } = fresh.items.find((i) => i.ticketTypeId === ticketTypeId)!;
+            return new HttpError(409, `There aren't enough '${typeName}' tickets left for this order any more.`, CODES.NOT_ENOUGH_LEFT);
+          })
+        : null;
       await tx.ticketOrder.update({
         where: { id: fresh.id },
-        data: { status: 'PENDING', holdExpiresAt: new Date(now.getTime() + HOLD_MS), holdReleasedAt: null },
+        data: { status: 'PENDING', holdExpiresAt: new Date(now.getTime() + HOLD_MS), holdReleasedAt: null, paymentCheckDueAt: firstPaymentCheckAt(now), paymentCheckCount: 0 },
       });
       await tx.ticketOrderPayment.create({ data: { orderId: fresh.id, reference } });
       await paymentLedgerService.record(
@@ -594,8 +639,10 @@ export const ticketOrderService = {
         },
         tx
       );
-      return { kind: 'new' as const, order: (await ticketOrderRepository.findById(fresh.id, tx))! };
-    }, PAYMENT_TRANSACTION_OPTIONS);
+      const updated = (await ticketOrderRepository.findById(fresh.id, tx))!;
+      if (guestsByDay) await holdStock(tx, fresh.eventId, fresh.items, guestsByDay);
+      return { kind: 'new' as const, order: updated };
+    });
 
     if (ready.kind === 'pending') return { ...viewOf(ready.order, event), orderToken: buildOrderToken(order.id), reused: true };
     const started = await initialise(ready.order, reference);
@@ -604,6 +651,13 @@ export const ticketOrderService = {
     const fresh = (await ticketOrderRepository.findById(order.id))!;
     return { ...viewOf(fresh, event), orderToken: buildOrderToken(order.id), reused: false };
   },
+};
+
+const pdfOf = async (order: OrderRow): Promise<Buffer> => {
+  const state = ticketsPdfStateOf(order);
+  if (state === null) throw new HttpError(409, 'This order has no valid tickets to download.', CODES.NO_VALID_TICKETS);
+  if (state === 'PREPARING') throw new HttpError(409, 'Preparing your tickets… Please try again in a few seconds.', CODES.PDF_PREPARING);
+  return ticketsPdfFor(order);
 };
 
 const ORDER_NOT_FOUND_MESSAGE = "We couldn't find that order. Check the link in your email.";

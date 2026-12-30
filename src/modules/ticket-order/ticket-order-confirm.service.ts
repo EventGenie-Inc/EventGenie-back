@@ -1,17 +1,17 @@
 import crypto from 'crypto';
 import { type IssuedTicketStatus, type Prisma, type TicketCancelReasonCode } from '@prisma/client';
-import prisma from '../../shared/prisma/prisma.client.js';
 import { checkAmount, paidAtOf, transactionIdOf } from '../../shared/payments/paystack-payload.util.js';
 import { paymentLedgerService } from '../payment-ledger/payment-ledger.service.js';
 import { paymentAlertService } from '../payment-alert/payment-alert.service.js';
-import { recordAmountMismatch, recordDuplicatePayment, formatRand, isTicketLoss } from '../payment-reconciliation/payment-mismatch.util.js';
+import { recordAmountMismatch, recordDuplicatePayment, recordUngrantedPayment, formatRand, isTicketLoss } from '../payment-reconciliation/payment-mismatch.util.js';
 import { paymentReconciliationRepository } from '../payment-reconciliation/payment-reconciliation.repository.js';
 import { type WebhookContext } from '../payment-webhook/payment-webhook.types.js';
-import { PAYMENT_TRANSACTION_OPTIONS, runPostCommit, type PostCommitWork } from '../payment-webhook/payment-context.util.js';
+import { runPostCommit, type PostCommitWork } from '../payment-webhook/payment-context.util.js';
 import { ticketOrderRepository, type OrderRow } from './ticket-order.repository.js';
 import { orderMoney, paystackChargeOf } from './ticket-order-money.util.js';
-import { ticketOrderEmails } from './ticket-order-emails.js';
-import { daysOverIfSold } from '../ticket/ticket-day-capacity.util.js';
+import { ticketOrderJobRepository } from './ticket-order-job.repository.js';
+import { ticketOrderJobWorker } from './ticket-order-job.worker.js';
+import { ticketStockRepository, type StockLine } from './ticket-stock.repository.js';
 import { buyerGuestService } from './buyer-guest.service.js';
 
 // ─────────────────────────────────────────
@@ -25,21 +25,30 @@ import { buyerGuestService } from './buyer-guest.service.js';
 //     PAYMENT_DUPLICATE for the super admin (a dashboard refund), no tickets;
 //   - the amount, currency, subaccount or split not the order's snapshot:
 //     UNDER_REVIEW (PAYMENT_MISMATCH), alerted, no tickets, its stock freed;
-//   - otherwise PAID: the hold becomes sold stock (or, paid after the hold
-//     lapsed, sold anyway: never refuse a paid order; an oversell, of a
-//     type's quantity or a day's capacity, is flagged to the organisation's
-//     admins and the super admin), one IssuedTicket per
+//   - paid after its hold was given back, with too little stock left for it
+//     (EG-80): UNDER_REVIEW (SOLD_OUT), no tickets. The buyer, the
+//     organisation's Tenant Admins (the refund is theirs to pay) and the
+//     super admin are told, by the queue;
+//   - otherwise PAID: the hold becomes sold stock (or, after it was given
+//     back, new stock if there is enough), one IssuedTicket per
 //     unit with a short number, and the ledger: TICKET_PAYMENT_SUCCEEDED with
 //     Paystack's actual fee and its difference from the calculated one, and
 //     COMMISSION_TAKEN. A real loss (Paystack's fee above e-velope's whole
 //     charge) is a NEGATIVE_NET PaymentMismatch and an alert; a fee that
 //     only eats into the commission is the fee difference, totalled daily.
 //  The buyer becomes a guest of the event (buyer-guest.service.ts), in the
-//  same transaction. The buyer's email (tickets, PDF, a link to their guest
-//  page) goes after commit, claimed once.
+//  same transaction.
+//
+//  SHORT (EG-80): the payment, the tickets' rows and codes, and a job for the
+//  background queue (ticket-order-job.worker.ts), then Paystack is answered.
+//  The PDF and the emails are the queue's. Rows are locked in the one order
+//  ticket-stock.repository.ts sets, the stock last.
 // ─────────────────────────────────────────
 
-export type TicketConfirmOutcome = 'confirmed' | 'already_handled' | 'not_found' | 'under_review' | 'duplicate';
+export type TicketConfirmOutcome = 'confirmed' | 'already_handled' | 'not_found' | 'under_review' | 'duplicate' | 'sold_out';
+
+// The order's reviewReason when its tickets were gone by the time it was paid.
+export const SOLD_OUT = 'SOLD_OUT';
 
 // Paystack's subaccount on a split payment: { subaccount_code } or a bare code.
 const subaccountOf = (data: Record<string, unknown>): string | null => {
@@ -86,8 +95,8 @@ const newTicketNumber = (): string => {
 const releaseHoldWithinTransaction = async (tx: Prisma.TransactionClient, orderId: string): Promise<void> => {
   const order = await tx.ticketOrder.findUnique({ where: { id: orderId }, include: { items: true } });
   if (!order || order.holdReleasedAt !== null) return;
-  for (const item of order.items) await ticketOrderRepository.releaseHold(tx, item.ticketTypeId, item.quantity);
   await tx.ticketOrder.update({ where: { id: orderId }, data: { holdReleasedAt: new Date() } });
+  await ticketStockRepository.release(tx, order.eventId, order.items);
 };
 
 // The tickets of an order that are still VALID become `status`, freeing
@@ -102,16 +111,19 @@ const voidTickets = async (
   const targets = order.tickets.filter((t) => t.status === 'VALID' && (ticketIds === null || ticketIds.includes(t.id)));
   if (targets.length === 0) return [];
   const now = new Date();
+  // Before their invite is touched or the stock is: the one lock order.
+  if (order.guestId) await buyerGuestService.lockGuest(tx, order.guestId);
   await tx.issuedTicket.updateMany({
     where: { id: { in: targets.map((t) => t.id) }, status: 'VALID' },
     data: { status, voidedAt: now, ...extra },
   });
-  const perType = new Map<string, number>();
-  for (const t of targets) perType.set(t.ticketTypeId, (perType.get(t.ticketTypeId) ?? 0) + 1);
-  for (const [typeId, count] of perType) await ticketOrderRepository.unsell(tx, typeId, count);
   // The buyer's guest (Ticket 9, Round A): a purchase-created guest whose
   // last valid ticket this was is now not attending (buyer-guest.service.ts).
   if (order.guestId) await buyerGuestService.syncWithinTransaction(tx, order.guestId);
+  const freed = order.items
+    .map((i): StockLine => ({ ...i, quantity: targets.filter((t) => t.orderItemId === i.id).length }))
+    .filter((l) => l.quantity > 0);
+  await ticketStockRepository.unsell(tx, order.eventId, freed);
   return targets.map((t) => t.id);
 };
 
@@ -171,9 +183,8 @@ export const ticketOrderConfirmService = {
       await tx.ticketOrderPayment.update({ where: { id: current.id }, data: { status: 'MISMATCH' } });
       await tx.ticketOrder.update({
         where: { id: order.id },
-        data: { status: 'UNDER_REVIEW', reviewReason: 'PAYMENT_MISMATCH', paidReference: reference, paystackTransactionId: transactionId },
+        data: { status: 'UNDER_REVIEW', reviewReason: 'PAYMENT_MISMATCH', paidReference: reference, paystackTransactionId: transactionId, paymentCheckDueAt: null },
       });
-      await releaseHoldWithinTransaction(tx, order.id);
       if (!amount.ok) {
         await recordAmountMismatch(ctx, {
           product: 'TICKET',
@@ -228,30 +239,64 @@ export const ticketOrderConfirmService = {
           });
         });
       }
+      await releaseHoldWithinTransaction(tx, order.id);
       return { outcome: 'under_review' };
     }
 
     // ── Paid ──
+    // The hold still stands (past its 30 minutes too: it is only given back
+    // once Paystack has said unpaid), or it was given back and there may be
+    // nothing left.
     const fromHold = order.holdReleasedAt === null;
-    // Paid after its hold lapsed (given back, or expired and not yet given
-    // back: day counts never include an expired hold): the days its tickets
-    // take past their capacity, read before they are issued. Sold anyway.
-    const late = !fromHold || order.holdExpiresAt <= new Date();
-    const daysOver = late ? await daysOverIfSold(tx, order.eventId, order.items, new Date()) : [];
-    for (const item of order.items) await ticketOrderRepository.sell(tx, item.ticketTypeId, item.quantity, fromHold);
-    let oversold = daysOver.length > 0;
-    for (const item of order.items) if (await ticketOrderRepository.isOversold(tx, item.ticketTypeId)) oversold = true;
+    const buyer = await buyerGuestService.lockBuyer(tx, order);
+    if (!fromHold && (await ticketStockRepository.sellIfRoom(tx, order.eventId, order.items)) !== null) {
+      await tx.ticketOrderPayment.update({ where: { id: current.id }, data: { status: 'SUCCEEDED' } });
+      await tx.ticketOrder.update({
+        where: { id: order.id },
+        data: {
+          status: 'UNDER_REVIEW',
+          // No paidAt: the organiser's statement lists what they were paid
+          // for, and this goes back to the buyer.
+          reviewReason: SOLD_OUT,
+          paidReference: reference,
+          paystackTransactionId: transactionId,
+          actualFeeCents: feesOf(data),
+          paymentCheckDueAt: null,
+        },
+      });
+      await recordUngrantedPayment(ctx, {
+        product: 'TICKET',
+        reference,
+        transactionId,
+        tenantId: order.tenantId,
+        eventId: order.eventId,
+        relatedType: 'TicketOrder',
+        relatedId: order.id,
+        amountCents: order.totalCents,
+        currency: order.currency,
+        ...(occurredAt && { occurredAt }),
+        reason: 'It was paid after its 30-minute hold had run out, and its tickets had sold out meanwhile.',
+        alert: 'queued',
+      });
+      await ticketOrderJobRepository.enqueueSoldOut(tx, order);
+      ctx.after(async () => ticketOrderJobWorker.wake());
+      return { outcome: 'sold_out' };
+    }
 
     let index = 0;
     const count = order.items.reduce((sum, i) => sum + i.quantity, 0);
-    for (const item of order.items) {
-      for (let n = 0; n < item.quantity; n++) {
-        index++;
-        await tx.issuedTicket.create({
-          data: { orderId: order.id, eventId: order.eventId, ticketTypeId: item.ticketTypeId, orderItemId: item.id, number: newTicketNumber(), indexInOrder: index },
-        });
-      }
-    }
+    await tx.issuedTicket.createMany({
+      data: order.items.flatMap((item) =>
+        Array.from({ length: item.quantity }, () => ({
+          orderId: order.id,
+          eventId: order.eventId,
+          ticketTypeId: item.ticketTypeId,
+          orderItemId: item.id,
+          number: newTicketNumber(),
+          indexInOrder: ++index,
+        }))
+      ),
+    });
 
     const actualFeeCents = feesOf(data);
     const now = new Date();
@@ -265,15 +310,15 @@ export const ticketOrderConfirmService = {
         paidReference: reference,
         paystackTransactionId: transactionId,
         actualFeeCents,
-        oversold,
         holdReleasedAt: order.holdReleasedAt ?? now,
+        paymentCheckDueAt: null,
       },
     });
     // The buyer becomes a guest of the event, with their tickets (Ticket 9,
     // Round A): only here, once the payment is confirmed, in this same
     // transaction, so a redelivered webhook or a verify racing it (the
     // reference already handled, above) never makes a second guest.
-    await buyerGuestService.linkWithinTransaction(tx, order, now);
+    await buyerGuestService.linkWithinTransaction(tx, order, buyer, now);
 
     const feeDifferenceCents = actualFeeCents === null ? null : actualFeeCents - order.processingFeeCents;
     // e-velope's net beyond its commission: its charge, less the commission,
@@ -310,7 +355,6 @@ export const ticketOrderConfirmService = {
           netCents,
           subaccountCode: order.subaccountCode,
           lateAfterHold: !fromHold,
-          oversold,
           provider: ctx.payload,
         } as unknown as Prisma.InputJsonValue,
       },
@@ -365,14 +409,10 @@ export const ticketOrderConfirmService = {
       });
     }
 
-    if (oversold) {
-      ctx.after(async () => {
-        await ticketOrderEmails.oversold(order.id, daysOver);
-      });
-    }
-    ctx.after(async () => {
-      await ticketOrderEmails.sendConfirmation(order.id);
-    });
+    await ticketOrderJobRepository.enqueue(tx, order, 'CONFIRMATION_EMAIL');
+    ctx.after(async () => ticketOrderJobWorker.wake());
+    // Last: the busiest rows, held only until the commit.
+    if (fromHold) await ticketStockRepository.sellHeld(tx, order.eventId, order.items);
     return { outcome: 'confirmed' };
   },
 
@@ -389,11 +429,6 @@ export const ticketOrderConfirmService = {
     const current = order.payments.find((p) => p.reference === reference)!;
     if (current.status !== 'INITIATED') return { outcome: 'already_handled' };
     await tx.ticketOrderPayment.update({ where: { id: current.id }, data: { status: 'FAILED' } });
-    const latest = order.payments[order.payments.length - 1]!;
-    if (order.status === 'PENDING' && latest.reference === reference) {
-      await tx.ticketOrder.update({ where: { id: order.id }, data: { status: 'FAILED' } });
-      await releaseHoldWithinTransaction(tx, order.id);
-    }
     await paymentLedgerService.record(
       {
         type: 'TICKET_PAYMENT_FAILED',
@@ -408,27 +443,12 @@ export const ticketOrderConfirmService = {
       },
       tx
     );
-    return { outcome: 'failed' };
-  },
-
-  // The expiry job: orders still unpaid when their hold ran out give their
-  // stock back; a PENDING one becomes EXPIRED. A success later still goes
-  // through (an oversell then flagged).
-  expireDue: async (now: Date = new Date(), eventIds?: string[]): Promise<number> => {
-    let expired = 0;
-    for (const { id } of await ticketOrderRepository.findExpired(now, eventIds)) {
-      const changed = await prisma.$transaction(async (tx) => {
-        await ticketOrderRepository.lock(tx, id);
-        const order = await tx.ticketOrder.findUnique({ where: { id } });
-        if (!order || order.holdReleasedAt !== null || order.holdExpiresAt > now) return false;
-        if (order.status !== 'PENDING' && order.status !== 'FAILED') return false;
-        await releaseHoldWithinTransaction(tx, id);
-        if (order.status === 'PENDING') await tx.ticketOrder.update({ where: { id }, data: { status: 'EXPIRED' } });
-        return true;
-      }, PAYMENT_TRANSACTION_OPTIONS);
-      if (changed) expired++;
+    const latest = order.payments[order.payments.length - 1]!;
+    if (order.status === 'PENDING' && latest.reference === reference) {
+      await tx.ticketOrder.update({ where: { id: order.id }, data: { status: 'FAILED' } });
+      await releaseHoldWithinTransaction(tx, order.id);
     }
-    return expired;
+    return { outcome: 'failed' };
   },
 
   // A full refund or a lost chargeback (payment-adjustment.service.ts): every
@@ -468,15 +488,6 @@ export const ticketOrderConfirmService = {
       data: { status: 'PAID', reviewReason: null, disputeStatus: 'WON' },
     });
     await ctx.tx.ticketOrder.updateMany({ where: { id: orderId, disputeStatus: 'OPEN' }, data: { disputeStatus: 'WON' } });
-  },
-
-  // For the worker: confirmation emails still unsent.
-  sendPendingConfirmations: async (now: Date = new Date(), eventIds?: string[]): Promise<number> => {
-    let sent = 0;
-    for (const { id } of await ticketOrderRepository.findUnsentConfirmations(now, eventIds)) {
-      if (await ticketOrderEmails.sendConfirmation(id, now)) sent++;
-    }
-    return sent;
   },
 
   // Runs post-commit work collected outside a webhook (tests, the verify).

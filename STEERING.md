@@ -50,6 +50,7 @@ separate clean-up.)
 
 Newest first:
 
+- 2026-12-29 · `2026-12-29-2128-eg-80-sales-correctness.md` · EG-80, scale and load testing, Round 2 (backend, `feat/eg-80-sales-correctness`): ticket sales correct under load: a hold is given back only once Paystack says unpaid, and a sweep finds every payment a webhook missed; paid after selling out is the organiser's to refund (`SOLD_OUT`; buyer, Tenant Admins and `ADMIN_EMAIL` emailed), never oversold; stock by atomic updates in one lock order (`EventDayTicketCount`), so no deadlocks and checkouts side by side; PDFs and emails in a queue shown in system health; keep-alive 120 s. A warm goes from 100 to about 1,000 buyers a minute with no failures, B from checkout from 32% failed to none · Merged into dev 2026-12-30
 - 2026-12-29 · `2026-12-29-1911-eg-80-load-testing.md` · EG-80, scale and load testing, Round 1 (backend, `feat/eg-80-load-testing`): a stadium-sized load test on one laptop (`load-test/`: Docker at production's sizes, k6, fakes for Paystack, Resend and Firebase), its switches refused in production; the first breaking points: checkout and payment deadlock from about 100 buyers a minute, the event page's guest count, the door list; the door itself holds 6,000 scans a minute; ten problems listed, their fixes split over Rounds 2 and 3 · Done (committed and merged into `dev`)
 - 2026-12-29 · `2026-12-29-1620-eg-63-who-pays-fees-frontend.md` · EG-63, ticket sales, Round 2 (frontend, `feat/eg-63-who-pays-fees-frontend`, on Round 1 and the terms version): "Who pays the fees" in Manage event › Tickets with its price preview and the price-below-fees refusal; buyers' prices, quote, review and order page without fee wording when the organiser pays, the `checkoutNotice` above Pay with its refund policy link; the payout statement with Export CSV and "Ticket sales (gross)"; the Ticketing Terms' updated notice, intro and version; the Terms of Service's Buying tickets paragraph and the prompt's "We've added terms for buying tickets."; real run against a local backend for every step and width; after approval, Manage event follows the address's event id (the page and its tabs built afresh, the old event's reads in flight cancelled) · Done (merged into dev)
 - 2026-12-29 · `2026-12-29-1530-eg-63-terms-version.md` · EG-63, the Terms of Service version raised to `2026-12-29` (backend, `feat/eg-63-terms-version`) for the "Buying tickets" paragraph: every account accepts the Terms again on its next visit; acceptances of `2026-12-01` keep their version · Done (committed and merged into `dev`)
@@ -152,6 +153,8 @@ Newest first:
 One line each, newest first. Where an older section below disagrees, the
 rule here wins; its changelog has the detail.
 
+- The HTTP server keeps unused connections 120 seconds (`src/http-server.ts`), longer than the 75 seconds Render's proxy keeps them; `headersTimeout` is 125. Lower than the proxy's and visitors get rare 502s. Start the server with `createHttpServer`, never `app.listen`, and with `LISTEN_BACKLOG`: Node's 511 waiting connections overflow in a rush. (`2026-12-29-2128-eg-80-sales-correctness.md`)
+- A webhook is a duplicate only if its own dedupe key is already stored (`markDelivery`); any other unique clash is a failure Paystack must send again. (`2026-12-29-2128-eg-80-sales-correctness.md`)
 - Load tests run only on the local Docker stack in `load-test/`, never against dev, staging or production. A variable that points the backend at a fake (Paystack, Firebase, Resend, the database) is added to `LOAD_TEST_SWITCHES` in `src/shared/load-test/load-test.config.ts`, which stops the server starting with one in production, on staging or on Render. (`2026-12-29-1911-eg-80-load-testing.md`)
 - The organisation's dashboard reads one endpoint, `GET /api/dashboard/summary` (`src/modules/dashboard/`). A section the caller may not see is absent, never empty or zero. Who sees what is asked on every request from `resolveCalendarScope` and `moneyService`, never decided there or cached; only the numbers are kept, 60 seconds per user. A new number is an aggregate query, never one per event. (`2026-12-29-1010-eg-87-dashboard-summary.md`)
 - Tabs that open screens are links to real addresses, built with the shared `TabStrip` (`shared/components/tab-strip/`: the ARIA tabs pattern with manual activation, 44px tabs, a sideways strip on phones keeping the open tab in view); the page keeps one `role="tabpanel"` named by the open tab. Never a second tab strip. The super admin areas and an activity's page use it. (`2026-12-29-0947-eg-84-polish.md`)
@@ -2033,7 +2036,11 @@ unless `status` says `resolved` or `ignored`: `title`, `project`
 spans every environment: Sentry's list doesn't name one per issue),
 `level`, `count`, `usersAffected`, `firstSeen`, `lastSeen`, `status`,
 `link`. With it, `health`: the deployed `commit`, `environment`,
-`uptimeSeconds`, `startedAt` and whether the database answers. Each answer,
+`uptimeSeconds`, `startedAt`, whether the database answers, and
+`ticketSales` (null if it can't be read): the ticket email queue (`emails:
+{ waiting, sending, retrying, failed, sentLastHour, oldestWaitingSeconds }`),
+the payment checks (`paymentChecks: { overdue, oldestOverdueSeconds }`) and
+`refundsDue`. Each answer,
 a failure included, is **cached 60 seconds** per filter, so the screen
 can't exhaust Sentry's API limits. Sentry not configured is 503
 `SENTRY_NOT_CONFIGURED`; Sentry failing, timing out or refusing is 503
@@ -3350,16 +3357,16 @@ organiser approves is refused because of it, and no guest ever sees it.
   For every day with a capacity that each type in an order admits: sold +
   held + attending guests + this order's tickets admitting the day must not
   exceed the capacity, else 409 `TICKET_ORDER_DAY_FULL` (wording in "Ticket
-  sales"). Atomic: the checkout (and a retry) locks the order's days
-  (`EventDay` rows, `FOR UPDATE`, in id order) before any type hold, holds
-  each type (its own quantity first, `TICKET_ORDER_NOT_ENOUGH_LEFT`), then
-  counts the days under that lock, all in one transaction; two buyers racing
-  for a day's last place, even on different types, get one hold. Freeing a
-  place (cancelling, a refund or lost chargeback, a hold failing or
-  expiring) needs no lock and frees it at once. **A day with no capacity, and
-  every online day, has no limit.** The only way tickets pass a day's
-  capacity is a payment arriving after its hold lapsed: it is honoured and
-  the order flagged `oversold` ("Ticket sales", Confirmation).
+  sales"). Atomic without a lock on the day: `EventDayTicketCount` keeps each
+  capped day's tickets sold and held, and a place is taken by one conditional
+  `UPDATE` ("Ticket sales", Stock); two buyers racing for a day's last place,
+  even on different types, get one hold. The type's own quantity is checked
+  first (`TICKET_ORDER_NOT_ENOUGH_LEFT`). Freeing a place (cancelling, a
+  refund or lost chargeback, a hold failing or expiring) frees it at once. **A day with no capacity, and
+  every online day, has no limit.** Tickets never
+  pass a day's capacity: a payment arriving after its hold was given back takes
+  a place only if one is left, else it is refunded ("Ticket sales",
+  Confirmation).
 - **Warnings, organisers only:** `capacityWarnings: [{ eventDayId, label,
   capacity, attending, message }]`, one per day with more people attending
   (ATTENDING: guests and sold tickets) than its capacity (at or under it,
@@ -4729,7 +4736,8 @@ OrderView = { orderId, status: 'PENDING'|'PAID'|'FAILED'|'EXPIRED'|'UNDER_REVIEW
   authorizationUrl (PENDING while held, else null), holdExpiresAt,
   tickets: [{ id, number, typeName, label: 'Ticket 2 of 3', status: 'VALID'|'CANCELLED'|'REFUNDED'|'REVERSED',
     days: [{ id, label, date, startTime, endTime, locationType, location, address, onlineUrl }],
-    payload: 'EVT1.…' | null }] }      (tickets only once confirmed)
+    payload: 'EVT1.…' | null }],      (tickets only once confirmed)
+  ticketsPdf: 'PREPARING'|'READY'|null, refundDue: boolean }
 ```
 
 `event.shareToken` is the event's public share token (what `GET
@@ -4766,12 +4774,20 @@ the door list and a scan's `detail`.
   `TICKET_ORDER_PAYMENTS_UNAVAILABLE` (409: no active payout account),
   `TICKET_ORDER_REQUEST_INVALID` (400), `TICKET_ORDER_IN_PROGRESS` (409).
   **Never the plan**: a paid event keeps selling after a downgrade.
-- **Stock is held for 30 minutes**, one conditional `UPDATE` per type (sold +
-  held + quantity ≤ quantity): two buyers racing for the last ticket get one
-  hold and one refusal. **Then each day's capacity**, under a lock on the
-  order's days taken before the holds ("Venue": ticket sales stop when a
-  day is full): two buyers racing for a day's last place, even on different
-  types, get one hold. A refusal on any type or day holds nothing.
+- **Stock is held for 30 minutes**, by one conditional `UPDATE` per type (sold +
+  held + quantity ≤ quantity), then one per capped day it admits (sold + held +
+  guests + quantity ≤ capacity). Two buyers racing for the last ticket or the
+  day's last place get one hold and one refusal; a refusal holds nothing.
+- **Stock: one place, one order** (`ticket-stock.repository.ts`, EG-80). Every
+  change to `Ticket.soldCount`, `heldCount` or `EventDayTicketCount` goes
+  through it, never through a `SELECT … FOR UPDATE` and a count. Rows are locked
+  in one order, by every path: the buyer's advisory lock, the order, the event
+  (shared only: **never `Event … FOR UPDATE` in a ticket path**), the guest and
+  invite, the types by id, the days by id. Types and days come last, just before
+  the commit, so checkouts for one event run side by side. A path that breaks
+  the order brings the deadlocks back: `eg-80-stock-concurrency.test.ts`.
+- **The day counters** are made at the first checkout that needs one, from the
+  real count, and recounted every ten minutes if they differ.
 - **The same checkout, never a second hold or charge**: the same
   `idempotencyKey` (unique per event) returns the order with its token; the
   same buyer (normalised email), event and items while it is still pending
@@ -4806,7 +4822,9 @@ the door list and a scan's `detail`.
 - **Status** with `refresh: true` (the callback page, once the payer is
   back) verifies the order's attempts with Paystack: success confirms it,
   failed or abandoned records the failure (Paystack calls an unpaid checkout
-  abandoned). Nothing is ever "paid" otherwise.
+  abandoned). Nothing is ever "paid" otherwise. No answer from Paystack is a
+  200 with the order as it stands, never "nothing was charged": the buyer may
+  have paid, and the sweep asks again within a minute.
 - **Limits**: checkout 300 / 15 minutes per IP and 10 an hour per buyer email
   (its SHA-256); status and retry 60 / 5 minutes per order token, behind 100
   failed / 5 minutes per IP.
@@ -4821,13 +4839,17 @@ status verify, in one transaction with the order's row locked, by reference:
   transaction charge e-velope's): `UNDER_REVIEW` (`reviewReason
   PAYMENT_MISMATCH`), alerted, no tickets, its stock freed
   (`PAYMENT_AMOUNT_MISMATCH` row; a `SPLIT_MISMATCH` mismatch for the split).
-- Otherwise **PAID**: the hold becomes sold stock; **paid after the hold
-  lapsed, sold anyway** (never refuse a paid order), and if that oversells a
-  type, or takes a day past its venue capacity (a hold that lapsed: given
-  back, or expired and not yet given back, since an expired hold never
-  counts), the order is `oversold` and the organisation's admins and the
-  super admin are emailed (naming the days over, if any). A payment from a
-  standing hold is never flagged for a day. One `IssuedTicket` per unit, numbered `TK-XXXX-XXXX`
+- **Paid after its hold was given back, with too little stock left**:
+  `UNDER_REVIEW` (`reviewReason SOLD_OUT`), no tickets, never an oversell. A
+  `NOT_GRANTED` mismatch, and three queued emails, each retried and sent once:
+  the buyer (`SOLD_OUT_BUYER`: the organiser refunds them, and their address,
+  `organiserEmailOf`), each active Tenant Admin (`SOLD_OUT_ORGANISER`, a job
+  each: the refund is theirs to pay, Ticketing Terms 6.1) and `ADMIN_EMAIL` with
+  the CC (`SOLD_OUT_REFUND_ALERT`: not to refund it in Paystack as well). No
+  `paidAt`, so it isn't in the organiser's statement. The buyer's order view
+  has `refundDue: true`. (`oversold` is kept for older orders; nothing sets it.)
+- Otherwise **PAID**: the hold (also one past its 30 minutes) becomes sold
+  stock, or new stock is taken if it was given back. One `IssuedTicket` per unit, numbered `TK-XXXX-XXXX`
   (no 0/O/1/I/L). The ledger: `TICKET_PAYMENT_SUCCEEDED` (payload: the
   breakdown, Paystack's actual fee from `data.fees`, `feeDifferenceCents`
   from the calculated processing, `netCents` = charge − commission − actual
@@ -4841,11 +4863,29 @@ status verify, in one transaction with the order's row locked, by reference:
   the reconciliation's summary (`ticketFeeDifferenceTotalCents`).
   `charge.failed` makes that attempt FAILED (and the
   order, if it was the latest), its hold given back.
-- **Expiry**: the worker (`ticket-order.worker.ts`, every minute, started by
-  `server.ts`; tests call `ticketOrderWorker.runOnce({ now, eventIds })`)
-  gives back the stock of orders unpaid when their hold ran out (PENDING →
-  EXPIRED) and sends confirmation emails that didn't go.
-- **The buyer's email**, once (claimed on the order, then sent with Resend's
+- **Short, then answered** (EG-80): the transaction writes the payment, the
+  tickets, the guest and a `TicketOrderJob`, and Paystack is answered. The PDF
+  and emails are the queue's. Nothing slow goes back into the webhook or verify.
+- **The sweep** (`ticket-payment-sweep.service.ts`, every minute): every unpaid
+  order is checked with Paystack 3 minutes after checkout, then less and less
+  often until 72 hours after its last attempt, every reference it had. Paid:
+  confirmed by the webhook's own path, so a webhook, a verify and the sweep
+  issue tickets once. **A hold is given back only when its 30 minutes are up and
+  Paystack has said unpaid** (or has said the payment failed). No answer (a
+  timeout, 401, 429, 5xx) keeps the hold and asks again in a minute.
+- **The queue** (`ticket-order-job.worker.ts`, table `TicketOrderJob`): one job
+  of a kind per order, leased, sent through the shared email pace
+  (`EMAIL_SENDS_PER_SECOND`), retried from 30 seconds up to an hour apart, 10
+  attempts, then `FAILED` and reported. Both workers are started by `server.ts`
+  and run whatever the `ticketing` flag says; tests call `runOnce` with their
+  `eventIds`.
+- **The PDF** (`ticketsPdf` on the order view and on each order of the guest
+  page: `PREPARING`, `READY`, or null with no valid ticket): `POST
+  /api/ticket-orders/tickets-pdf { token }` and `POST /api/rsvp/tickets-pdf
+  { token, orderId }`, 409 `TICKET_ORDER_PDF_PREPARING` until it is ready, 10
+  downloads per 5 minutes per token. Built afresh each time, so a cancelled
+  ticket is never in it.
+- **The buyer's email**, once (one queued job per order, sent with Resend's
   idempotency key `ticket-order/<id>`): the event, each admitted day's date,
   time and venue (an online day's meeting link: the buyer is a confirmed
   guest), each ticket's number and type, a link to the order, and **one PDF**

@@ -371,7 +371,17 @@ const drawSellerFooter = (page: PDFPage, order: PdfOrder, font: PDFFont, x: numb
   draw(link, shrink(link, FOOTER_LINK_MIN_SIZE));
 };
 
-export const buildTicketsPdf = async (input: PdfOrder): Promise<Buffer> => {
+// One at a time in this process: each page is some 35 ms of work during
+// which nobody else is answered, so a rush of them takes turns with everything
+// else instead of piling up.
+let building: Promise<unknown> = Promise.resolve();
+export const buildTicketsPdf = (input: PdfOrder): Promise<Buffer> => {
+  const built = building.then(() => build(input));
+  building = built.catch(() => undefined);
+  return built;
+};
+
+const build = async (input: PdfOrder): Promise<Buffer> => {
   const order = safeOrder(input);
   const pdf = await PDFDocument.create();
   pdf.setTitle(pdfSafe(`Tickets: ${order.eventName}`));
@@ -380,6 +390,7 @@ export const buildTicketsPdf = async (input: PdfOrder): Promise<Buffer> => {
   const logo = await embedLogo(pdf);
 
   for (const ticket of order.tickets) {
+    await new Promise((resolve) => setImmediate(resolve));
     const page: PDFPage = pdf.addPage(PAGE);
     let y = TOP;
     for (const block of layoutFor(order, ticket, fonts)) {

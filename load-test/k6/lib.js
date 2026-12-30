@@ -101,6 +101,8 @@ export const buy = ({ shareToken, n, since, types, think, sleep }) => {
   const url = checkout.json('data.authorizationUrl') || '';
   const paysIn = Number((/pays_in=(\d+)/.exec(url) || [])[1] || 8000);
 
+  if (__ENV.NEVER_RETURNS === '1') return 'paid and closed the tab'; // only a webhook or the sweep can tell
+
   // At Paystack, then back on the site: the page verifies once, then looks again.
   sleep(paysIn / 1000 + 0.5);
   for (let look = 0; look < 10; look++) {
