@@ -50,6 +50,7 @@ separate clean-up.)
 
 Newest first:
 
+- 2026-12-30 · `2026-12-30-1230-eg-80-sold-out-refunds.md` · EG-80, scale and load testing, Round 2c (backend, `feat/eg-80-sold-out-refunds`): organisers can mark a payment that came after sell-out as refunded (the date and a note, audited), the buyer's order page says so, and the payout statement and its CSV list these payments, with totals that match the payout · Merged into dev 2026-12-30
 - 2026-12-29 · `2026-12-29-2128-eg-80-sales-correctness.md` · EG-80, scale and load testing, Round 2 (backend, `feat/eg-80-sales-correctness`): ticket sales correct under load: a hold is given back only once Paystack says unpaid, and a sweep finds every payment a webhook missed; paid after selling out is the organiser's to refund (`SOLD_OUT`; buyer, Tenant Admins and `ADMIN_EMAIL` emailed), never oversold; stock by atomic updates in one lock order (`EventDayTicketCount`), so no deadlocks and checkouts side by side; PDFs and emails in a queue shown in system health; keep-alive 120 s. A warm goes from 100 to about 1,000 buyers a minute with no failures, B from checkout from 32% failed to none · Merged into dev 2026-12-30
 - 2026-12-29 · `2026-12-29-1911-eg-80-load-testing.md` · EG-80, scale and load testing, Round 1 (backend, `feat/eg-80-load-testing`): a stadium-sized load test on one laptop (`load-test/`: Docker at production's sizes, k6, fakes for Paystack, Resend and Firebase), its switches refused in production; the first breaking points: checkout and payment deadlock from about 100 buyers a minute, the event page's guest count, the door list; the door itself holds 6,000 scans a minute; ten problems listed, their fixes split over Rounds 2 and 3 · Done (committed and merged into `dev`)
 - 2026-12-29 · `2026-12-29-1620-eg-63-who-pays-fees-frontend.md` · EG-63, ticket sales, Round 2 (frontend, `feat/eg-63-who-pays-fees-frontend`, on Round 1 and the terms version): "Who pays the fees" in Manage event › Tickets with its price preview and the price-below-fees refusal; buyers' prices, quote, review and order page without fee wording when the organiser pays, the `checkoutNotice` above Pay with its refund policy link; the payout statement with Export CSV and "Ticket sales (gross)"; the Ticketing Terms' updated notice, intro and version; the Terms of Service's Buying tickets paragraph and the prompt's "We've added terms for buying tickets."; real run against a local backend for every step and width; after approval, Manage event follows the address's event id (the page and its tabs built afresh, the old event's reads in flight cancelled) · Done (merged into dev)
@@ -4737,7 +4738,8 @@ OrderView = { orderId, status: 'PENDING'|'PAID'|'FAILED'|'EXPIRED'|'UNDER_REVIEW
   tickets: [{ id, number, typeName, label: 'Ticket 2 of 3', status: 'VALID'|'CANCELLED'|'REFUNDED'|'REVERSED',
     days: [{ id, label, date, startTime, endTime, locationType, location, address, onlineUrl }],
     payload: 'EVT1.…' | null }],      (tickets only once confirmed)
-  ticketsPdf: 'PREPARING'|'READY'|null, refundDue: boolean }
+  ticketsPdf: 'PREPARING'|'READY'|null, refundDue: boolean,
+  organiserRefund: { amountCents, refundedOn, message } | null }
 ```
 
 `event.shareToken` is the event's public share token (what `GET
@@ -4846,8 +4848,9 @@ status verify, in one transaction with the order's row locked, by reference:
   `organiserEmailOf`), each active Tenant Admin (`SOLD_OUT_ORGANISER`, a job
   each: the refund is theirs to pay, Ticketing Terms 6.1) and `ADMIN_EMAIL` with
   the CC (`SOLD_OUT_REFUND_ALERT`: not to refund it in Paystack as well). No
-  `paidAt`, so it isn't in the organiser's statement. The buyer's order view
-  has `refundDue: true`. (`oversold` is kept for older orders; nothing sets it.)
+  `paidAt`: nothing was sold. `soldOutPaidAt` is when it was paid, and the
+  payout statement lists it from that. The buyer's order view has
+  `refundDue: true`. (`oversold` is kept for older orders; nothing sets it.)
 - Otherwise **PAID**: the hold (also one past its 30 minutes) becomes sold
   stock, or new stock is taken if it was given back. One `IssuedTicket` per unit, numbered `TK-XXXX-XXXX`
   (no 0/O/1/I/L). The ledger: `TICKET_PAYMENT_SUCCEEDED` (payload: the
@@ -4963,6 +4966,14 @@ can't be undone (nothing left: 409 `TICKET_CANCEL_NOTHING_TO_CANCEL`); a
 ticket already checked in can still be cancelled (`wasCheckedIn`). **No money
 moves and Paystack isn't called** (Refunds, version 1).
 
+**Refunding a payment that came after sell-out** (EG-80, Round 2c). No tickets
+to cancel, so the organiser records it on the order: `POST
+…/ticket-sales/orders/:orderId/refunded { refundedOn, note }`, both required,
+only while `refundDue` (409 `TICKET_REFUND_NOT_DUE`), audited
+(`TICKET_ORDER_REFUND_RECORDED`), once (asked again, the first record is
+returned). The order is `REFUNDED` with `organiserRefundedOn` set: **that date is
+what tells it from a refund through Paystack**, where the money left the payout.
+
 **Refunds and chargebacks** go through Release 1's handlers
 (`payment-adjustment`, the order matched by any of its references or its
 transaction id): a full `refund.processed` voids every valid ticket
@@ -5003,7 +5014,10 @@ GET …/ticket-sales/statement/export → <event>-ticket-statement.csv
   switching on or resuming, and on saving a type of a selling event.
 - **The payout statement**: each paid order's sales, fees deducted, who paid
   them and the net, with Paystack's real fee once known. An order refunded or
-  charged back through Paystack has no net and is in no total. It is worked
+  charged back through Paystack has no net and is in no total. A payment that
+  came after sell-out is a row of its own (`kind: 'PAID_AFTER_SELL_OUT'`, no
+  tickets), in the totals before and after the organiser refunds it, because
+  Paystack did pay it out; `totals.includes` says so. It is worked
   out from the orders; it isn't Paystack's settlement report.
 
 **The Ticketing Terms and the buyers' notices** (`ticketing-terms.config.ts`,

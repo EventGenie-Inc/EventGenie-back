@@ -1,5 +1,6 @@
 import { buildPassPayload } from '../check-in-pass/check-in-pass-token.util.js';
 import { type TicketFeePayer } from '@prisma/client';
+import { formatGuestDate } from '../../shared/utils/guest-date.util.js';
 import { orderMoney } from './ticket-order-money.util.js';
 import { type OrderRow } from './ticket-order.repository.js';
 import { type OrderDayView, type OrderTicketView, type OrderView, type TicketsPdfState } from './ticket-order.types.js';
@@ -98,6 +99,10 @@ export const orderHasTickets = (order: { status: string; reviewReason: string | 
   order.status === 'REVERSED' ||
   (order.status === 'UNDER_REVIEW' && order.reviewReason === 'DISPUTE');
 
+// Paid after its tickets had sold out, and not refunded yet (EG-80).
+export const isRefundDue = (order: { status: string; reviewReason: string | null }): boolean =>
+  order.status === 'UNDER_REVIEW' && order.reviewReason === 'SOLD_OUT';
+
 // The PDF is built by the queue, just after the payment (EG-80). Orders
 // from before it had theirs built with their email.
 export const ticketsPdfStateOf = (order: {
@@ -172,6 +177,13 @@ export const toOrderView = (order: OrderRow, event: EventForView, now: Date = ne
     holdExpiresAt: holding ? order.holdExpiresAt : null,
     tickets,
     ticketsPdf: ticketsPdfStateOf(order),
-    refundDue: order.status === 'UNDER_REVIEW' && order.reviewReason === 'SOLD_OUT',
+    refundDue: isRefundDue(order),
+    organiserRefund: order.organiserRefundedOn
+      ? {
+          amountCents: order.totalCents,
+          refundedOn: order.organiserRefundedOn.toISOString().slice(0, 10),
+          message: `${sellerName ?? 'The organiser'} has recorded your refund of R${(order.totalCents / 100).toFixed(2)} on ${formatGuestDate(order.organiserRefundedOn)}.`,
+        }
+      : null,
   };
 };

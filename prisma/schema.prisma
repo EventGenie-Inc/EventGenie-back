@@ -4215,6 +4215,14 @@ model TicketOrder {
   paymentCheckDueAt     DateTime?
   paymentCheckCount     Int               @default(0)
   paidAt                DateTime?
+  // EG-80, Round 2c. When it was paid, for a payment that came after its
+  // tickets had sold out: paidAt stays null (nothing was sold), and the
+  // payout statement lists it from this. Kept whatever happens to it later.
+  soldOutPaidAt         DateTime?
+  // The day the organiser says they refunded that payment themselves. The
+  // order is then REFUNDED, but Paystack still paid them for it; cleared if
+  // Paystack takes the money back after all. Details: its TicketRefundRecord.
+  organiserRefundedOn   DateTime?         @db.Date
   paidReference         String?
   paystackTransactionId String?
   // Paystack's actual fee for the paid payment, when the event gives it.

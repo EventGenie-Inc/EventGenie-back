@@ -5,6 +5,7 @@ import { formatSaLocal } from '../reminder-schedule/reminder-schedule-time.util.
 import { eventService } from '../event/event.service.js';
 import { csvCell } from '../feedback/feedback-export.util.js';
 import { orderMoney } from '../ticket-order/ticket-order-money.util.js';
+import { isRefundDue } from '../ticket-order/ticket-order-view.js';
 import { FEE_PAYER_LABEL } from './ticket-sales-orders.service.js';
 
 // ─────────────────────────────────────────
@@ -27,6 +28,13 @@ import { FEE_PAYER_LABEL } from './ticket-sales-orders.service.js';
 //  through e-velope, and fees aren't refunded. An order refunded through
 //  Paystack or lost to a chargeback is listed with its status, but has no net
 //  and is in no total: the money went back.
+//
+//  A payment that came after its tickets had sold out (EG-80, Round 2c) has a
+//  row of its own, kind PAID_AFTER_SELL_OUT: no tickets, but Paystack split
+//  it to the organiser like any other, so its amounts and fees are in the
+//  totals, which say how much of them it is. It stays there once the
+//  organiser has refunded the buyer: they paid that themselves, and the
+//  payout doesn't change.
 // ─────────────────────────────────────────
 
 const PAGE_SIZE_MAX = 200;
@@ -39,35 +47,62 @@ const STATUS_LABEL: Partial<Record<TicketOrderStatus, string>> = {
   REVERSED: 'Chargeback lost',
 };
 
+const statusLabelOf = (o: { status: TicketOrderStatus; soldOutPaidAt: Date | null; organiserRefundedOn: Date | null }): string => {
+  if (o.organiserRefundedOn) return `Paid after sell-out: refunded on ${o.organiserRefundedOn.toISOString().slice(0, 10)}`;
+  if (o.soldOutPaidAt && !TAKEN_BACK.includes(o.status)) return 'Paid after sell-out: refund due';
+  return STATUS_LABEL[o.status] ?? o.status;
+};
+
 const rowsOf = async (eventId: string) => {
   const orders = await prisma.ticketOrder.findMany({
-    // Paid: one held for a payment mismatch never was (paidAt is null).
-    where: { eventId, paidAt: { not: null } },
-    orderBy: [{ paidAt: 'asc' }, { id: 'asc' }],
+    // Paid: one held for a payment mismatch never was (both are null).
+    where: { eventId, OR: [{ paidAt: { not: null } }, { soldOutPaidAt: { not: null } }] },
+    orderBy: { id: 'asc' },
     include: { items: { select: { quantity: true } } },
   });
-  return orders.map((o) => {
+  const rows = orders.map((o) => {
     const money = orderMoney(o);
-    const counted = !TAKEN_BACK.includes(o.status);
+    const soldOut = o.paidAt === null;
+    const counted = !TAKEN_BACK.includes(o.status) || o.organiserRefundedOn !== null;
     return {
       orderId: o.id,
-      paidAt: o.paidAt!,
+      kind: soldOut ? ('PAID_AFTER_SELL_OUT' as const) : ('SALE' as const),
+      paidAt: (o.paidAt ?? o.soldOutPaidAt)!,
       status: o.status,
+      statusLabel: statusLabelOf(o),
+      refundDue: isRefundDue(o),
+      refundedOn: o.organiserRefundedOn ? o.organiserRefundedOn.toISOString().slice(0, 10) : null,
       buyerName: o.buyerName,
       paystackReference: o.paidReference,
-      tickets: o.items.reduce((n, i) => n + i.quantity, 0),
+      // None was issued for a payment after sell-out.
+      tickets: soldOut ? 0 : o.items.reduce((n, i) => n + i.quantity, 0),
       ...money,
       netCents: counted ? money.netCents : null,
       currency: o.currency,
     };
   });
+  return rows.sort((a, b) => a.paidAt.getTime() - b.paidAt.getTime());
 };
 
 type StatementRow = Awaited<ReturnType<typeof rowsOf>>[number];
 
+const count = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
+// What the totals are made of, in words: the CSV's last line and the page.
+const includesText = (sales: number, late: number, takenBack: number): string =>
+  [
+    `Includes ${count(sales, 'sale', 'sales')}${late ? ` and ${count(late, 'payment', 'payments')} received after sell-out` : ''}.`,
+    ...(late ? ['Refunds you pay buyers yourself are not taken off.'] : []),
+    ...(takenBack ? [`Leaves out ${count(takenBack, 'order', 'orders')} refunded through Paystack or lost to a chargeback.`] : []),
+  ].join(' ');
+
 const totalsOf = (rows: StatementRow[]) => {
   const counted = rows.filter((r) => r.netCents !== null);
   const sum = (pick: (r: StatementRow) => number) => counted.reduce((n, r) => n + pick(r), 0);
+  const late = counted.filter((r) => r.kind === 'PAID_AFTER_SELL_OUT');
+  const lateSum = (of: StatementRow[], pick: (r: StatementRow) => number) => of.reduce((n, r) => n + pick(r), 0);
+  const due = late.filter((r) => r.refundDue);
+  const takenBackOrders = rows.length - counted.length;
   return {
     orders: counted.length,
     tickets: sum((r) => r.tickets),
@@ -77,7 +112,17 @@ const totalsOf = (rows: StatementRow[]) => {
     feesDeductedCents: sum((r) => r.feesDeductedCents),
     netCents: sum((r) => r.netCents ?? 0),
     // Orders listed but in none of these totals (the money went back).
-    takenBackOrders: rows.length - counted.length,
+    takenBackOrders,
+    // How much of the totals above came from payments after sell-out.
+    // refundDueCents: what those buyers paid and are still owed.
+    paidAfterSellOut: {
+      orders: late.length,
+      guestPaidCents: lateSum(late, (r) => r.guestPaidCents),
+      netCents: lateSum(late, (r) => r.netCents ?? 0),
+      refundDueOrders: due.length,
+      refundDueCents: lateSum(due, (r) => r.guestPaidCents),
+    },
+    includes: includesText(counted.length - late.length, late.length, takenBackOrders),
   };
 };
 
@@ -110,12 +155,14 @@ export const ticketStatementService = {
 
   exportCsv: async (eventId: string, role: PlatformRole, tenantId: string | null): Promise<{ csv: string; filename: string }> => {
     const event = await eventService.getScoped(eventId, role, tenantId);
-    const rows = (await rowsOf(eventId)).map((r) => [
+    const statement = await rowsOf(eventId);
+    const totals = totalsOf(statement);
+    const rows = statement.map((r) => [
       formatSaLocal(r.paidAt).replace('T', ' '),
       r.orderId,
       r.paystackReference,
       r.buyerName,
-      STATUS_LABEL[r.status] ?? r.status,
+      r.statusLabel,
       r.tickets,
       centsToDecimalString(r.salesCents),
       FEE_PAYER_LABEL[r.feePayer],
@@ -126,11 +173,29 @@ export const ticketStatementService = {
       centsToDecimalString(r.feesDeductedCents),
       r.netCents === null ? null : centsToDecimalString(r.netCents),
     ]);
+    // The last line, so it can be checked against the payout.
+    const sumOf = (pick: (r: StatementRow) => number) => centsToDecimalString(statement.reduce((n, r) => n + (r.netCents === null ? 0 : pick(r)), 0));
+    const totalRow = [
+      'Total',
+      null,
+      null,
+      null,
+      totals.includes,
+      totals.tickets,
+      centsToDecimalString(totals.salesCents),
+      null,
+      centsToDecimalString(totals.bookingFeeCents),
+      centsToDecimalString(totals.guestPaidCents),
+      sumOf((r) => r.commissionCents),
+      sumOf((r) => r.processingFeeCents),
+      centsToDecimalString(totals.feesDeductedCents),
+      centsToDecimalString(totals.netCents),
+    ];
     const slug = event.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'event';
     return {
       filename: `${slug}-ticket-statement.csv`,
       // The byte order mark lets Excel read accents.
-      csv: '\uFEFF' + [CSV_HEADER, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n') + '\r\n',
+      csv: '\uFEFF' + [CSV_HEADER, ...rows, totalRow].map((row) => row.map(csvCell).join(',')).join('\r\n') + '\r\n',
     };
   },
 };

@@ -308,6 +308,7 @@ export const ticketOrderEmails = {
         `${order.buyerName}'s payment of ${amount} for ${event.name} came through after the last tickets sold, so no tickets were issued.`,
         'Please refund them under your refund policy. Refunds are yours to pay, directly to the buyer (Ticketing Terms 6.1): e-velope does not pay them for you.',
         `We've told the buyer you'll refund them, and to contact you at ${contact}.`,
+        "Once you've paid it, mark the order as refunded in your ticket sales, with the date and a note such as the EFT reference. The buyer's order page then says so.",
       ],
       facts: [`Buyer: ${order.buyerName}, ${order.buyerEmail}`, ...facts, `Payment reference: ${order.paidReference ?? 'none'}`],
     });

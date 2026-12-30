@@ -172,10 +172,10 @@ describe('paid, but its tickets have sold out', () => {
     // The organiser refunds: telling e-velope to as well would pay it twice.
     expect(flat(alert)).toContain("Don't refund it from Paystack's dashboard as well");
 
-    // The buyer's page says so; the organiser's statement doesn't count it.
+    // The buyer's page says so; the organiser's statement lists it apart.
     expect((await orderStatus(o.token)).body.data).toMatchObject({ status: 'UNDER_REVIEW', refundDue: true, ticketsPdf: null, tickets: [] });
     const statement = await ticketStatementService.statement(s.ev.eventId, 'TENANT_ADMIN', s.org.tenantId, {});
-    expect(JSON.stringify(statement)).not.toContain(o.orderId);
+    expect(statement.items.find((r) => r.orderId === o.orderId)).toMatchObject({ kind: 'PAID_AFTER_SELL_OUT', refundDue: true, tickets: 0 });
   });
 
   const parties = async (s: Selling, orderId: string) => {
