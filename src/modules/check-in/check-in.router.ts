@@ -27,6 +27,20 @@ router.get('/days/:dayId', async (req: Request, res: Response, next: NextFunctio
   } catch (err) { next(err); }
 });
 
+// How many are in, for the scanner to ask after each scan: { arrived,
+// expected, walkIns } (DoorCounts). Can take a second to answer: scanners
+// share one count a second (door-counts.ts).
+router.get('/days/:dayId/counts', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth = req as AuthenticatedRequest;
+    const counts = await checkInService.getDayCounts(
+      req.params['eventId'] as string, req.params['dayId'] as string, auth.user.role, auth.user.tenantId
+    );
+    res.set('Cache-Control', 'no-store');
+    res.status(200).json({ status: 'ok', data: counts });
+  } catch (err) { next(err); }
+});
+
 // Check a guest in for the day. Body: { guestId } or { inviteToken } — exactly
 // one. 201 when newly checked in, 200 when they already were (idempotent).
 router.post('/days/:dayId', async (req: Request, res: Response, next: NextFunction) => {

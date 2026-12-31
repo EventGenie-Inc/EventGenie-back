@@ -1,5 +1,6 @@
 import { type Prisma } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
+import { doorCounts } from './door-counts.js';
 
 // ─────────────────────────────────────────
 //  CHECKING IN A TICKET (ticket sales Round B; STEERING "Check-in")
@@ -60,6 +61,7 @@ export const recordTicketArrival = async (
   if (existing) return { created: false, checkInAt: existing.checkedInAt, checkedBy: existing.checkedBy };
   try {
     const row = await prisma.ticketCheckIn.create({ data: { issuedTicketId: ticketId, eventDayId: dayId, checkedBy: userId } });
+    doorCounts.changed(dayId);
     return { created: true, checkInAt: row.checkedInAt, checkedBy: row.checkedBy };
   } catch (err) {
     if (!isUniqueViolation(err)) throw err;
@@ -68,7 +70,10 @@ export const recordTicketArrival = async (
   }
 };
 
-export const undoTicketArrival = async (ticketId: string, dayId: string): Promise<boolean> =>
-  (await prisma.ticketCheckIn.deleteMany({ where: { issuedTicketId: ticketId, eventDayId: dayId } })).count > 0;
+export const undoTicketArrival = async (ticketId: string, dayId: string): Promise<boolean> => {
+  const { count } = await prisma.ticketCheckIn.deleteMany({ where: { issuedTicketId: ticketId, eventDayId: dayId } });
+  doorCounts.changed(dayId);
+  return count > 0;
+};
 
 // The door list's tickets, a page at a time: roster.repository.ts.

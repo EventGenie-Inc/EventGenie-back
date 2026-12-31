@@ -2,6 +2,7 @@ import prisma from '../../shared/prisma/prisma.client.js';
 import { type Prisma } from '@prisma/client';
 import { GUEST_NOT_AWAITING_APPROVAL } from '../registration-approval/registration-approval-gate.util.js';
 import { PLACES_FROM_RSVP } from '../ticket-order/buyer-guest-where.util.js';
+import { doorCounts } from './door-counts.js';
 
 // One shape for every read here, so a roster row always looks the same
 // whether it came from the whole list or from a single guest. Attendance is
@@ -69,17 +70,23 @@ export const checkInRepository = {
       select: { firstName: true, surname: true },
     }),
 
-  create: (inviteId: string, eventDayId: string, checkedBy: string) =>
-    prisma.checkIn.create({
+  create: async (inviteId: string, eventDayId: string, checkedBy: string) => {
+    const checkIn = await prisma.checkIn.create({
       data: { inviteId, eventDayId, checkedBy },
       select: { checkedInAt: true, checkedBy: true },
-    }),
+    });
+    doorCounts.changed(eventDayId);
+    return checkIn;
+  },
 
   // Undo. A hard delete — a check-in is a fact record with no archived
   // state — of every check-in this guest has for the day, across all of
   // their invites, scoped to the event.
-  deleteForGuestDay: (eventId: string, guestId: string, eventDayId: string) =>
-    prisma.checkIn.deleteMany({
+  deleteForGuestDay: async (eventId: string, guestId: string, eventDayId: string) => {
+    const removed = await prisma.checkIn.deleteMany({
       where: { eventDayId, invite: { guestId, eventId } },
-    }),
+    });
+    doorCounts.changed(eventDayId);
+    return removed;
+  },
 };

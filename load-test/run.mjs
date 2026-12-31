@@ -331,6 +331,12 @@ if (['a', 'b'].includes(scenario)) {
   checks.mostEmailsWaiting = Math.max(...samples.postgres.map((s) => s.emailsWaiting ?? 0));
 } else if (scenario !== 'roster') {
   checks.checkIns = Number(sql('SELECT count(*) FROM "TicketCheckIn"'));
+  // What a phone asking now is told, against the check-ins themselves.
+  if (!k6Env.includes('COUNTS=0')) {
+    const { data } = await get(`/api/events/${'lteventdoor'.padEnd(24, '0')}/check-in/days/${'ltdaydoor'.padEnd(24, '0')}/counts`, 30_000, { headers: signIn('ltorganiser0000000000001', 'organiser1@loadtest.invalid', 'TENANT_ADMIN') });
+    checks.doorCounts = data;
+    checks.doorCountsWrong = Math.abs(data.arrived - checks.checkIns);
+  }
   checks.otherEventCheckIns = Number(sql(`SELECT count(*) FROM "TicketCheckIn" c JOIN "IssuedTicket" i ON i.id = c."issuedTicketId" WHERE i."eventId" <> '${'lteventdoor'.padEnd(24, '0')}'`));
 }
 // Every day's counters against a full count, attending guests included.
