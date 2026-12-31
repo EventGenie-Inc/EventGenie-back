@@ -68,6 +68,8 @@ describe('mark as refunded', () => {
     expect(before).toMatchObject({ status: 'UNDER_REVIEW', refundDue: true, organiserRefund: null });
     const listed = async () => ((await get(s, '/orders')).body.data.items as { id: string }[]).find((o) => o.id === orderId);
     expect(await listed()).toMatchObject({ refundDue: true, organiserRefundedOn: null });
+    const due = async () => ((await get(s, '/orders?refundDue=SOLD_OUT')).body.data.items as { id: string }[]).map((o) => o.id);
+    expect(await due()).toEqual([orderId]);
     const calls = fakePaystack.calls.length;
 
     const res = await refunded(s, orderId, { refundedOn: saDay(), note: `  ${NOTE} ` });
@@ -96,6 +98,7 @@ describe('mark as refunded', () => {
     expect(JSON.stringify(view)).not.toContain(NOTE);
     expect(await refundsDue()).toBe(dueBefore - 1);
     expect(await listed()).toMatchObject({ status: 'REFUNDED', refundDue: false, organiserRefundedOn: saDay() });
+    expect(await due()).toEqual([]);
     // With the refunds recorded by cancelling tickets.
     expect((await get(s, '/refunds')).body.data).toMatchObject({ items: [{ orderId, amountCents: totalCents, refundedOn: saDay(), methodNote: NOTE, tickets: [] }], totals: { records: 1, amountCents: totalCents } });
   });

@@ -5,6 +5,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { describe, it, expect, afterAll, beforeAll, beforeEach, vi } from 'vitest';
 import request from 'supertest';
 import app from '../../src/app.js';
+import { Prisma } from '@prisma/client';
 import { headersFor, installFirebaseMock } from '../helpers/team.js';
 import { guestService } from '../../src/modules/guest/guest.service.js';
 import { guestRepository } from '../../src/modules/guest/guest.repository.js';
@@ -79,6 +80,21 @@ describe('pages', () => {
     expect((await read('?limit=3&list=tickets')).guests).toEqual([]);
   });
 
+  it('a page is filled when the next buyers by name have no ticket for the day', async () => {
+    // More of them than a page's worth of orders: two orders are read for a page of one.
+    const other = await sellingEvent();
+    for (const [name, ticketTypeId] of [['Aa', other.saturday], ['Ab', other.saturday], ['Ac', other.saturday], ['Ba', other.general], ['Bb', other.general]] as const) {
+      const res = await checkout(other, [{ ticketTypeId, quantity: 1 }], { buyer: { name, email: `b-${randomUUID()}@test.invalid`, phone: '082 123 4567' } });
+      await payOnly(await latestReference(res.body.data.orderId));
+    }
+    const page = (after: string[] | null) => roster.findTicketPage({ eventId: other.ev.eventId, dayId: other.ev.dayIds[0]!, search: '', status: 'all', limit: 1, after });
+    const first = await page(null);
+    expect(first.map((t) => t.buyerName)).toEqual(['Ba']);
+    const second = await page(roster.ticketCursor(first[0]!));
+    expect(second.map((t) => t.buyerName)).toEqual(['Bb']);
+    expect(await page(roster.ticketCursor(second[0]!))).toEqual([]);
+  });
+
   it('search finds a buyer without their accent, a ticket number, a guest by their host', async () => {
     expect((await read('?search=elodie')).tickets.map((t) => t.buyerName)).toEqual(['Élodie Roux', 'Élodie Roux']);
     const one = (await read()).tickets[4]!;
@@ -103,7 +119,7 @@ describe('one ticket by hand', () => {
     const checkedIn = await request(app).post(`/api/events/${s.ev.eventId}/check-in/days/${dayId}`).set(headersFor(s.org.admin)).send({ ticketId: ticket.ticketId });
     expect([checkedIn.status, checkedIn.body.data.ticket.ticketId, checkedIn.body.data.ticket.checkedIn]).toEqual([201, ticket.ticketId, true]);
     // The list's queries are the only raw ones on this route.
-    expect(lists[0]!.mock.calls.filter(([q]) => /IssuedTicket/.test(((q as { strings?: string[] }).strings ?? (q as unknown as string[])).join(' ')))).toEqual([]);
+    expect(lists[0]!.mock.calls.filter((call) => /IssuedTicket/.test(Prisma.sql(...(call as unknown as [TemplateStringsArray, ...unknown[]])).sql))).toEqual([]);
     vi.restoreAllMocks();
     installFirebaseMock();
     // Sent again (its answer was lost): still in, since the first time.

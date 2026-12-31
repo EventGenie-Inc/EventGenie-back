@@ -1,6 +1,7 @@
 import crypto from 'crypto';
-import { type Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
+import { inBoth } from '../../shared/prisma/set-join.util.js';
 import { attendingCount } from '../event-day/attending-count.js';
 import { answerRows, type RsvpAnswer } from '../rsvp/rsvp-answers.util.js';
 
@@ -70,38 +71,30 @@ export const eventPublicRepository = {
     await tx.$queryRaw`SELECT "id" FROM "Event" WHERE "id" = ${eventId} FOR UPDATE`;
   },
 
-  // One round trip for every count (see RegistrationSeats).
+  // One round trip for every count (see RegistrationSeats), as fast just after
+  // an import as any other time (set-join.util.ts).
   countSeats: async (eventId: string, tx?: Tx): Promise<RegistrationSeats> => {
-    const rows = await db(tx).$queryRaw<{ primaryGuests: bigint; registeredSeats: bigint; totalGuests: bigint }[]>`
-      SELECT
-        (SELECT COUNT(*) FROM "Guest" g
-          WHERE g."eventId" = ${eventId} AND g."isArchived" = false AND g."hostGuestId" IS NULL
-            AND g."source" IS NULL
-        ) AS "primaryGuests",
-        (SELECT COUNT(*) FROM "Guest" g
-          WHERE g."eventId" = ${eventId} AND g."isArchived" = false AND g."hostGuestId" IS NULL
-            AND g."selfRegisteredAt" IS NOT NULL
-            AND EXISTS (
-              SELECT 1 FROM "Invite" i
-              WHERE i."guestId" = g."id" AND i."isArchived" = false AND i."status" <> 'DECLINED'
-            )
-        )
-        +
-        (SELECT COUNT(*) FROM "Guest" p
-          JOIN "Guest" h ON h."id" = p."hostGuestId"
-          WHERE p."eventId" = ${eventId} AND p."isArchived" = false
-            AND h."isArchived" = false AND h."selfRegisteredAt" IS NOT NULL
-        ) AS "registeredSeats",
-        (SELECT COUNT(*) FROM "Guest" g
-          WHERE g."eventId" = ${eventId} AND g."isArchived" = false
-            AND g."source" IS NULL
-        ) AS "totalGuests"`;
-    const row = rows[0];
-    return {
-      primaryGuests: Number(row?.primaryGuests ?? 0),
-      registeredSeats: Number(row?.registeredSeats ?? 0),
-      totalGuests: Number(row?.totalGuests ?? 0),
-    };
+    const registrants = Prisma.sql`
+      SELECT g."id" AS "k" FROM "Guest" g
+      WHERE g."eventId" = ${eventId} AND g."isArchived" = false AND g."selfRegisteredAt" IS NOT NULL`;
+    const coming = inBoth(
+      Prisma.sql`${registrants} AND g."hostGuestId" IS NULL`,
+      Prisma.sql`SELECT i."guestId" AS "k" FROM "Invite" i WHERE i."eventId" = ${eventId} AND i."isArchived" = false AND i."status" <> 'DECLINED'`,
+      Prisma.sql`l."k" AS "guestId"`
+    );
+    const theirPlusOnes = inBoth(
+      Prisma.sql`SELECT p."hostGuestId" AS "k" FROM "Guest" p WHERE p."eventId" = ${eventId} AND p."isArchived" = false AND p."hostGuestId" IS NOT NULL`,
+      registrants,
+      Prisma.sql`l."k"`
+    );
+    const [row] = await db(tx).$queryRaw<RegistrationSeats[]>`
+      SELECT own."primaryGuests", own."totalGuests",
+        ((SELECT COUNT(DISTINCT c."guestId") FROM (${coming}) c) + (SELECT COUNT(*) FROM (${theirPlusOnes}) p))::int AS "registeredSeats"
+      FROM (
+        SELECT (COUNT(*) FILTER (WHERE g."hostGuestId" IS NULL))::int AS "primaryGuests", COUNT(*)::int AS "totalGuests" FROM "Guest" g
+        WHERE g."eventId" = ${eventId} AND g."isArchived" = false AND g."source" IS NULL
+      ) own`;
+    return row!;
   },
 
   // The live guest on this event with this email, compared in normal form

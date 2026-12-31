@@ -38,9 +38,10 @@ export const guestTicketLabels = (orders: GuestTicketOrder[] | undefined): Guest
 const ticketsCell = (labels: GuestTicketLabel[]): string =>
   labels.map((l) => `${l.name} · ${l.typeName}${l.status === 'VALID' ? '' : ' (cancelled)'}`).join('; ');
 
-// The orders a guest's tickets came from: any order that issued tickets.
+// The orders a guest's tickets came from. One that issued none has no labels;
+// asking the database to leave it out made the guest list slow just after a
+// big sale (set-join.util.ts).
 export const GUEST_TICKET_ORDERS_INCLUDE = {
-  where: { tickets: { some: {} } },
   orderBy: { createdAt: 'asc' },
   select: {
     buyerName: true,

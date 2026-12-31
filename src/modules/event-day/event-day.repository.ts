@@ -1,8 +1,11 @@
 import { Prisma } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
+import { inBoth } from '../../shared/prisma/set-join.util.js';
 import { withPlainDayCoordinates } from '../event/event-coordinates.util.js';
 import { type DayVenue } from './event-day-venue.util.js';
-import { PLACES_FROM_RSVP } from '../ticket-order/buyer-guest-where.util.js';
+import { admittingTickets, guestsFromRsvp, idsOf, orderItems } from '../event/event-people.sql.js';
+
+const eventsOfDays = (days: Prisma.Sql): Prisma.Sql => Prisma.sql`ARRAY(SELECT e."eventId" FROM "EventDay" e WHERE e."id" = ANY(${days}))`;
 
 // Values are validated and normalised by event-day.service.ts before they
 // get here (label trimmed, date parsed, venue resolved) — this file only
@@ -106,15 +109,22 @@ export const eventDayRepository = {
   // both.
   countAttendingByDay: async (eventDayIds: string[], db: Db = prisma): Promise<Map<string, number>> => {
     if (eventDayIds.length === 0) return new Map();
-    const rows = await db.attendance.groupBy({
-      by: ['eventDayId'],
-      where: {
-        eventDayId: { in: eventDayIds },
-        invite: { isArchived: false, status: 'ACCEPTED', guest: { pendingApproval: false, ...PLACES_FROM_RSVP } },
-      },
-      _count: { _all: true },
-    });
-    return new Map(rows.map((r) => [r.eventDayId, r._count._all]));
+    const days = idsOf(eventDayIds);
+    const events = eventsOfDays(days);
+    const accepted = inBoth(
+      Prisma.sql`SELECT i."guestId" AS "k", i."id" FROM "Invite" i WHERE i."eventId" = ANY(${events}) AND i."isArchived" = false AND i."status" = 'ACCEPTED'`,
+      guestsFromRsvp(events, Prisma.sql`g."pendingApproval" = false`),
+      Prisma.sql`l."id" AS "k"`
+    );
+    const attending = inBoth(
+      Prisma.sql`SELECT a."inviteId" AS "k", a."eventDayId" FROM "Attendance" a WHERE a."eventDayId" = ANY(${days})`,
+      accepted,
+      Prisma.sql`l."eventDayId"`
+    );
+    const rows = await db.$queryRaw<{ eventDayId: string; n: number }[]>`
+      SELECT "eventDayId", COUNT(*)::int AS "n"
+      FROM (${attending}) x GROUP BY "eventDayId"`;
+    return new Map(rows.map((r) => [r.eventDayId, r.n]));
   },
 
   // Tickets admitting each of these days (day-capacity.util.ts's
@@ -132,28 +142,29 @@ export const eventDayRepository = {
     db: Db = prisma
   ): Promise<Map<string, { sold: number; held: number }>> => {
     if (eventDayIds.length === 0) return new Map();
+    const days = idsOf(eventDayIds);
+    const events = eventsOfDays(days);
+    const sold = inBoth(
+      Prisma.sql`SELECT t."orderItemId" AS "k", t."eventId" FROM (${admittingTickets(events)}) t`,
+      orderItems(events),
+      Prisma.sql`l."eventId", r."admitsAllDays", r."admittedDayIds", 1 AS "sold", 0 AS "held"`
+    );
+    const held = inBoth(
+      Prisma.sql`SELECT o."id" AS "k", o."eventId" FROM "TicketOrder" o WHERE o."eventId" = ANY(${events}) AND o."status" IN ('PENDING', 'FAILED') AND o."holdReleasedAt" IS NULL`,
+      Prisma.sql`SELECT i.*, i."orderId" AS "k" FROM (SELECT "orderId", "quantity", "admitsAllDays", "admittedDayIds" FROM (${orderItems(events)}) q) i`,
+      Prisma.sql`l."eventId", r."admitsAllDays", r."admittedDayIds", 0 AS "sold", r."quantity" AS "held"`
+    );
     const rows = await db.$queryRaw<{ eventDayId: string; sold: number; held: number }[]>`
-      SELECT d."id" AS "eventDayId",
-        (SELECT COUNT(*)::int
-           FROM "IssuedTicket" it
-           JOIN "TicketOrder" o ON o."id" = it."orderId"
-           JOIN "TicketOrderItem" oi ON oi."id" = it."orderItemId"
-          WHERE it."eventId" = d."eventId"
-            AND it."status" = 'VALID'
-            AND (o."status" = 'PAID' OR (o."status" = 'UNDER_REVIEW' AND o."reviewReason" = 'DISPUTE'))
-            AND (oi."admitsAllDays" OR d."id" = ANY(oi."admittedDayIds"))) AS "sold",
-        (SELECT COALESCE(SUM(oi."quantity"), 0)::int
-           FROM "TicketOrder" o
-           JOIN "TicketOrderItem" oi ON oi."orderId" = o."id"
-          WHERE ${withHeld}
-            AND o."eventId" = d."eventId"
-            AND o."status" IN ('PENDING', 'FAILED')
-            AND o."holdReleasedAt" IS NULL
-            AND (oi."admitsAllDays" OR d."id" = ANY(oi."admittedDayIds"))) AS "held"
+      SELECT d."id" AS "eventDayId", COALESCE(SUM(n."sold"), 0)::int AS "sold", COALESCE(SUM(n."held"), 0)::int AS "held"
       FROM "EventDay" d
-      WHERE d."id" IN (${Prisma.join(eventDayIds)})
-    `;
-    return new Map(rows.map((r) => [r.eventDayId, { sold: Number(r.sold), held: Number(r.held) }]));
+      LEFT JOIN (
+        SELECT "eventId", "admitsAllDays", "admittedDayIds", SUM("sold") AS "sold", SUM("held") AS "held"
+        FROM (${sold} ${withHeld ? Prisma.sql`UNION ALL ${held}` : Prisma.empty}) t
+        GROUP BY 1, 2, 3
+      ) n ON n."eventId" = d."eventId" AND (n."admitsAllDays" OR d."id" = ANY(n."admittedDayIds"))
+      WHERE d."id" = ANY(${days})
+      GROUP BY d."id"`;
+    return new Map(rows.map((r) => [r.eventDayId, { sold: r.sold, held: r.held }]));
   },
 
   // The live days among these ids that have a capacity, with what the

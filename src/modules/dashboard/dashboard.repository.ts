@@ -1,9 +1,11 @@
 import { Prisma, type EventStatus, type InviteStatus } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
+import { inBoth, withAny } from '../../shared/prisma/set-join.util.js';
+import { countArrivedTickets } from '../check-in/roster.repository.js';
+import { eventDayRepository } from '../event-day/event-day.repository.js';
+import { admittingTickets, guestsFromRsvp, idsOf } from '../event/event-people.sql.js';
 import { eventStateWhere, unfinishedDay } from '../event/event-state-where.util.js';
-import { FROM_REGISTRATION, GUEST_NOT_AWAITING_APPROVAL } from '../registration-approval/registration-approval-gate.util.js';
 import { SEAT_ROLES } from '../subscription-tier-config/seat-tier-enforcement.util.js';
-import { CONFIRMED_ORDER, PLACES_FROM_RSVP } from '../ticket-order/buyer-guest-where.util.js';
 import { vendorSpaceStateOf, type VendorSpaceItemState } from '../vendor/vendor.repository.js';
 import { type TeamRole } from './dashboard.types.js';
 
@@ -15,14 +17,14 @@ export interface DashboardEventScope {
 
 const eventsWhere = ({ tenantId, eventIds }: DashboardEventScope): Prisma.EventWhereInput => ({ tenantId, ...(eventIds && { id: { in: eventIds } }) });
 
-// The invites on the door list's terms (check-in.repository.ts) of events
-// that are live now. A registration awaiting approval isn't in yet; a ticket
-// holder's place is their ticket.
-const livePlaces = (scope: DashboardEventScope, now: Date, guest: Prisma.GuestWhereInput): Prisma.InviteWhereInput => ({
-  isArchived: false,
-  event: { AND: [eventsWhere(scope), eventStateWhere('LIVE', now)] },
-  guest: { AND: [{ isArchived: false, ...GUEST_NOT_AWAITING_APPROVAL, ...PLACES_FROM_RSVP }, guest] },
-});
+const liveEventIds = async (scope: DashboardEventScope, now: Date): Promise<string[]> =>
+  (await prisma.event.findMany({ where: { AND: [eventsWhere(scope), eventStateWhere('LIVE', now)] }, select: { id: true } })).map((e) => e.id);
+
+// The guests on the door list's terms (check-in.repository.ts): a
+// registration awaiting approval isn't in yet; a ticket holder's place is
+// their ticket.
+const guestsOnList = (events: Prisma.Sql): Prisma.Sql =>
+  guestsFromRsvp(events, Prisma.sql`g."isArchived" = false AND g."pendingApproval" = false AND g."registrationDeclinedAt" IS NULL`);
 
 // Counts only, each one query however many events, guests or vendors there
 // are. Who may see them is dashboard.service.ts's.
@@ -67,66 +69,83 @@ export const dashboardRepository = {
     return { count, next };
   },
 
-  // The people an organiser invited to live events, by their answer.
-  countInvitesByAnswer: async (scope: DashboardEventScope, now: Date): Promise<Record<InviteStatus, number>> => {
-    const rows = await prisma.invite.groupBy({
-      by: ['status'],
-      where: livePlaces(scope, now, { NOT: FROM_REGISTRATION }),
-      _count: { _all: true },
-    });
-    const count = (status: InviteStatus) => rows.find((row) => row.status === status)?._count._all ?? 0;
-    return { PENDING: count('PENDING'), ACCEPTED: count('ACCEPTED'), DECLINED: count('DECLINED') };
+  // The people of live events: those an organiser invited, by their answer,
+  // and those who registered (FROM_REGISTRATION). One who registered and has
+  // since said no gave their place up (event-public.repository.ts's
+  // countSeats).
+  countInvites: async (scope: DashboardEventScope, now: Date): Promise<{ byAnswer: Record<InviteStatus, number>; registered: number }> => {
+    const events = idsOf(await liveEventIds(scope, now));
+    const guests = withAny(
+      Prisma.sql`SELECT g."id", g."selfRegisteredAt" IS NOT NULL AS "registered", COALESCE(g."hostGuestId", '') AS "k" FROM (SELECT p."k" AS "id", p."selfRegisteredAt", p."hostGuestId" FROM (${guestsOnList(events)}) p) g`,
+      Prisma.sql`SELECT h."id" AS "k" FROM "Guest" h WHERE h."eventId" = ANY(${events}) AND h."selfRegisteredAt" IS NOT NULL`,
+      Prisma.sql`l."id" AS "k", (l."registered" OR r."k" IS NOT NULL) AS "registered"`
+    );
+    const invites = Prisma.sql`SELECT i."guestId" AS "k", i."status" FROM "Invite" i WHERE i."eventId" = ANY(${events}) AND i."isArchived" = false`;
+    const rows = await prisma.$queryRaw<{ status: InviteStatus; registered: boolean; n: number }[]>`
+      SELECT "status", "registered", COUNT(*)::int AS "n"
+      FROM (${inBoth(invites, guests, Prisma.sql`l."status", r."registered"`)}) x
+      GROUP BY 1, 2`;
+    const count = (status: InviteStatus, registered: boolean) => rows.find((row) => row.status === status && row.registered === registered)?.n ?? 0;
+    return {
+      byAnswer: { PENDING: count('PENDING', false), ACCEPTED: count('ACCEPTED', false), DECLINED: count('DECLINED', false) },
+      registered: count('PENDING', true) + count('ACCEPTED', true),
+    };
   },
 
-  // The people registered for live events: one who has since said no gave
-  // their place up (event-public.repository.ts's countSeats).
-  countRegistered: (scope: DashboardEventScope, now: Date): Promise<number> =>
-    prisma.invite.count({ where: { ...livePlaces(scope, now, FROM_REGISTRATION), status: { not: 'DECLINED' } } }),
-
   // The tickets that admit someone to a live event, one person each.
-  countTicketHolders: (scope: DashboardEventScope, now: Date): Promise<number> =>
-    prisma.issuedTicket.count({ where: { status: 'VALID', order: CONFIRMED_ORDER, event: { AND: [eventsWhere(scope), eventStateWhere('LIVE', now)] } } }),
+  countTicketHolders: async (scope: DashboardEventScope, now: Date): Promise<number> => {
+    const [row] = await prisma.$queryRaw<{ n: number }[]>`
+      SELECT COUNT(*)::int AS "n" FROM (${admittingTickets(idsOf(await liveEventIds(scope, now)))}) t`;
+    return row!.n;
+  },
 
   // Expected and arrived on the published events' days in [from, to], as each
   // day's door list counts them (check-in.service.ts's countRows, and its
-  // valid tickets), in one statement: "arrived, and had said yes to that same
-  // day" can't be said in a Prisma filter. An online day has no door.
+  // valid tickets). An online day has no door.
   countCheckIns: async ({ tenantId, eventIds }: DashboardEventScope, from: Date, to: Date): Promise<{ expected: number; checkedIn: number; walkIns: number }> => {
-    const [row] = await prisma.$queryRaw<{ expected: number; checkedIn: number; walkIns: number }[]>`
-      WITH "door" AS (
-        SELECT d."id" AS "dayId", d."eventId"
-          FROM "EventDay" d
-          JOIN "Event" e ON e."id" = d."eventId"
-         WHERE e."tenantId" = ${tenantId}
-           AND e."status" = 'PUBLISHED' AND e."isArchived" = false
-           ${eventIds ? Prisma.sql`AND e."id" = ANY(${eventIds}::text[])` : Prisma.empty}
-           AND d."isArchived" = false AND d."locationType" IS DISTINCT FROM 'ONLINE'
-           AND d."date" BETWEEN ${from}::date AND ${to}::date
-      ), "person" AS (
-        SELECT (i."status" = 'ACCEPTED' AND a."id" IS NOT NULL) AS "expected", c."id" IS NOT NULL AS "arrived"
-          FROM "door"
-          JOIN "Invite" i ON i."eventId" = "door"."eventId" AND i."isArchived" = false
-          JOIN "InviteEventDay" ied ON ied."inviteId" = i."id" AND ied."eventDayId" = "door"."dayId"
-          JOIN "Guest" g ON g."id" = i."guestId" AND g."isArchived" = false
-           AND g."pendingApproval" = false AND g."registrationDeclinedAt" IS NULL AND g."source" IS NULL
-          LEFT JOIN "Attendance" a ON a."inviteId" = i."id" AND a."eventDayId" = "door"."dayId"
-          LEFT JOIN "CheckIn" c ON c."inviteId" = i."id" AND c."eventDayId" = "door"."dayId"
-         WHERE NOT EXISTS (
-           SELECT 1 FROM "TicketOrder" o JOIN "IssuedTicket" t ON t."orderId" = o."id" AND t."status" = 'VALID'
-            WHERE o."guestId" = g."id" AND (o."status" = 'PAID' OR (o."status" = 'UNDER_REVIEW' AND o."reviewReason" = 'DISPUTE')))
-        UNION ALL
-        SELECT true, tc."id" IS NOT NULL
-          FROM "door"
-          JOIN "IssuedTicket" t ON t."eventId" = "door"."eventId" AND t."status" = 'VALID'
-          JOIN "TicketOrder" o ON o."id" = t."orderId" AND (o."status" = 'PAID' OR (o."status" = 'UNDER_REVIEW' AND o."reviewReason" = 'DISPUTE'))
-          JOIN "TicketOrderItem" oi ON oi."id" = t."orderItemId" AND (oi."admitsAllDays" OR "door"."dayId" = ANY(oi."admittedDayIds"))
-          LEFT JOIN "TicketCheckIn" tc ON tc."issuedTicketId" = t."id" AND tc."eventDayId" = "door"."dayId"
-      )
-      SELECT COUNT(*) FILTER (WHERE "expected")::int AS "expected",
-             COUNT(*) FILTER (WHERE "expected" AND "arrived")::int AS "checkedIn",
-             COUNT(*) FILTER (WHERE NOT "expected" AND "arrived")::int AS "walkIns"
-        FROM "person"`;
-    return row!;
+    const days = await prisma.eventDay.findMany({
+      where: {
+        isArchived: false,
+        date: { gte: from, lte: to },
+        OR: [{ locationType: null }, { locationType: { not: 'ONLINE' } }],
+        event: { ...eventsWhere({ tenantId, eventIds }), status: 'PUBLISHED', isArchived: false },
+      },
+      select: { id: true, eventId: true },
+    });
+    if (days.length === 0) return { expected: 0, checkedIn: 0, walkIns: 0 };
+    const dayIds = idsOf(days.map((d) => d.id));
+    const events = idsOf([...new Set(days.map((d) => d.eventId))]);
+    // Everyone on the list, then what each has on each day: invited to it,
+    // said yes to it, checked in.
+    const people = inBoth(
+      Prisma.sql`SELECT i."guestId" AS "k", i."id", i."status" FROM "Invite" i WHERE i."eventId" = ANY(${events}) AND i."isArchived" = false`,
+      guestsOnList(events),
+      Prisma.sql`l."id" AS "k", l."status"`
+    );
+    const marks = (table: Prisma.Sql, mark: string): Prisma.Sql =>
+      inBoth(
+        Prisma.sql`SELECT m."inviteId" AS "k", m."eventDayId" FROM ${table} m WHERE m."eventDayId" = ANY(${dayIds})`,
+        Prisma.sql`SELECT "k", "status" FROM "people"`,
+        Prisma.sql`l."k", l."eventDayId", r."status", ${mark}::text AS "mark"`
+      );
+    const [[guests], soldByDay, arrivedTickets] = await Promise.all([
+      prisma.$queryRaw<{ expected: number; checkedIn: number; walkIns: number }[]>`
+        WITH "people" AS MATERIALIZED (${people}),
+        "place" AS (
+          SELECT bool_or("mark" = 'yes') AND MIN("status"::text) = 'ACCEPTED' AS "expected", bool_or("mark" = 'in') AS "arrived"
+          FROM (${marks(Prisma.sql`"InviteEventDay"`, 'invited')} UNION ALL ${marks(Prisma.sql`"Attendance"`, 'yes')} UNION ALL ${marks(Prisma.sql`"CheckIn"`, 'in')}) m
+          GROUP BY "k", "eventDayId"
+          HAVING bool_or("mark" = 'invited')
+        )
+        SELECT COUNT(*) FILTER (WHERE "expected")::int AS "expected",
+               COUNT(*) FILTER (WHERE "expected" AND "arrived")::int AS "checkedIn",
+               COUNT(*) FILTER (WHERE NOT "expected" AND "arrived")::int AS "walkIns"
+          FROM "place"`,
+      eventDayRepository.countTicketsByDay(days.map((d) => d.id), false),
+      countArrivedTickets(days.map((d) => d.eventId), days.map((d) => d.id)),
+    ]);
+    const tickets = [...soldByDay.values()].reduce((n, day) => n + day.sold, 0);
+    return { expected: guests!.expected + tickets, checkedIn: guests!.checkedIn + arrivedTickets, walkIns: guests!.walkIns };
   },
 
   // `spaces`: the caller's vendors, archived ones included.

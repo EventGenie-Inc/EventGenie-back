@@ -1,5 +1,7 @@
 import { Prisma, type MessageCreditPool, type MessageCreditShortfallResolution } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
+import { inBoth } from '../../shared/prisma/set-join.util.js';
+import { guestsFromRsvp, idsOf } from '../event/event-people.sql.js';
 import { type CreditChannel, type CreditType, CREDIT_REASONS } from './message-credit.types.js';
 import { PLACES_FROM_RSVP } from '../ticket-order/buyer-guest-where.util.js';
 
@@ -74,29 +76,26 @@ const REFUNDABLE = { quantity: { gt: 0 }, reason: { not: CREDIT_REASONS.REFUND }
 // Round 7c: a guest an organiser's message can be for. Live, not a plus-one
 // (covered by their host, never contacted) and not a registration awaiting
 // approval (nothing reaches them until approved).
-const MESSAGEABLE_GUEST = { isArchived: false, hostGuestId: null, pendingApproval: false } as const satisfies Prisma.GuestWhereInput;
+const MESSAGEABLE_GUEST = Prisma.sql`g."isArchived" = false AND g."hostGuestId" IS NULL AND g."pendingApproval" = false`;
+
+const messageableGuests = (events: Prisma.Sql): Prisma.Sql =>
+  Prisma.sql`SELECT g."eventId", g."id" FROM "Guest" g WHERE g."eventId" = ANY(${events}) AND ${MESSAGEABLE_GUEST}`;
 
 // ...and invited but not replied: their live invitation reached them and is
 // still PENDING, and their places don't come from a ticket (a ticket holder
 // counts as having accepted, PLACES_FROM_RSVP). Whom a reminder is for.
-const PENDING_GUEST = {
-  ...MESSAGEABLE_GUEST,
-  ...PLACES_FROM_RSVP,
-  invites: { some: { isArchived: false, status: 'PENDING', deliveredAt: { not: null } } },
-} as const satisfies Prisma.GuestWhereInput;
+const pendingGuests = (events: Prisma.Sql): Prisma.Sql =>
+  inBoth(
+    guestsFromRsvp(events, MESSAGEABLE_GUEST),
+    Prisma.sql`SELECT DISTINCT i."guestId" AS "k" FROM "Invite" i WHERE i."eventId" = ANY(${events}) AND i."isArchived" = false AND i."status" = 'PENDING' AND i."deliveredAt" IS NOT NULL`,
+    Prisma.sql`l."eventId"`
+  );
 
-// The most guests matching `where` on any one of `eventIds` (0 for none):
-// a count per event, only the largest read back.
-const largestPerEvent = async (eventIds: string[], where: Prisma.GuestWhereInput): Promise<number> => {
-  if (!eventIds.length) return 0;
-  const [top] = await prisma.guest.groupBy({
-    by: ['eventId'],
-    where: { ...where, eventId: { in: eventIds } },
-    _count: { id: true },
-    orderBy: { _count: { id: 'desc' } },
-    take: 1,
-  });
-  return top?._count.id ?? 0;
+// The most of these guests on any one event (0 for none).
+const largestPerEvent = async (guests: Prisma.Sql): Promise<number> => {
+  const [top] = await prisma.$queryRaw<{ n: number }[]>`
+    SELECT COUNT(*)::int AS "n" FROM (${guests}) x GROUP BY "eventId" ORDER BY 1 DESC LIMIT 1`;
+  return top?.n ?? 0;
 };
 
 export const messageCreditRepository = {
@@ -104,9 +103,11 @@ export const messageCreditRepository = {
   // given events (the organisation's active ones), the most guests who are
   // invited and haven't replied on any one, and the most guests on any one.
   largestGuestCounts: async (eventIds: string[]): Promise<{ largestPendingGuests: number; largestEventGuests: number }> => {
+    if (eventIds.length === 0) return { largestPendingGuests: 0, largestEventGuests: 0 };
+    const events = idsOf(eventIds);
     const [largestPendingGuests, largestEventGuests] = await Promise.all([
-      largestPerEvent(eventIds, PENDING_GUEST),
-      largestPerEvent(eventIds, MESSAGEABLE_GUEST),
+      largestPerEvent(pendingGuests(events)),
+      largestPerEvent(messageableGuests(events)),
     ]);
     return { largestPendingGuests, largestEventGuests };
   },

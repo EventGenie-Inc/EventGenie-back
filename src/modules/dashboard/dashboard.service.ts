@@ -131,13 +131,12 @@ const eventsSection = async (scope: DashboardEventScope, now: Date): Promise<Das
 };
 
 const guestsSection = async (scope: DashboardEventScope, now: Date): Promise<DashboardGuests> => {
-  const [answers, registered, ticketHolders, checkIns] = await Promise.all([
-    dashboardRepository.countInvitesByAnswer(scope, now),
-    dashboardRepository.countRegistered(scope, now),
+  const [{ byAnswer, registered }, ticketHolders, checkIns] = await Promise.all([
+    dashboardRepository.countInvites(scope, now),
     dashboardRepository.countTicketHolders(scope, now),
     dashboardRepository.countCheckIns(scope, plusDays(today(now), -WINDOW_DAYS), plusDays(today(now), WINDOW_DAYS)),
   ]);
-  const { ACCEPTED: yes, DECLINED: no, PENDING: waiting } = answers;
+  const { ACCEPTED: yes, DECLINED: no, PENDING: waiting } = byAnswer;
   const invited = yes + no + waiting;
   return { invited, registered, ticketHolders, total: invited + registered + ticketHolders, rsvps: { yes, no, waiting }, checkIns };
 };

@@ -50,6 +50,7 @@ separate clean-up.)
 
 Newest first:
 
+- 2026-12-31 · `2026-12-31-0754-eg-80-seat-count.md` · EG-80, scale and load testing, Round 3d (backend, `feat/eg-80-seat-count`): counting an event's guests is fast however many were just added: joins Postgres can't plan badly (`set-join.util.ts`) for the seats, the days, the dashboard, the console, the door and the credits, the same for the guest list and the door list's tickets, and three indexes; the orders list takes `?refundDue=PAID_TWICE` or `SOLD_OUT` · Merged into dev 2026-12-31
 - 2026-12-30 · `2026-12-30-2230-eg-80-busy-retry.md` · EG-80, scale and load testing, Round 3b (frontend, `feat/eg-80-busy-retry`, on the backend's Rounds 3 and 3c): a "busy" answer is waited out and the request sent again, in one place and only when that is safe, buyers and scanners reading "We're busy right now, still trying…"; one checkout key per basket, so never a second order; the scanner keeps its scan and reads its two numbers without the door list; the door list a page at a time, searched and filtered by the server once a day has more than 1,000 people; an order paid twice shown and marked refunded like one paid after sell-out; "Your tickets will also be emailed to…" · Merged into dev 2026-12-31
 - 2026-12-30 · `2026-12-30-2146-eg-80-door-counts.md` · EG-80, scale and load testing, Round 3c (backend, `feat/eg-80-door-counts`): the scanner's two numbers come from `GET …/check-in/days/:dayId/counts` (`{ arrived, expected, walkIns }`), counted once a second for all scanners together, always with the asker's own scan in it, instead of the 1.1 MB door list. One server with the counts asked after every green: 5,000 scans a minute within half a second, full at about 8,000 (600 with the list) · Merged into dev 2026-12-31
 - 2026-12-30 · `2026-12-30-1500-eg-80-speed.md` · EG-80, scale and load testing, Round 3 (backend, `feat/eg-80-speed`): the event page and checkout read maintained counters instead of counting; a short line at the door, then a quick 503 `SERVER_BUSY`, instead of a 30-second hang; the door list paged and exports streamed, nothing holding the server over about 100 ms; Firebase tokens checked here, never per request at Google; an order paid twice refunded and shown like one paid after sell-out; purchases safe to send again, for the frontend's retry (round 3b); browsers remember for ten minutes that they may send a request, so a scan is 2 requests, not 4. One server: about 1,800 buyers a minute (Round 2: about 1,000), 2,000 buyers after 100 tickets with none failed, 10,000 scans a minute (600 with the list today's scanner reads after every green: open item 8) · Merged into dev 2026-12-30
@@ -158,6 +159,7 @@ Newest first:
 One line each, newest first. Where an older section below disagrees, the
 rule here wins; its changelog has the detail.
 
+- A count that joins an event's guests to their invitations, answers, orders or tickets uses `inBoth`, `withAny` or `without` (`src/shared/prisma/set-join.util.ts`), each side limited to its event or day, never an ordinary JOIN, EXISTS or Prisma relation filter: just after a big import or sale Postgres can plan those to read the whole table once per guest. A page of a list reads its tables one at a time, by the ids it has. (`2026-12-31-0754-eg-80-seat-count.md`)
 - The frontend sends a request again by itself in one place, `core/http/network-retry.interceptor.ts`: after `SERVER_BUSY` anything, after `SERVER_BUSY_UNCERTAIN` or a lost answer only what `core/http/safe-to-resend.ts` lists (a copy of the backend's "Safe to send again": add a route only when that has it), never after a 4xx. A time limit on such a request is `TRY_TIMEOUT_MS`, not a `timeout()` around it. A screen with a write that isn't on the list calls `rereadWhenUnknown` (`core/http/busy.ts`), so an unknown outcome is read again, not guessed. (`2026-12-30-2230-eg-80-busy-retry.md`)
 - Whatever records or undoes a check-in calls `doorCounts.changed(dayId)` (`check-in/door-counts.ts`) once it is saved, or a scanner is shown a number without its own scan. Nothing that records a check-in waits for a count or starts one, and no counter of arrivals is kept: every scan at a gate would wait its turn for that one row. (`2026-12-30-2146-eg-80-door-counts.md`)
 - Database connections (`src/shared/prisma/database-pool.ts`): at most 20 a server and 5 seconds' wait for one. While others queue for one, a new request waits at the door in turn (`database-busy.middleware.ts`), signed-in people first (both tokens checked with the keys in memory, never a call to Google, and not again by `authenticate`), for at most 5 seconds: then 503 `SERVER_BUSY` with `Retry-After`. A write that was let in and then got no connection is 503 `SERVER_BUSY_UNCERTAIN`: it may have been done. `/health`, Paystack's webhook and the feature flags never wait (`NEVER_HELD`: only what must be answered at once and needs no database, or has its own answer). Settings: `DATABASE_POOL_MAX` (20), `DATABASE_POOL_WAIT_MS` (5000), `DATABASE_BUSY_AFTER_MS` (5000). (`2026-12-30-1500-eg-80-speed.md`)
@@ -4989,7 +4991,7 @@ GET  …/summary → { types: [{ ticketTypeId, name, status, priceCents, quantit
                    remaining, revenueCents }],
                    days: [{ eventDayId, label, capacity, sold, held, guests, remaining }],
                    totals: { sold, revenueCents } }
-GET  …/orders[?status&search&page&pageSize] → { page, pageSize, total, items: [{ id, status,
+GET  …/orders[?status&refundDue&search&page&pageSize] → { page, pageSize, total, items: [{ id, status,
        reviewReason, disputeStatus, oversold, buyer: { name, email, phone },
        items: [{ ticketTypeId, typeName, quantity, unitPriceCents }],
        amounts: { subtotalCents, feesCents, totalCents, currency }, createdAt, paidAt,
@@ -4998,6 +5000,9 @@ GET  …/orders[?status&search&page&pageSize] → { page, pageSize, total, items
 POST …/orders/:orderId/cancel { reason, ticketIds? } → { orderId, emailSent,
        cancelled: [{ ticketId, number, wasCheckedIn, checkedInDays }] }
 ```
+
+`refundDue` (EG-80, Round 3d): `PAID_TWICE`, orders with a second payment still
+to be refunded, or `SOLD_OUT`, orders paid after sell-out and not refunded yet.
 
 `revenueCents` is the organiser's: the ticket price of tickets still valid,
 never the fees. `days`: every live day by date, with the tickets admitting

@@ -298,7 +298,7 @@ export const guestService = {
     // like add and import. A plus-one doesn't count toward the plan's limit
     // (guestRepository.countForEvent), only toward the ceiling and the cap.
     await guestRepository.withEventGuestLock(guest.eventId, async (tx) => {
-      const seatsBefore = await eventPublicRepository.countSeats(guest.eventId, tx);
+      const seatsBefore = event.registrationCap === null ? null : await eventPublicRepository.countSeats(guest.eventId, tx);
       if (guest.isArchived) {
         if (guest.hostGuestId) await assertWithinGuestCeiling(guest.eventId, 1, tx);
         else await assertGuestsCreatable(event, 1, tx);
@@ -322,7 +322,7 @@ export const guestService = {
       // (registration-rules.util.ts). Counted after the write, exactly as
       // registration counts it; a restore that adds seats past the cap is
       // refused and the whole restore rolls back.
-      if (event.registrationCap !== null) {
+      if (event.registrationCap !== null && seatsBefore) {
         const seatsAfter = await eventPublicRepository.countSeats(guest.eventId, tx);
         if (seatsAfter.registeredSeats > seatsBefore.registeredSeats && seatsAfter.registeredSeats > event.registrationCap) {
           throw new HttpError(
