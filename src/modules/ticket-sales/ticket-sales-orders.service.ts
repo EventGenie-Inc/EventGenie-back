@@ -1,6 +1,8 @@
 import ExcelJS from 'exceljs';
-import { type PlatformRole, type Prisma, type TicketCancelReasonCode, type TicketFeePayer, type TicketOrderStatus } from '@prisma/client';
+import { type PlatformRole, Prisma, type TicketCancelReasonCode, type TicketFeePayer, type TicketOrderStatus } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
+import { inBoth } from '../../shared/prisma/set-join.util.js';
+import { admittingTickets, idsOf, orderItems } from '../event/event-people.sql.js';
 import { HttpError } from '../../shared/errors/http-error.js';
 import { eventService } from '../event/event.service.js';
 import { adminAuditService } from '../admin-audit/admin-audit.service.js';
@@ -11,7 +13,7 @@ import { orderMoney } from '../ticket-order/ticket-order-money.util.js';
 import { ticketOrderEmails } from '../ticket-order/ticket-order-emails.js';
 import { formatSaLocal } from '../reminder-schedule/reminder-schedule-time.util.js';
 import { isRefundDue, namedTicket, ticketLabel } from '../ticket-order/ticket-order-view.js';
-import { isDuplicateRefundDue } from '../ticket-order/duplicate-payment.util.js';
+import { DUPLICATE_REFUNDS_DUE, isDuplicateRefundDue } from '../ticket-order/duplicate-payment.util.js';
 import { ticketSalesCounts } from '../ticket/ticket-sales-count.util.js';
 import { countDayBreakdown, dayPlacesLeft } from '../event-day/day-capacity.util.js';
 import { PAYMENT_TRANSACTION_OPTIONS } from '../payment-webhook/payment-context.util.js';
@@ -142,6 +144,21 @@ const refundView = (r: Awaited<ReturnType<typeof refundRecordsOf>>[number]) => (
 
 const MAX_REASON = 500;
 const PAGE_SIZE_MAX = 100;
+// ?refundDue=: orders whose buyer the organiser still has to refund, because
+// the payment came after the tickets had sold out (isRefundDue) or was the
+// order's second (isDuplicateRefundDue).
+const REFUND_DUE_KINDS = ['PAID_TWICE', 'SOLD_OUT'];
+
+const refundDueWhere = async (eventId: string, kind: string): Promise<Prisma.TicketOrderWhereInput> => {
+  if (kind === 'SOLD_OUT') return { status: 'UNDER_REVIEW', reviewReason: 'SOLD_OUT' };
+  const due = await prisma.$queryRaw<{ orderId: string }[]>`
+    SELECT DISTINCT "orderId" FROM (${inBoth(
+      Prisma.sql`SELECT o."id" AS "k" FROM "TicketOrder" o WHERE o."eventId" = ${eventId}`,
+      DUPLICATE_REFUNDS_DUE,
+      Prisma.sql`l."k" AS "orderId"`
+    )}) x`;
+  return { id: { in: due.map((o) => o.orderId) } };
+};
 const ORDER_STATUSES: TicketOrderStatus[] = ['PENDING', 'PAID', 'FAILED', 'EXPIRED', 'UNDER_REVIEW', 'REFUNDED', 'REVERSED'];
 
 
@@ -156,14 +173,14 @@ export const ticketSalesOrdersService = {
     const types = await prisma.ticket.findMany({ where: { eventId, isArchived: false }, orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }] });
     const counts = await ticketSalesCounts(types.map((t) => t.id));
     // Counted by the database, by CONFIRMED_ORDER's rule (EG-80, Round 3).
+    const events = idsOf([eventId]);
+    const priced = inBoth(
+      Prisma.sql`SELECT t."orderItemId" AS "k", t."ticketTypeId" FROM (${admittingTickets(events)}) t`,
+      orderItems(events),
+      Prisma.sql`l."ticketTypeId", r."unitPriceCents"`
+    );
     const sales = await prisma.$queryRaw<{ ticketTypeId: string; sold: number; revenueCents: number }[]>`
-      SELECT it."ticketTypeId", COUNT(*)::int AS "sold", SUM(oi."unitPriceCents")::float8 AS "revenueCents"
-      FROM "IssuedTicket" it
-      JOIN "TicketOrder" o ON o."id" = it."orderId"
-      JOIN "TicketOrderItem" oi ON oi."id" = it."orderItemId"
-      WHERE it."eventId" = ${eventId} AND it."status" = 'VALID'
-        AND (o."status" = 'PAID' OR (o."status" = 'UNDER_REVIEW' AND o."reviewReason" = 'DISPUTE'))
-      GROUP BY it."ticketTypeId"`;
+      SELECT "ticketTypeId", COUNT(*)::int AS "sold", SUM("unitPriceCents")::float8 AS "revenueCents" FROM (${priced}) x GROUP BY 1`;
     const rows = types.map((t) => {
       const mine = sales.find((s) => s.ticketTypeId === t.id);
       const count = counts.get(t.id) ?? { sold: 0, held: 0 };
@@ -208,10 +225,12 @@ export const ticketSalesOrdersService = {
     const pageSize = Math.min(PAGE_SIZE_MAX, Math.max(1, Number.parseInt(String(query['pageSize'] ?? '25'), 10) || 25));
     const status = typeof query['status'] === 'string' ? query['status'].toUpperCase() : null;
     if (status && !ORDER_STATUSES.includes(status as TicketOrderStatus)) throw new HttpError(400, 'Unknown order status.');
+    const refundDue = typeof query['refundDue'] === 'string' && query['refundDue'] ? query['refundDue'].toUpperCase() : null;
+    if (refundDue && !REFUND_DUE_KINDS.includes(refundDue)) throw new HttpError(400, 'refundDue must be PAID_TWICE or SOLD_OUT.');
     const search = typeof query['search'] === 'string' ? query['search'].trim() : '';
     const where: Prisma.TicketOrderWhereInput = {
       eventId,
-      ...(status && { status: status as TicketOrderStatus }),
+      AND: [status ? { status: status as TicketOrderStatus } : {}, refundDue ? await refundDueWhere(eventId, refundDue) : {}],
       ...(search && {
         OR: [
           { buyerName: { contains: search, mode: 'insensitive' } },

@@ -2,6 +2,7 @@ import { Readable, type Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { Prisma, type PlatformRole, type TicketOrderStatus } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
+import { inBoth } from '../../shared/prisma/set-join.util.js';
 import { restBetweenBatches } from '../../shared/utils/send-as-written.util.js';
 import { centsToDecimalString } from '../../shared/payments/money.util.js';
 import { formatSaLocal } from '../reminder-schedule/reminder-schedule-time.util.js';
@@ -66,6 +67,13 @@ interface Position {
   paymentId: string;
 }
 
+const secondPayments = (eventId: string): Prisma.Sql =>
+  inBoth(
+    Prisma.sql`SELECT o."id" AS "k" FROM "TicketOrder" o WHERE o."eventId" = ${eventId}`,
+    Prisma.sql`SELECT p."orderId" AS "k", p."id", p."duplicatePaidAt" FROM "TicketOrderPayment" p WHERE p."duplicatePaidAt" IS NOT NULL`,
+    Prisma.sql`r."duplicatePaidAt" AS "paidAt", l."k" AS "orderId", r."id" AS "paymentId"`
+  );
+
 // Which rows, in order: the orders paid (one held for a payment mismatch
 // never was: both its dates are null) and the duplicate payments.
 const findPositions = (eventId: string, page: { after?: Position; skip?: number; take: number }) =>
@@ -74,9 +82,7 @@ const findPositions = (eventId: string, page: { after?: Position; skip?: number;
       SELECT COALESCE(o."paidAt", o."soldOutPaidAt") AS "paidAt", o."id" AS "orderId", '' AS "paymentId"
       FROM "TicketOrder" o WHERE o."eventId" = ${eventId} AND (o."paidAt" IS NOT NULL OR o."soldOutPaidAt" IS NOT NULL)
       UNION ALL
-      SELECT p."duplicatePaidAt", o."id", p."id"
-      FROM "TicketOrder" o JOIN "TicketOrderPayment" p ON p."orderId" = o."id"
-      WHERE o."eventId" = ${eventId} AND p."duplicatePaidAt" IS NOT NULL
+      SELECT p."paidAt", p."orderId", p."paymentId" FROM (${secondPayments(eventId)}) p
     ) r
     ${page.after ? Prisma.sql`WHERE (r."paidAt", r."orderId", r."paymentId") > (${page.after.paidAt}, ${page.after.orderId}, ${page.after.paymentId})` : Prisma.empty}
     ORDER BY r."paidAt", r."orderId", r."paymentId"

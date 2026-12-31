@@ -1,13 +1,14 @@
 import crypto from 'crypto';
 import prisma from '../../shared/prisma/prisma.client.js';
-import { type EventStatus, type Prisma } from '@prisma/client';
+import { inBoth } from '../../shared/prisma/set-join.util.js';
+import { type EventStatus, Prisma } from '@prisma/client';
 import { type CreateEventDto, type UpdateEventDto } from './event.types.js';
 import { withPlainCoordinates } from './event-coordinates.util.js';
 import { parseDeadline } from './event-rsvp-deadline.util.js';
 import { syncEventActivity } from '../activity/event-activity.sync.js';
 import { eventAssignmentRepository } from '../event-assignment/event-assignment.repository.js';
 import { MEDIA_PURGES_INCLUDE } from './event-media-retention.util.js';
-import { PLACES_FROM_RSVP } from '../ticket-order/buyer-guest-where.util.js';
+import { guestsFromRsvp, idsOf } from './event-people.sql.js';
 import { eventFinishesAt, type StatusDerivableEvent } from './event-status.util.js';
 import { CARD_DESIGN_INCLUDE } from './event-card-image.util.js';
 
@@ -69,6 +70,12 @@ export type EventArchiveFilter = 'LIVE' | 'ARCHIVED' | 'ALL';
 
 const archiveWhere = (filter: EventArchiveFilter) =>
   filter === 'LIVE' ? { isArchived: false } : filter === 'ARCHIVED' ? { isArchived: true } : {};
+
+// How many of these invitations are for one of these guests.
+const countPlaces = async (invites: Prisma.Sql, guests: Prisma.Sql): Promise<number> => {
+  const [row] = await prisma.$queryRaw<{ n: number }[]>`SELECT COUNT(*)::int AS "n" FROM (${inBoth(invites, guests, Prisma.sql`l."k"`)}) x`;
+  return row!.n;
+};
 
 export const eventRepository = {
 
@@ -273,7 +280,10 @@ export const eventRepository = {
   // plan, so a buyer's place is counted once, in the day counts' sold
   // tickets.
   countAcceptedInvitesForEvent: (eventId: string) =>
-    prisma.invite.count({ where: { eventId, isArchived: false, status: 'ACCEPTED', guest: { pendingApproval: false, ...PLACES_FROM_RSVP } } }),
+    countPlaces(
+      Prisma.sql`SELECT i."guestId" AS "k" FROM "Invite" i WHERE i."eventId" = ${eventId} AND i."isArchived" = false AND i."status" = 'ACCEPTED'`,
+      guestsFromRsvp(idsOf([eventId]), Prisma.sql`g."pendingApproval" = false`)
+    ),
 
   // Registrations awaiting the organiser's approval: `registrations` the
   // registrants, `guests` their seats (registrants and plus-ones, live
@@ -281,7 +291,10 @@ export const eventRepository = {
   countPendingApprovalForEvent: async (eventId: string) => {
     const [registrations, guests] = await Promise.all([
       prisma.guest.count({ where: { eventId, isArchived: false, hostGuestId: null, pendingApproval: true } }),
-      prisma.invite.count({ where: { eventId, isArchived: false, guest: { isArchived: false, pendingApproval: true } } }),
+      countPlaces(
+        Prisma.sql`SELECT i."guestId" AS "k" FROM "Invite" i WHERE i."eventId" = ${eventId} AND i."isArchived" = false`,
+        Prisma.sql`SELECT g."id" AS "k" FROM "Guest" g WHERE g."eventId" = ${eventId} AND g."isArchived" = false AND g."pendingApproval" = true`
+      ),
     ]);
     return { registrations, guests };
   },

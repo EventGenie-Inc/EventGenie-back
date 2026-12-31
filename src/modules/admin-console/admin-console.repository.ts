@@ -1,5 +1,7 @@
 import { Prisma, type InviteStatus, type PlatformRole } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
+import { inBoth, withAny } from '../../shared/prisma/set-join.util.js';
+import { idsOf } from '../event/event-people.sql.js';
 import { type ConsoleEventStatus } from './admin-console.types.js';
 import { GUEST_TICKET_ORDERS_INCLUDE } from '../guest/guest-export.util.js';
 import { eventStateWhere } from '../event/event-state-where.util.js';
@@ -208,23 +210,24 @@ export const adminConsoleRepository = {
     const counts = new Map<string, { byStatus: Partial<Record<InviteStatus, number>>; checkedIn: number }>();
     if (eventIds.length === 0) return counts;
     for (const id of eventIds) counts.set(id, { byStatus: {}, checkedIn: 0 });
-    const [byStatus, checkedIn] = await Promise.all([
-      prisma.invite.groupBy({
-        by: ['eventId', 'status'],
-        where: { eventId: { in: eventIds }, isArchived: false, guest: { isArchived: false, pendingApproval: false } },
-        _count: { _all: true },
-      }),
-      prisma.$queryRaw<{ eventId: string; n: bigint }[]>`
-        SELECT i."eventId", COUNT(DISTINCT i."id") AS n
-        FROM "Invite" i
-        JOIN "Guest" g ON g."id" = i."guestId"
-        JOIN "CheckIn" c ON c."inviteId" = i."id"
-        WHERE i."eventId" IN (${Prisma.join(eventIds)})
-          AND i."isArchived" = false AND g."isArchived" = false AND g."pendingApproval" = false
-        GROUP BY i."eventId"`,
-    ]);
-    for (const row of byStatus) counts.get(row.eventId)!.byStatus[row.status] = row._count._all;
-    for (const row of checkedIn) counts.get(row.eventId)!.checkedIn = Number(row.n);
+    const events = idsOf(eventIds);
+    const invites = inBoth(
+      Prisma.sql`SELECT i."guestId" AS "k", i."id", i."eventId", i."status" FROM "Invite" i WHERE i."eventId" = ANY(${events}) AND i."isArchived" = false`,
+      Prisma.sql`SELECT g."id" AS "k" FROM "Guest" g WHERE g."eventId" = ANY(${events}) AND g."isArchived" = false AND g."pendingApproval" = false`,
+      Prisma.sql`l."id" AS "k", l."eventId", l."status"`
+    );
+    const arrived = Prisma.sql`
+      SELECT DISTINCT c."inviteId" AS "k" FROM "CheckIn" c
+      WHERE c."eventDayId" = ANY(ARRAY(SELECT d."id" FROM "EventDay" d WHERE d."eventId" = ANY(${events})))`;
+    const rows = await prisma.$queryRaw<{ eventId: string; status: InviteStatus; n: number; checkedIn: number }[]>`
+      SELECT "eventId", "status", COUNT(*)::int AS "n", (COUNT(*) FILTER (WHERE "arrived"))::int AS "checkedIn"
+      FROM (${withAny(invites, arrived, Prisma.sql`l."eventId", l."status", r."k" IS NOT NULL AS "arrived"`)}) x
+      GROUP BY 1, 2`;
+    for (const row of rows) {
+      const count = counts.get(row.eventId)!;
+      count.byStatus[row.status] = row.n;
+      count.checkedIn += row.checkedIn;
+    }
     return counts;
   },
 

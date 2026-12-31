@@ -224,6 +224,42 @@ describe('mark as refunded', () => {
   });
 });
 
+describe('the orders list, only those due a refund', () => {
+  const listed = async (s: Selling, query: string) => {
+    const res = await get(s, `/orders?${query}`);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const ids = (res.body.data.items as { id: string }[]).map((o) => o.id);
+    return { ids, total: res.body.data.total as number };
+  };
+
+  it('?refundDue=PAID_TWICE: the order until its second payment is refunded, and the total agrees', async () => {
+    const o = await paidTwice();
+    const once = await checkout(o.s, [{ ticketTypeId: o.s.general, quantity: 1 }]);
+    fakePaystack.pay(await latestReference(once.body.data.orderId));
+    expect((await listed(o.s, '')).total).toBe(2);
+    expect(await listed(o.s, 'refundDue=PAID_TWICE')).toEqual({ ids: [o.orderId], total: 1 });
+    expect(await listed(o.s, 'refundDue=paid_twice&status=PAID&search= ')).toEqual({ ids: [o.orderId], total: 1 });
+    expect(await listed(o.s, 'refundDue=PAID_TWICE&status=PENDING')).toEqual({ ids: [], total: 0 });
+    // Paid twice, not after sell-out; and another event's is not here.
+    expect(await listed(o.s, 'refundDue=SOLD_OUT')).toEqual({ ids: [], total: 0 });
+    expect(await listed(await sellingEvent(), 'refundDue=PAID_TWICE')).toEqual({ ids: [], total: 0 });
+
+    expect((await refunded(o.s, o.orderId, { refundedOn: saDay(), note: NOTE, paymentId: o.paymentId })).status).toBe(200);
+    expect(await listed(o.s, 'refundDue=PAID_TWICE')).toEqual({ ids: [], total: 0 });
+  });
+
+  it('two second payments on one order list it once', async () => {
+    const o = await paidTwice();
+    await prisma.ticketOrderPayment.create({ data: { orderId: o.orderId, reference: `third-${o.orderId}`, status: 'DUPLICATE', duplicatePaidAt: new Date() } });
+    expect(await listed(o.s, 'refundDue=PAID_TWICE')).toEqual({ ids: [o.orderId], total: 1 });
+  });
+
+  it('anything else is a 400', async () => {
+    const s = await sellingEvent();
+    expect((await get(s, '/orders?refundDue=yes')).status).toBe(400);
+  });
+});
+
 describe('the payout statement', () => {
   it('has the second payment as its own row, due and then refunded, and the totals match the payout both times', async () => {
     const o = await paidTwice(829);

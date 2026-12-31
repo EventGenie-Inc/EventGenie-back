@@ -1055,6 +1055,10 @@ model Guest {
   // guest who RSVP'd, and the ones that admit this guest as a plus-one.
   checkInPasses          CheckInPass[]          @relation("CheckInPassGuest")
   plusOneCheckInPasses   CheckInPass[]          @relation("CheckInPassPlusOne")
+
+  // EG-80, Round 3d: an event's guests, and a host's plus-ones.
+  @@index([eventId])
+  @@index([hostGuestId])
 }
 
 // ─────────────────────────────────────────
@@ -1168,6 +1172,7 @@ model Attendance {
   eventDay EventDay @relation(fields: [eventDayId], references: [id])
 
   @@unique([inviteId, eventDayId])
+  @@index([eventDayId])
 }
 
 // ─────────────────────────────────────────

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, it, expect, afterAll, afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import request from 'supertest';
 import app from '../../src/app.js';
+import { Prisma } from '@prisma/client';
 import { assign, createEventWithDay, headersFor, installFirebaseMock, type Actor } from '../helpers/team.js';
 import { buildPassPayload } from '../../src/modules/check-in-pass/check-in-pass-token.util.js';
 import { type DayRoster } from '../../src/modules/check-in/check-in.types.js';
@@ -70,9 +71,10 @@ const invite = async (s: Selling, firstName: string, answer: 'yes' | 'no' | null
 };
 
 // The statements that count who is in: one for each count of the day.
-type RawCall = [{ strings?: string[] } | string[], ...unknown[]];
-const textOf = ([q]: RawCall): string => ((q as { strings?: string[] }).strings ?? (q as string[])).join(' ');
-const isCount = (call: RawCall): boolean => /FROM "TicketCheckIn" WHERE/.test(textOf(call));
+// The whole text, with the pieces a statement is built from.
+type RawCall = [TemplateStringsArray, ...unknown[]];
+const textOf = (call: RawCall): string => Prisma.sql(...call).sql;
+const isCount = (call: RawCall): boolean => /'CANCELLED', 'REFUNDED', 'REVERSED'/.test(textOf(call));
 const watchQueries = () => {
   const spy = vi.spyOn(prisma, '$queryRaw');
   return { counts: () => (spy.mock.calls as unknown as RawCall[]).filter(isCount).length, all: () => (spy.mock.calls as unknown as RawCall[]).map(textOf) };
@@ -159,7 +161,7 @@ describe('the numbers', () => {
     try {
       const queries = watchQueries();
       expect((await asked(s, kept)).expected).toBe(7080);
-      const countsEveryTicket = () => queries.all().filter((q) => /FROM "IssuedTicket" it\s+JOIN "TicketOrder"/.test(q)).length;
+      const countsEveryTicket = () => queries.all().filter((q) => /FROM "TicketOrderItem"/.test(q)).length;
       expect(countsEveryTicket()).toBe(0);
       await asked(s, fresh);
       expect(countsEveryTicket()).toBe(1);

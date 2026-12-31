@@ -1,4 +1,4 @@
-import { type Prisma, type TicketOrderPayment } from '@prisma/client';
+import { Prisma, type TicketOrderPayment } from '@prisma/client';
 
 // ─────────────────────────────────────────
 //  AN ORDER PAID TWICE (EG-80, Round 3)
@@ -23,6 +23,11 @@ export const DUPLICATE_REFUND_DUE = {
   organiserRefundedOn: null,
   takenBackAs: null,
 } satisfies Prisma.TicketOrderPaymentWhereInput;
+
+// The same, by order (set-join.util.ts).
+export const DUPLICATE_REFUNDS_DUE = Prisma.sql`
+  SELECT p."orderId" AS "k" FROM "TicketOrderPayment" p
+  WHERE p."status" = 'DUPLICATE' AND p."duplicatePaidAt" IS NOT NULL AND p."organiserRefundedOn" IS NULL AND p."takenBackAs" IS NULL`;
 
 // An attempt Paystack could still say was paid.
 export const isOpenAttempt = (p: Pick<TicketOrderPayment, 'status'>): boolean => p.status === 'INITIATED' || p.status === 'FAILED';
