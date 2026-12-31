@@ -123,7 +123,11 @@ log(`Stadium Night: ${await sell('sale', sale, saleTypes)} tickets sold`);
 
 const doorTypes = types([80_000, 10_000, 5_000]);
 const door = await event('door', 'Stadium Night (the door)', 'b'.repeat(64), day(0), CAPACITY, doorTypes);
-log(`the door: ${await sell('door', door, doorTypes)} tickets issued`);
+const doorSold = await sell('door', door, doorTypes);
+// As its own sales would have left it: a day with a capacity has a counter
+// from its first checkout on (ticket-stock.repository.ts).
+await q('INSERT INTO "EventDayTicketCount" ("eventDayId","soldCount") VALUES ($1,$2)', [door.dayId, doorSold]);
+log(`the door: ${doorSold} tickets issued`);
 
 const otherTypes = [{ key: 'gen', name: 'General', price: 45_000, quantity: 1_000, sold: 1_000 }];
 const other = await event('othr', 'Another Night', 'c'.repeat(64), day(0), null, otherTypes);

@@ -86,8 +86,12 @@ export const measureCpu = async ({ base, get, sql, signIn, qrCode, log }) => {
     }, each: 40, warm: 20,
   });
   await measure('scan', () => ask('POST', `${doorDay}/scan`, { eventDayId: id('ltdaydoor'), payload: qrCode('door', ++ticket) }, scanners[ticket % 100]));
-  if (process.env.CPU_DOOR_LIST === '0') return results;
   const day = `${doorDay}/days/${id('ltdaydoor')}`;
+  // Nobody scans meanwhile, so nobody waits: the request alone, with a share
+  // of the one count a second.
+  let phone = 0;
+  await measure('how many are in', () => ask('GET', `${day}/counts`, null, scanners[phone++ % 100]));
+  if (process.env.CPU_DOOR_LIST === '0') return results;
   await measure('door list opened', () => ask('GET', day, null, organiser), { each: 2, warm: 1, atOnce: 1 });
   await measure('one ticket checked in by hand', () => ask('POST', day, { ticketId: `ltkdoor${String(90_000 + ++ticket % 4000).padStart(17, '0')}` }, organiser), { each: 2, warm: 1, atOnce: 1 });
   return results;

@@ -1,6 +1,7 @@
 import { type EventStatus, type PlatformRole } from '@prisma/client';
 import { toDayVenueView } from '../event-day/event-day-venue.util.js';
 import { checkInRepository, type RosterInvite } from './check-in.repository.js';
+import { doorCounts } from './door-counts.js';
 import { findTicket, recordTicketArrival, ticketAdmits, ticketAdmitsDay, undoTicketArrival, type TicketForCheckIn } from './ticket-check-in.js';
 import {
   countRosterGuests,
@@ -22,6 +23,7 @@ import {
   type DayRoster,
   type DayRosterQuery,
   type DayRosterRow,
+  type DoorCounts,
   type RsvpForDay,
   type UndoCheckInResult,
   type DayRosterTicketRow,
@@ -157,7 +159,7 @@ const onePerGuest = (invites: RosterInvite[]): RosterInvite[] => {
   return [...byGuest.values()];
 };
 
-// Resolves the tenant gate AND the day in one place, for all three methods.
+// Resolves the tenant gate AND the day in one place, for every method.
 const loadEventAndDay = async (eventId: string, dayId: string, role: PlatformRole, tenantId: string | null) => {
   // The LEAN gate: this needs only ownership, the effective status
   // (assertCheckInOpen) and the event's days (the day lookup just below) —
@@ -252,6 +254,13 @@ export const checkInService = {
       ticketCounts,
       paging: { limit: page.limit, guestsNext: nextCursor(guests, page.limit, guestCursor), ticketsNext: nextCursor(tickets, page.limit, ticketCursor) },
     };
+  },
+
+  // The scanner's numbers for the day (EG-80, Round 3c). The door list's own
+  // gate, for every request; the count is shared (door-counts.ts).
+  getDayCounts: async (eventId: string, dayId: string, requestingRole: PlatformRole, tenantId: string | null): Promise<DoorCounts> => {
+    await loadEventAndDay(eventId, dayId, requestingRole, tenantId);
+    return doorCounts.get(eventId, dayId);
   },
 
   // Idempotent: checking in someone already checked in for this day is a

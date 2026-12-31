@@ -50,6 +50,7 @@ separate clean-up.)
 
 Newest first:
 
+- 2026-12-30 · `2026-12-30-2146-eg-80-door-counts.md` · EG-80, scale and load testing, Round 3c (backend, `feat/eg-80-door-counts`): the scanner's two numbers come from `GET …/check-in/days/:dayId/counts` (`{ arrived, expected, walkIns }`), counted once a second for all scanners together, always with the asker's own scan in it, instead of the 1.1 MB door list. One server with the counts asked after every green: 5,000 scans a minute within half a second, full at about 8,000 (600 with the list) · Merged into dev 2026-12-31
 - 2026-12-30 · `2026-12-30-1500-eg-80-speed.md` · EG-80, scale and load testing, Round 3 (backend, `feat/eg-80-speed`): the event page and checkout read maintained counters instead of counting; a short line at the door, then a quick 503 `SERVER_BUSY`, instead of a 30-second hang; the door list paged and exports streamed, nothing holding the server over about 100 ms; Firebase tokens checked here, never per request at Google; an order paid twice refunded and shown like one paid after sell-out; purchases safe to send again, for the frontend's retry (round 3b); browsers remember for ten minutes that they may send a request, so a scan is 2 requests, not 4. One server: about 1,800 buyers a minute (Round 2: about 1,000), 2,000 buyers after 100 tickets with none failed, 10,000 scans a minute (600 with the list today's scanner reads after every green: open item 8) · Merged into dev 2026-12-30
 - 2026-12-30 · `2026-12-30-1322-eg-80-ticket-states.md` · EG-80, scale and load testing, Round 2b (frontend, `feat/eg-80-ticket-states`): buyers see "Preparing your tickets…" until the PDF can be downloaded (order page and guest portal), "We're confirming your payment with Paystack" while a payment is checked, and what happens to a payment that came after sell-out, before and after its refund; organisers see those orders as "Due a refund", with a notice and "Mark as refunded", and their rows in the payout statement · Merged into dev 2026-12-30
 - 2026-12-30 · `2026-12-30-1230-eg-80-sold-out-refunds.md` · EG-80, scale and load testing, Round 2c (backend, `feat/eg-80-sold-out-refunds`): organisers can mark a payment that came after sell-out as refunded (the date and a note, audited), the buyer's order page says so, and the payout statement and its CSV list these payments, with totals that match the payout · Merged into dev 2026-12-30
@@ -156,6 +157,7 @@ Newest first:
 One line each, newest first. Where an older section below disagrees, the
 rule here wins; its changelog has the detail.
 
+- Whatever records or undoes a check-in calls `doorCounts.changed(dayId)` (`check-in/door-counts.ts`) once it is saved, or a scanner is shown a number without its own scan. Nothing that records a check-in waits for a count or starts one, and no counter of arrivals is kept: every scan at a gate would wait its turn for that one row. (`2026-12-30-2146-eg-80-door-counts.md`)
 - Database connections (`src/shared/prisma/database-pool.ts`): at most 20 a server and 5 seconds' wait for one. While others queue for one, a new request waits at the door in turn (`database-busy.middleware.ts`), signed-in people first (both tokens checked with the keys in memory, never a call to Google, and not again by `authenticate`), for at most 5 seconds: then 503 `SERVER_BUSY` with `Retry-After`. A write that was let in and then got no connection is 503 `SERVER_BUSY_UNCERTAIN`: it may have been done. `/health`, Paystack's webhook and the feature flags never wait (`NEVER_HELD`: only what must be answered at once and needs no database, or has its own answer). Settings: `DATABASE_POOL_MAX` (20), `DATABASE_POOL_WAIT_MS` (5000), `DATABASE_BUSY_AFTER_MS` (5000). (`2026-12-30-1500-eg-80-speed.md`)
 - The browser sends a request again by itself after a 503 "busy" or a lost answer, so a new POST, PUT or DELETE is safe to repeat (the second changes nothing and answers like the first), or is left out of "Safe to send again" in the changelog. A purchase with no payment link after a minute is one whose start died: the same purchase starts afresh (`standingPending`, `src/shared/payments/pending-checkout.util.ts`). Test with `tests/payments/safe-to-repeat.ts`. (`2026-12-30-1500-eg-80-speed.md`)
 - Nothing holds the event loop for more than about 100 ms. A list that grows with an event is paged or read in batches; a download is sent as it is made (`sendAsWritten`, with `restBetweenBatches` between batches). Check with `node load-test/run.mjs roster`. (`2026-12-30-1500-eg-80-speed.md`)
@@ -392,7 +394,7 @@ before the pilot merge:
 | `/invites/:id` (GET, PUT, DELETE), `/:id/reactivate`, `/:id/resend` | **fixed** (`inviteInScope`; gated on the invite's own event) |
 | `/invites/send`, `/invites/remind` (body `guestIds`) | safe (queried by the URL's event; a guest of another event the caller can see is skipped and named, any other id refuses the whole request naming nobody: `sortOutUnsendable`) |
 | `/memory-hub/:id…`, `/memory-hub/:hubId/items…` | **fixed** in the wave 2 follow-ups |
-| `/check-in/days/:dayId`, `…/guests/:guestId` (and an `inviteToken`) | safe (the day from the event's own days; guest and token looked up by event) |
+| `/check-in/days/:dayId`, `…/counts`, `…/guests/:guestId` (and an `inviteToken`) | safe (the day from the event's own days; guest and token looked up by event) |
 | `/check-in/scan` (body `eventDayId`, a pass id in the payload) | safe (the day from the event's own days, else 404; a pass of another event is `WRONG_EVENT` and names nothing; a ticket the same) |
 | `/check-in/days/:dayId/tickets/:ticketId`, body `ticketId` | safe (the ticket's own `eventId` must be the URL's, else 404) |
 | `/ticket-sales/orders/:orderId/cancel` (body `ticketIds`) | safe (the order looked up by id and event; a ticket not the order's is 404) |
@@ -5787,6 +5789,19 @@ and the list's undo removes either.
   cancelled."); another day, or an online one, `WRONG_DAY` naming its days.
   The RSVP reconcile only ever revokes RSVP passes. A paid public event
   issues no RSVP passes, and an old one found there is revoked at its scan.
+- **The scanner's numbers** (EG-80, Round 3c): `GET
+  /api/events/:eventId/check-in/days/:dayId/counts` → `{ arrived, expected,
+  walkIns }`, guests and tickets together, for whoever may open the door list
+  (asked on every request, never kept). `arrived` is everyone who is in,
+  walk-ins included; `walkIns` how many of them are guests who hadn't said
+  yes; `expected` those who said yes or hold a valid ticket, from the day's
+  counters when it has them (`EventDayTicketCount`). The scanner asks after
+  each green. A server counts a day at most once a second and everyone asking
+  shares it (`check-in/door-counts.ts`): whoever asks after a check-in waits
+  for the next count, so the answer always has their own scan in it. At a
+  quiet door that is at once, at a busy one up to a second. A cancelled
+  ticket, a new reply, or a scan another server recorded shows within a
+  second.
 - **One active pass per person per day**, by a partial unique index; a pass
   is never edited except to REVOKED (`revokedAt`, `revokeReason`) and never
   deleted. Who a pass admits is decided in one place,

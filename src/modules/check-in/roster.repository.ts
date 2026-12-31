@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import prisma from '../../shared/prisma/prisma.client.js';
+import { type DoorCounts } from './check-in.types.js';
 
 // ─────────────────────────────────────────
 //  THE DOOR LIST, A PAGE AT A TIME (EG-80, Round 3)
@@ -75,24 +76,36 @@ export const findTicketPage = ({ eventId, dayId, search, status, limit, after }:
 
 export const ticketCursor = (r: RosterTicketRow): string[] => [r.buyerName, r.orderCreatedAt, r.orderId, String(r.indexInOrder)];
 
-export const countRosterTickets = async (eventId: string, dayId: string): Promise<{ valid: number; arrived: number }> => {
-  // A day with a counter already knows how many (ticket-stock.repository.ts).
-  const [counted, arrived] = await Promise.all([
-    prisma.eventDayTicketCount.findUnique({ where: { eventDayId: dayId }, select: { soldCount: true } }),
-    prisma.$queryRaw<{ n: number }[]>`
-      SELECT COUNT(*)::int AS "n" FROM "TicketCheckIn" c
-      JOIN "IssuedTicket" it ON it."id" = c."issuedTicketId"
-      JOIN "TicketOrder" o ON o."id" = it."orderId"
-      JOIN "TicketOrderItem" oi ON oi."id" = it."orderItemId"
-      WHERE c."eventDayId" = ${dayId} AND ${ADMITTED_TICKET(eventId, dayId)}`,
-  ]);
-  if (counted) return { valid: counted.soldCount, arrived: arrived[0]!.n };
+// A day with a counter already knows how many tickets it sold, and how many
+// guests said yes (ticket-stock.repository.ts).
+const keptCounts = (dayId: string) =>
+  prisma.eventDayTicketCount.findUnique({ where: { eventDayId: dayId }, select: { soldCount: true, attendingCount: true } });
+
+const countValidTickets = async (eventId: string, dayId: string): Promise<number> => {
   const [all] = await prisma.$queryRaw<{ n: number }[]>`
     SELECT COUNT(*)::int AS "n" FROM "IssuedTicket" it
     JOIN "TicketOrder" o ON o."id" = it."orderId"
     JOIN "TicketOrderItem" oi ON oi."id" = it."orderItemId"
     WHERE ${ADMITTED_TICKET(eventId, dayId)}`;
-  return { valid: all!.n, arrived: arrived[0]!.n };
+  return all!.n;
+};
+
+// ADMITTED_TICKET's tickets that are in, without looking each one up: every
+// check-in of the day, less those of tickets voided since. Only a ticket that
+// admits the day is ever checked in, and an order that stops being confirmed
+// voids its tickets with it (ticket-order-confirm.service.ts's voidTickets).
+// 10 ms at 95,000 arrivals; looking them up took 90.
+const countArrivedTickets = async (eventId: string, dayId: string): Promise<number> => {
+  const [arrived] = await prisma.$queryRaw<{ n: number }[]>`
+    SELECT ((SELECT COUNT(*) FROM "TicketCheckIn" WHERE "eventDayId" = ${dayId})
+      - (SELECT COUNT(*) FROM "IssuedTicket" it JOIN "TicketCheckIn" c ON c."issuedTicketId" = it."id" AND c."eventDayId" = ${dayId}
+         WHERE it."eventId" = ${eventId} AND it."status" IN ('CANCELLED', 'REFUNDED', 'REVERSED')))::int AS "n"`;
+  return arrived!.n;
+};
+
+export const countRosterTickets = async (eventId: string, dayId: string): Promise<{ valid: number; arrived: number }> => {
+  const [kept, arrived] = await Promise.all([keptCounts(dayId), countArrivedTickets(eventId, dayId)]);
+  return { valid: kept?.soldCount ?? (await countValidTickets(eventId, dayId)), arrived };
 };
 
 // ── Guests ──
@@ -116,7 +129,8 @@ const personName = (alias: string): Prisma.Sql => {
 
 // One row per guest invited to the day. Someone with two live invites is one
 // person at the door: the invite that is checked in, otherwise the newest.
-const guestRows = (eventId: string, dayId: string): Prisma.Sql => Prisma.sql`
+// `onlyIn`: only those who have arrived.
+const guestRows = (eventId: string, dayId: string, onlyIn = false): Prisma.Sql => Prisma.sql`
   SELECT DISTINCT ON (g."id") g."id" AS "guestId", i."id" AS "inviteId", ${personName('g')} AS "name",
     COALESCE(g."email", g."phoneNumber") AS "contact", g."hostGuestId" IS NOT NULL AS "isPlusOne",
     CASE WHEN h."id" IS NOT NULL THEN ${personName('h')} END AS "hostName",
@@ -130,7 +144,7 @@ const guestRows = (eventId: string, dayId: string): Prisma.Sql => Prisma.sql`
   JOIN "Guest" g ON g."id" = i."guestId" AND g."isArchived" = false AND g."pendingApproval" = false
     AND g."registrationDeclinedAt" IS NULL AND g."source" IS NULL
   LEFT JOIN "Guest" h ON h."id" = g."hostGuestId"
-  LEFT JOIN "CheckIn" c ON c."inviteId" = i."id" AND c."eventDayId" = d."eventDayId"
+  ${onlyIn ? Prisma.sql`JOIN` : Prisma.sql`LEFT JOIN`} "CheckIn" c ON c."inviteId" = i."id" AND c."eventDayId" = d."eventDayId"
   WHERE d."eventDayId" = ${dayId}
     AND NOT EXISTS (
       SELECT 1 FROM "TicketOrder" o JOIN "IssuedTicket" t ON t."orderId" = o."id" AND t."status" = 'VALID'
@@ -151,9 +165,9 @@ export const findGuestPage = ({ eventId, dayId, search, status, limit, after }: 
 
 export const guestCursor = (r: RosterGuestRow): string[] => [r.sortKey, r.isPlusOne ? '1' : '0', r.name.toLowerCase(), r.guestId];
 
-export const countRosterGuests = async (eventId: string, dayId: string) => {
+export const countRosterGuests = async (eventId: string, dayId: string, onlyIn = false) => {
   const [row] = await prisma.$queryRaw<Record<'invited' | 'expected' | 'noResponse' | 'notAttending' | 'arrived' | 'arrivedExpected', number>[]>`
-    WITH r AS (${guestRows(eventId, dayId)})
+    WITH r AS (${guestRows(eventId, dayId, onlyIn)})
     SELECT COUNT(*)::int AS "invited",
       (COUNT(*) FILTER (WHERE "rsvp" = 'YES'))::int AS "expected",
       (COUNT(*) FILTER (WHERE "rsvp" = 'NO_RESPONSE'))::int AS "noResponse",
@@ -162,4 +176,21 @@ export const countRosterGuests = async (eventId: string, dayId: string) => {
       (COUNT(*) FILTER (WHERE "checkedInAt" IS NOT NULL AND "rsvp" = 'YES'))::int AS "arrivedExpected"
     FROM r`;
   return row!;
+};
+
+// ── The scanner's numbers (door-counts.ts) ──
+
+// The list's own, guests and tickets together. Who is expected comes from the
+// day's counter when it has one: it counts invitations, so it can differ from
+// the list by a guest who holds two to the same day. One query after another:
+// nobody waits for the last millisecond, and scans need the connections.
+export const countDoor = async (eventId: string, dayId: string): Promise<DoorCounts> => {
+  const kept = await keptCounts(dayId);
+  const guests = await countRosterGuests(eventId, dayId, kept !== null);
+  const arrivedTickets = await countArrivedTickets(eventId, dayId);
+  return {
+    arrived: guests.arrived + arrivedTickets,
+    expected: kept ? kept.attendingCount + kept.soldCount : guests.expected + (await countValidTickets(eventId, dayId)),
+    walkIns: guests.arrived - guests.arrivedExpected,
+  };
 };

@@ -40,6 +40,22 @@ export interface DayRosterCounts {
   stillExpected: number;
 }
 
+// GET …/days/:dayId/counts (EG-80, Round 3c): what the scanner shows, guests
+// and tickets together. The day's own numbers from the door list, shared
+// between scanners (door-counts.ts).
+export interface DoorCounts {
+  // Everyone checked in for the day, walk-ins included: the list's
+  // counts.arrived + ticketCounts.arrived. (The dashboard's checkedIn is
+  // narrower: it leaves walk-ins out.)
+  arrived: number;
+  // Said yes to the day, or hold a valid ticket for it: counts.expected +
+  // ticketCounts.valid.
+  expected: number;
+  // How many of `arrived` are guests who hadn't said yes:
+  // counts.arrivedUnexpected.
+  walkIns: number;
+}
+
 // A ticket on the door list (ticket sales Round B): found by the buyer's
 // name or the ticket's number, checked in and undone like a guest.
 export interface DayRosterTicketRow {

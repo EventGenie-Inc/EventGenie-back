@@ -27,7 +27,7 @@ From the repo's root. Each run starts from a freshly seeded database.
 | `node load-test/run.mjs a --size cold` | The on-sale rush, database at 0.25 vCPU / 1 GB |
 | `node load-test/run.mjs a --size warm` | The on-sale rush, database at 2 vCPU / 8 GB |
 | `node load-test/run.mjs b` | 100 tickets left, 2,000 buyers at once |
-| `node load-test/run.mjs c` | The door: 1,000 scans a minute for 20 minutes |
+| `node load-test/run.mjs c` | The door: 1,000 scans a minute for 20 minutes, and after each green "how many are in?", as the site's scanner asks from Round 3b on |
 | `node load-test/run.mjs c-ramp` | The door, raised by 1,000 a minute until it breaks |
 | `node load-test/run.mjs roster` | Every heavy page and download of an organiser with 95,000 tickets, one after the other, and one ticket checked in by hand and undone: how long each took, how long it held the server, and how long everyone else waited |
 | `node load-test/run.mjs cpu` | The backend's CPU and database statements per request, route by route, one at a time |
@@ -38,7 +38,8 @@ From the repo's root. Each run starts from a freshly seeded database.
 - **After changing `src/`, add `--build`**, or the last build is what's tested.
 - `--env NAME=value` (repeatable) changes a scenario: `BUYERS`, `MINUTES`,
   `FIRST_MINUTE`, `EXTRA_MINUTES`, `MAX_VUS`, `START` (a); `BUYERS`, `START` (b);
-  `SCANS_PER_MINUTE`, `MINUTES`, `RAMP_STEP`, `RAMP_MINUTES` (c). A short try:
+  `SCANS_PER_MINUTE`, `MINUTES`, `RAMP_STEP`, `RAMP_MINUTES` (c); `COUNTS=0` (c),
+  the scans alone. A short try:
   `node load-test/run.mjs a --env BUYERS=300 --env MINUTES=2 --env FIRST_MINUTE=60`.
 - `--env BROWSER=1` (a, b): with the event page, buyers ask for the feature flags,
   as the site does before it shows any tickets.

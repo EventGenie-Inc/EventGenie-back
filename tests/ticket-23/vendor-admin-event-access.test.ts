@@ -99,6 +99,7 @@ const EVENT_ROUTES: RouteCase[] = [
   r('post', (e) => `/api/events/${e}/reminder-schedules`, { body: () => ({}) }),
   r('post', (e) => `/api/events/${e}/reminder-schedules/${X()}/cancel`),
   r('get', (e) => `/api/events/${e}/check-in/days/${dayId}`),
+  r('get', (e) => `/api/events/${e}/check-in/days/${dayId}/counts`),
   r('post', (e) => `/api/events/${e}/check-in/days/${dayId}`, { body: () => ({}) }),
   r('post', (e) => `/api/events/${e}/check-in/scan`, { body: () => ({}) }),
   r('delete', (e) => `/api/events/${e}/check-in/days/${dayId}/guests/${X()}`),
